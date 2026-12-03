@@ -1,0 +1,587 @@
+class_name NenController
+extends Node
+## Connects a character to its aura: reads Nen input, steps the AuraState and
+## AuraFlow, and turns shroud intensity into physical effects (strength, jump,
+## speed) and a Ren burst that shoves light objects away.
+##
+## Controls: hold Ren (R / right trigger) to push aura out, toggle Zetsu (C / B),
+## toggle Ten off and on (T / Y) to feel what leaking aura is like, toggle Gyo
+## (G / d-pad up), hold En (E / d-pad down) to spread it, hold Ko (Q / left
+## shoulder) to gather everything into the right fist.
+##
+## Other systems request Ryu through `flow.set_ryu(region, amount)` (a strike
+## pulls aura to the fist, a guard to the forearms) and read `flow.density()`.
+##
+## Hatsu: each Nen category has a basic technique (HatsuTechnique subclasses
+## in res://scripts/nen/hatsu/). The selected one is used with V / d-pad left.
+## It starts as the user's own category; keys 1-6 let the sandbox try the
+## others at the user's affinity for them. F2 cycles the user's own type
+## (a debug stand-in until onboarding decides it).
+##
+## Progression: the techniques and live stats come from `progress` (the
+## Progress autoload's NenProgress, re-read when it is replaced). Live stats
+## are `progress.derive_stats(base)` copied into the shared NenStats in place,
+## recomputed only when something grows. A technique that isn't learned does
+## nothing but a small refusal (`technique_refused`, shown by the HUD); before
+## the nodes open there is no Nen input at all and the body sits DORMANT.
+## Training is observed here and reported to `progress` (see _report_training).
+## Sandbox progress (the default, and every autotest) unlocks everything at the
+## base stats: the controller behaves exactly as it did before progression.
+
+const T := NenProgress.Technique
+const Q := NenProgress.Quality
+
+signal ren_burst(strength: float)
+signal hatsu_changed(technique: HatsuTechnique)
+signal type_changed(nen_type: int)
+## Water divination (or a debug switch) revealed the user's type.
+signal type_revealed(nen_type: int)
+## The live stats were recomputed from progress (a quality or skill grew).
+signal stats_changed
+## A technique was tried that hasn't been learned (NenProgress.Technique).
+signal technique_refused(technique: int)
+## The NenProgress in use changed (a new apprenticeship, free training, load).
+signal progress_changed(progress: NenProgress)
+## The nodes just opened (NenProgress.Awakening path).
+signal awakened(path: int)
+
+## Script per category, created the first time the category is selected.
+const HATSU_SCRIPTS := {
+	NenType.Type.ENHANCER: "res://scripts/nen/hatsu/enhancement.gd",
+	NenType.Type.TRANSMUTER: "res://scripts/nen/hatsu/transmutation.gd",
+	NenType.Type.CONJURER: "res://scripts/nen/hatsu/conjuration.gd",
+	NenType.Type.SPECIALIST: "res://scripts/nen/hatsu/specialization.gd",
+	NenType.Type.MANIPULATOR: "res://scripts/nen/hatsu/manipulation.gd",
+	NenType.Type.EMITTER: "res://scripts/nen/hatsu/emission.gd",
+}
+
+@export var stats: NenStats
+@export_group("Ren burst")
+## Radius (m) in which a Ren burst pushes loose objects.
+@export var burst_radius := 4.5
+## Impulse (N·s) on an object right next to the body at full strength.
+@export var burst_impulse := 30.0
+
+var aura: AuraState
+var flow: AuraFlow
+## The selected Hatsu (null if its category has no technique yet).
+var hatsu: HatsuTechnique
+var hatsu_category: int = NenType.Type.ENHANCER
+## False until water divination has shown the user what they are.
+var type_known := false
+var _techniques := {}
+var _hatsu_held := false
+## Turn off to drive the techniques from code (tests, AI).
+var read_input := true
+var _body: CharacterBody3D
+
+## What this user has learned (the Progress autoload's data for the player).
+var progress: NenProgress
+## The stats before any training: the scene's NenStats as authored.
+var _base_stats: NenStats
+var _stats_dirty := false
+## Training bookkeeping.
+var _ren_held_for := 0.0
+## Set by exhaustion; recovering from it in Zetsu trains the reserve hard.
+var _exhaust_debt := 0.0
+var _ko_spent_frame := -1
+var _ko_spent_charge := 0.0
+var _gyo_reading := 0.0
+var _gyo_reading_strain := 0.0
+## Things En feels right now (set by EnSense).
+var en_contacts := 0
+var _combat_bound := false
+var _guard_for := 0.0
+
+
+func _ready() -> void:
+	_body = get_parent() as CharacterBody3D
+	_base_stats = (stats if stats else NenStats.new()).duplicate() as NenStats
+	aura = AuraState.new(stats)
+	aura.ren_burst.connect(_on_ren_burst)
+	aura.exhausted.connect(func() -> void: _exhaust_debt = 30.0)
+	flow = AuraFlow.new(aura.stats)
+	flow.ko_spent.connect(_on_ko_spent)
+	var store := get_node_or_null(^"/root/Progress")
+	if store:
+		store.replaced.connect(set_progress)
+		set_progress(store.data)
+	else:
+		set_progress(NenProgress.new())
+	select_hatsu.call_deferred(nen_type)
+	_spawn_progress_ui.call_deferred()
+
+
+func _physics_process(delta: float) -> void:
+	if _stats_dirty:
+		_recompute_stats()
+	if not _combat_bound:
+		_bind_combat()
+	if read_input:
+		_read_input()
+	var can_use := techniques_available
+	flow.step(delta, aura.intensity, can_use)
+	_step_hatsu(delta)
+	aura.technique_drain = flow.drain_per_second() + (hatsu.drain_per_second() if hatsu else 0.0)
+	aura.step(delta)
+	aura.strain = move_toward(aura.strain, 0.0, delta * 0.7)
+	_report_training(delta)
+
+
+## Nodes open and held (Ten or Ren), not exhausted: advanced techniques work.
+var techniques_available: bool:
+	get: return (aura.mode == AuraState.Mode.TEN or aura.mode == AuraState.Mode.REN) and not aura.is_exhausted
+
+## The user's own category.
+var nen_type: int:
+	get: return aura.stats.nen_type
+
+
+## Makes `category`'s technique the one V uses. Cancels the previous one.
+func select_hatsu(category: int) -> void:
+	if hatsu and hatsu.category == category and is_instance_valid(hatsu):
+		return
+	if hatsu:
+		if _hatsu_held:
+			hatsu.release()
+			_hatsu_held = false
+		hatsu.cancel()
+	hatsu_category = category
+	hatsu = _technique(category)
+	hatsu_changed.emit(hatsu)
+
+
+## Changes the user's own type (debug / onboarding) and selects its technique.
+func set_nen_type(new_type: int) -> void:
+	aura.stats.nen_type = new_type as NenType.Type
+	type_changed.emit(new_type)
+	select_hatsu(new_type)
+
+
+## Marks the type as known: water divination calls this when it shows it.
+func reveal_type() -> void:
+	if type_known:
+		return
+	type_known = true
+	type_revealed.emit(nen_type)
+
+
+## Input-independent Hatsu controls, for tests and scripted sequences.
+func hatsu_press() -> void:
+	if not knows(T.HATSU):
+		refuse(T.HATSU)
+		return
+	if hatsu and hatsu.available() and not _hatsu_held:
+		_hatsu_held = true
+		hatsu.press()
+
+
+func hatsu_release() -> void:
+	if hatsu and _hatsu_held:
+		_hatsu_held = false
+		hatsu.release()
+
+
+func _step_hatsu(delta: float) -> void:
+	if hatsu == null:
+		return
+	if _hatsu_held:
+		if hatsu.available():
+			hatsu.hold(delta)
+		else:
+			hatsu_release()
+	hatsu.tick(delta)
+
+
+func _technique(category: int) -> HatsuTechnique:
+	if _techniques.has(category):
+		return _techniques[category]
+	var path: String = HATSU_SCRIPTS[category]
+	if not ResourceLoader.exists(path):
+		return null
+	var technique: HatsuTechnique = load(path).new()
+	technique.player = _body as Player
+	technique.nen = self
+	technique.category = category
+	_body.add_child(technique)
+	_techniques[category] = technique
+	return technique
+
+
+## Aura density of a body region (1 = steady Ten). See AuraFlow.density().
+func density(region: int) -> float:
+	return flow.density(region)
+
+
+## Multiplier for pushing and striking force.
+var strength_multiplier: float:
+	get: return aura.physical_multiplier * aura.physical_multiplier * (hatsu.strength_multiplier() if hatsu else 1.0)
+
+## Multiplier for jump height.
+var jump_multiplier: float:
+	get: return sqrt(aura.physical_multiplier) * (hatsu.jump_multiplier() if hatsu else 1.0)
+
+## Multiplier for movement speed. Exhaustion leaves the body sluggish.
+var speed_multiplier: float:
+	get:
+		var boost := 1.0 + (aura.physical_multiplier - 1.0) * 0.15
+		return boost * (0.7 if aura.is_exhausted else 1.0) * (hatsu.speed_multiplier() if hatsu else 1.0)
+
+
+func _read_input() -> void:
+	# Closed nodes: nothing to control yet.
+	if not progress.awakened:
+		return
+	if Input.is_action_just_pressed("zetsu") and _allowed(T.ZETSU):
+		aura.set_mode(_open_mode() if aura.mode == AuraState.Mode.ZETSU else AuraState.Mode.ZETSU)
+	if Input.is_action_just_pressed("ten_toggle") and _allowed(T.TEN):
+		match aura.mode:
+			AuraState.Mode.TEN: aura.set_mode(AuraState.Mode.LEAK)
+			AuraState.Mode.LEAK: aura.set_mode(AuraState.Mode.TEN)
+
+	for i in NenType.LIST_ORDER.size():
+		if Input.is_action_just_pressed("hatsu_select_%d" % (i + 1)) and _allowed(T.HATSU):
+			select_hatsu(NenType.LIST_ORDER[i])
+	# Debug type switch: free training only.
+	if Input.is_action_just_pressed("nen_type_cycle") and progress.sandbox:
+		var index := NenType.LIST_ORDER.find(nen_type)
+		set_nen_type(NenType.LIST_ORDER[(index + 1) % NenType.LIST_ORDER.size()])
+		reveal_type()
+	if Input.is_action_just_pressed("hatsu"):
+		hatsu_press()
+	elif Input.is_action_just_released("hatsu"):
+		hatsu_release()
+
+	if Input.is_action_just_pressed("gyo") and _allowed(T.GYO):
+		flow.gyo = not flow.gyo
+	if Input.is_action_just_pressed("en"):
+		_allowed(T.EN)
+	if Input.is_action_just_pressed("ko"):
+		_allowed(T.KO)
+	flow.en_held = Input.is_action_pressed("en") and knows(T.EN)
+	flow.ko_held = Input.is_action_pressed("ko") and knows(T.KO)
+
+	var ren := Input.get_action_strength("ren")
+	if Input.is_action_just_pressed("ren"):
+		_allowed(T.REN)
+	if not knows(T.REN):
+		ren = 0.0
+	if ren > 0.05 and aura.mode != AuraState.Mode.REN:
+		aura.set_mode(AuraState.Mode.REN)
+	if aura.mode == AuraState.Mode.REN:
+		if ren > 0.05:
+			aura.ren_drive = ren
+		else:
+			aura.set_mode(AuraState.Mode.TEN)
+
+
+# --- Progression ----------------------------------------------------------------
+
+## True if this user has learned `technique` (NenProgress.Technique).
+func knows(technique: int) -> bool:
+	return progress.is_unlocked(technique)
+
+
+## 0..1 skill with `technique` (1 in free training).
+func skill(technique: int) -> float:
+	return progress.skill(technique)
+
+
+## Signals a refused technique (the HUD shows a small "not learned" flicker).
+func refuse(technique: int) -> void:
+	technique_refused.emit(technique)
+
+
+func _allowed(technique: int) -> bool:
+	if knows(technique):
+		return true
+	refuse(technique)
+	return false
+
+
+## The mode an open body rests in: Ten once learned, otherwise leaking.
+func _open_mode() -> AuraState.Mode:
+	return AuraState.Mode.TEN if knows(T.TEN) else AuraState.Mode.LEAK
+
+
+## Uses `data` from now on: live stats, gates and mode follow it.
+func set_progress(data: NenProgress) -> void:
+	if progress == data:
+		return
+	if progress:
+		progress.technique_unlocked.disconnect(_on_technique_unlocked)
+		progress.proficiency_changed.disconnect(_on_proficiency_changed)
+		progress.quality_grew.disconnect(_on_quality_grew)
+		progress.awakened_changed.disconnect(_on_awakened_changed)
+	progress = data
+	progress.technique_unlocked.connect(_on_technique_unlocked)
+	progress.proficiency_changed.connect(_on_proficiency_changed)
+	progress.quality_grew.connect(_on_quality_grew)
+	progress.awakened_changed.connect(_on_awakened_changed)
+	_recompute_stats()
+	aura.reserve = aura.stats.reserve_max
+	_apply_gates(true)
+	progress_changed.emit(progress)
+
+
+## Copies the stats derived from progress into the live (shared) NenStats.
+func _recompute_stats() -> void:
+	_stats_dirty = false
+	aura.stats.assign(progress.derive_stats(_base_stats))
+	aura.reserve = minf(aura.reserve, aura.stats.reserve_max)
+	stats_changed.emit()
+
+
+## Drops whatever the user can't do and puts the body in a mode it can hold.
+## `settle` also moves an open body into Ten once Ten is known (a new
+## apprenticeship, an awakening, learning Ten).
+func _apply_gates(settle: bool) -> void:
+	var mode := aura.mode
+	flow.ryu_enabled = knows(T.RYU)
+	if not knows(T.GYO):
+		flow.gyo = false
+	if not knows(T.EN):
+		flow.en_held = false
+	if not knows(T.KO):
+		flow.ko_held = false
+	if not progress.awakened:
+		aura.rest_mode = AuraState.Mode.DORMANT
+		aura.force_mode(AuraState.Mode.DORMANT)
+		flow.gyo = false
+		flow.en_held = false
+		flow.ko_held = false
+		if _hatsu_held:
+			hatsu_release()
+		return
+	aura.rest_mode = _open_mode()
+	if aura.is_exhausted:
+		return
+	var wrong := mode == AuraState.Mode.DORMANT \
+		or (mode == AuraState.Mode.TEN and not knows(T.TEN)) \
+		or (mode == AuraState.Mode.REN and not knows(T.REN)) \
+		or (mode == AuraState.Mode.ZETSU and not knows(T.ZETSU))
+	if wrong or (settle and mode == AuraState.Mode.LEAK and knows(T.TEN)):
+		aura.force_mode(_open_mode())
+
+
+func _on_technique_unlocked(technique: int) -> void:
+	_recompute_stats()
+	_apply_gates(technique == T.TEN)
+
+
+func _on_proficiency_changed(_technique: int, _value: float) -> void:
+	_stats_dirty = true
+
+
+func _on_quality_grew(_quality: int, _value: float) -> void:
+	_stats_dirty = true
+
+
+func _on_awakened_changed(is_awake: bool) -> void:
+	_recompute_stats()
+	if is_awake:
+		aura.reserve = aura.stats.reserve_max * maxf(aura.reserve_ratio, 0.6)
+	_apply_gates(true)
+	if is_awake and not progress.sandbox:
+		awakened.emit(progress.awakening)
+
+
+## Creates the progression UI once, under the root: the toasts and unlock
+## moments, and the training journal.
+func _spawn_progress_ui() -> void:
+	if not _body or not _body.is_in_group("player"):
+		return
+	var root := get_tree().root
+	if not root.has_node(^"NenProgressUi"):
+		var ui := ProgressUi.new()
+		ui.name = "NenProgressUi"
+		root.add_child(ui)
+	if not root.has_node(^"NenJournal"):
+		var journal := Journal.new()
+		journal.name = "NenJournal"
+		root.add_child(journal)
+
+
+# --- Training: what gameplay teaches --------------------------------------------
+
+func _bind_combat() -> void:
+	var player := _body as Player
+	if player == null:
+		_combat_bound = true
+		return
+	if player.combat == null:
+		return
+	_combat_bound = true
+	player.combat.struck.connect(_on_struck)
+	player.combat.hurt.connect(_on_hurt)
+
+
+func _on_ko_spent(charge: float) -> void:
+	aura.spend(aura.stats.ko_strike_cost * charge)
+	_ko_spent_frame = Engine.get_physics_frames()
+	_ko_spent_charge = charge
+
+
+## A strike of ours landed. Ko hits train Ko; a Ryu strike that arrived with
+## the aura already in the fist, on a spot the defender left thin, trains Ryu.
+func _on_struck(_target: Object, result: DamageModel.Result) -> void:
+	if result == null or progress.sandbox:
+		return
+	if _ko_spent_frame == Engine.get_physics_frames() and _ko_spent_charge > 0.0:
+		var full := _ko_spent_charge / maxf(flow.ko_limit, 0.01)
+		progress.train(T.KO, Q.CONTROL, full, 1.5)
+		return
+	if not knows(T.RYU):
+		return
+	# How much of what this user's Ryu could have put in the fist had arrived
+	# when it landed: a patient, well-timed strike reaches it, a rushed one not.
+	var requested := flow.stats.ryu_max_focus
+	var combat := (_body as Player).combat if _body is Player else null
+	if combat and combat.seq.current:
+		requested = minf(combat.seq.current.ryu, flow.stats.ryu_max_focus)
+	var region := AuraFlow.Region.RIGHT_ARM
+	if combat and combat.seq.current:
+		region = combat.seq.current.region
+	var arrival := _ryu_arrival(region, result.attacker_density, requested)
+	var focus := 0.55 + 0.45 * arrival
+	var accuracy := 1.0
+	match result.verdict:
+		DamageModel.Verdict.WEAK_SPOT: accuracy = 1.0
+		DamageModel.Verdict.REINFORCED: accuracy = 0.5
+		_: accuracy = 0.85
+	progress.train(T.RYU, Q.CONTROL, focus * accuracy, 2.0)
+
+
+## 0..1: how much of a Ryu shift of `amount` into `region` had arrived, given
+## the region's `density` now (1 = none of it, at the current intensity).
+func _ryu_arrival(region: int, density: float, amount: float) -> float:
+	var base: float = AuraFlow.BASE_SHARE.get(region, 0.09)
+	var potential := (base * (1.0 - amount) + amount) / base
+	var ten := maxf(aura.intensity, 0.2)
+	return clampf((density / ten - 1.0) / maxf(potential - 1.0, 0.01), 0.0, 1.0)
+
+
+## A blow landed on us. It strains the shroud; one caught on a guard that the
+## aura had already reached trains Ryu.
+func _on_hurt(result: DamageModel.Result) -> void:
+	if result == null:
+		return
+	aura.strain = maxf(aura.strain, clampf(0.4 + result.damage / 30.0, 0.0, 1.0))
+	if result.blocked and not progress.sandbox:
+		var ten := maxf(aura.intensity, 0.2)
+		progress.train(T.RYU, Q.CONTROL, clampf((result.defender_density / ten - 1.0) / 2.5, 0.0, 1.0), 1.0)
+
+
+## GyoVision: hidden aura is being read this frame. `strength` 0..1 is how
+## much of it shows, `difficulty` 0..1 how hard it is to read (distance).
+func report_gyo_reading(strength: float, difficulty: float) -> void:
+	_gyo_reading = maxf(_gyo_reading, strength)
+	_gyo_reading_strain = maxf(_gyo_reading_strain, difficulty)
+
+
+## EnSense: something new was felt.
+func report_en_contact(_node: Node3D) -> void:
+	if progress.sandbox or flow.en_radius <= 0.0:
+		return
+	progress.train(T.EN, Q.CONTROL, flow.en_radius / maxf(aura.stats.en_max_radius, 0.1), 0.4)
+
+
+## Observes what the body is doing and reports the strain to progress. Every
+## side of one effort trains, but the body tires once, from the hardest.
+func _report_training(delta: float) -> void:
+	var gyo_reading := _gyo_reading
+	var gyo_strain := _gyo_reading_strain
+	_gyo_reading = 0.0
+	_gyo_reading_strain = 0.0
+	if progress.sandbox or not progress.awakened:
+		return
+	var p := progress
+	var mode := aura.mode
+	var held := (mode == AuraState.Mode.TEN or mode == AuraState.Mode.REN) and not aura.is_exhausted
+	var effort := 0.0
+	_exhaust_debt = maxf(0.0, _exhaust_debt - delta)
+
+	if mode == AuraState.Mode.REN and held:
+		_ren_held_for += delta
+		var push := aura.ren_power
+		p.train(T.REN, Q.OUTPUT, push, delta, false)
+		if _ren_held_for > 2.5:
+			p.train(T.KEN, -1, push, delta, false)
+		effort = maxf(effort, push)
+	else:
+		_ren_held_for = 0.0
+	if held:
+		var shroud := aura.shroud_strain
+		p.train(T.TEN, -1, shroud, delta, false)
+		effort = maxf(effort, shroud * 0.8)
+	# Running the reserve down near empty.
+	if aura.net_flow < 0.0 and mode != AuraState.Mode.ZETSU:
+		var drained := 1.0 - aura.reserve_ratio
+		p.train(-1, Q.QUANTITY, drained, delta, false)
+		effort = maxf(effort, drained)
+
+	if held and gyo_reading > 0.05 and flow.gyo:
+		var read := clampf(0.55 + 0.45 * gyo_strain, 0.0, 1.0) * smoothstep(0.0, 0.4, gyo_reading)
+		p.train(T.GYO, Q.CONTROL, read, delta, false)
+		effort = maxf(effort, read * 0.7)
+	if held and flow.en_radius > 0.3:
+		var reach := flow.en_radius / maxf(aura.stats.en_max_radius, 0.1)
+		var en := reach * (1.0 if en_contacts > 0 else 0.75)
+		p.train(T.EN, Q.CONTROL, en, delta, false)
+		effort = maxf(effort, en)
+	# Raising a guard is a Ryu shift: the faster the aura reaches the forearm,
+	# the harder the practice. Only the shift trains, not holding it.
+	var combat := (_body as Player).combat if _body is Player else null
+	if held and combat and combat.guarding and not combat.striking and knows(T.RYU):
+		_guard_for += delta
+		if _guard_for < 1.2:
+			var lead := 0.55 * flow.stats.ryu_max_focus
+			var arrival := _ryu_arrival(PlayerCombat.GUARD_REGION, flow.density(PlayerCombat.GUARD_REGION), lead)
+			var shift := 0.45 + 0.5 * arrival * (1.0 - _guard_for / 1.2)
+			p.train(T.RYU, Q.CONTROL, shift, delta, false)
+			effort = maxf(effort, shift)
+	else:
+		_guard_for = 0.0
+	if held and flow.ko_charge > 0.05:
+		effort = maxf(effort, flow.ko_charge * 0.6)
+	if hatsu and is_instance_valid(hatsu) and hatsu.is_active():
+		p.train(T.HATSU, Q.OUTPUT, 0.75, delta, false)
+		effort = maxf(effort, 0.75)
+
+	if mode == AuraState.Mode.ZETSU:
+		var still := _body == null or Vector2(_body.velocity.x, _body.velocity.z).length() < 0.6
+		if aura.is_exhausted:
+			# Nodes slammed shut: the body recovers, nothing is practised.
+			p.rest(delta, 0.5)
+		else:
+			# Meditation: rest deeply; recovering from exhaustion builds the reserve.
+			p.rest(delta, 1.0 if still else 0.4)
+			var recovering := 1.0 - aura.reserve_ratio
+			if _exhaust_debt > 0.0:
+				recovering = maxf(recovering, 0.9)
+			p.train(T.ZETSU, Q.QUANTITY, recovering, delta)
+			if aura.reserve_ratio > 0.97:
+				_exhaust_debt = 0.0
+	elif effort > 0.0:
+		p.tire(effort, delta)
+	if effort < NenProgress.STRAIN_FLOOR and mode != AuraState.Mode.ZETSU:
+		p.rest(delta, 0.1)
+
+
+func _on_ren_burst(strength: float) -> void:
+	ren_burst.emit(strength)
+	var shape := SphereShape3D.new()
+	shape.radius = burst_radius
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = shape
+	query.transform = Transform3D(Basis.IDENTITY, _body.global_position + Vector3.UP)
+	query.exclude = [_body.get_rid()]
+	var centre := _body.global_position
+	for hit in _body.get_world_3d().direct_space_state.intersect_shape(query, 32):
+		var rigid := hit.collider as RigidBody3D
+		if rigid == null:
+			continue
+		var offset := rigid.global_position - centre
+		var falloff := 1.0 - clampf(offset.length() / burst_radius, 0.0, 1.0)
+		var direction := (Vector3(offset.x, 0.0, offset.z).normalized() + Vector3.UP * 0.35).normalized()
+		rigid.apply_central_impulse(direction * burst_impulse * strength * falloff * falloff)

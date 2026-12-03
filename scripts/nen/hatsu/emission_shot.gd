@@ -1,0 +1,492 @@
+class_name AuraShot
+extends Node3D
+## One ball of emitted aura, from the first wisp gathering between the palms to
+## the smoke it leaves where it lands.
+##
+## HELD: the technique moves it to the palms every frame and feeds it charge.
+## Wisps of aura stream inward from around the hands, the ball swells and
+## churns faster as it fills, and a soft light grows on the body.
+## FLYING: thrown along the aim, it moves as a swept sphere (it cannot tunnel
+## through a thin target). Away from the body it frays: the core shrinks and
+## dims, the haze loosens and a smoke trail streams behind it. Its density
+## follows AuraShotModel.retention over the distance flown.
+## SPENT: it hit something or came apart; the trail drifts off, then the node
+## frees itself.
+##
+## Lives in the scene, not under the player, so it keeps flying while the
+## player moves. Interpolation is off and it moves in _process: it follows
+## rendered bone positions while held and stays smooth at any frame rate.
+
+signal landed(result: DamageModel.Result)
+
+enum Phase { HELD, FLYING, SPENT }
+
+const ORB_SHADER := preload("res://shaders/hatsu_emission_orb.gdshader")
+const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
+const TRAIL_SHADER := preload("res://shaders/hatsu_emission_trail.gdshader")
+## Seconds a point of the smoke stream lives.
+const TRAIL_LIFE := 0.34
+## Emission's accent: white aura with the faintest cool cast.
+const TINT := Color(0.86, 0.94, 1.0)
+## The haze shell's size relative to the core.
+const HAZE_SCALE := 1.55
+## How far the ball stretches along its flight at full speed.
+const FLIGHT_STRETCH := 0.45
+## Seconds the trail lingers after the ball is gone.
+const LINGER := 1.0
+## Fraction of the radius used for the collision sphere (the haze is soft).
+const HIT_RADIUS_SHARE := 0.75
+const MAX_QUERY_RESULTS := 8
+
+var phase := Phase.HELD
+var charge := 0.0
+var power := 1.0
+var shooter: Player
+## Distance flown so far (m).
+var travelled := 0.0
+
+var _direction := Vector3.FORWARD
+var _speed := 0.0
+var _launch_charge := 0.0
+var _shown_radius := 0.0
+var _age := 0.0
+var _spent_age := 0.0
+var _fade := 1.0
+var _core: MeshInstance3D
+var _haze: MeshInstance3D
+var _glow: MeshInstance3D
+var _core_mat: ShaderMaterial
+var _haze_mat: ShaderMaterial
+var _glow_mat: ShaderMaterial
+var _inflow: GPUParticles3D
+var _inflow_mat: ParticleProcessMaterial
+var _smoke: GPUParticles3D
+var _smoke_mat: ParticleProcessMaterial
+var _light: OmniLight3D
+var _trail: MeshInstance3D
+var _trail_mesh: ImmediateMesh
+var _trail_points := PackedVector3Array()
+var _trail_times := PackedFloat32Array()
+var _query: PhysicsShapeQueryParameters3D
+var _sphere: SphereShape3D
+
+
+## Creates a held ball in `parent` (the current scene) for `player`.
+static func create(parent: Node, player: Player, power_: float) -> AuraShot:
+	var shot := AuraShot.new()
+	shot.shooter = player
+	shot.power = power_
+	parent.add_child(shot)
+	return shot
+
+
+func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	var noise := _shared_noise()
+	_core_mat = _orb_material(noise, 0.0)
+	_haze_mat = _orb_material(noise, 1.0)
+	_core = _sphere_mesh(_core_mat, 0)
+	_haze = _sphere_mesh(_haze_mat, 1)
+
+	_glow_mat = ShaderMaterial.new()
+	_glow_mat.shader = GLOW_SHADER
+	_glow_mat.set_shader_parameter("color", TINT)
+	_glow_mat.set_shader_parameter("noise_tex", noise)
+	_glow_mat.set_shader_parameter("energy", 2.2)
+	_glow_mat.set_shader_parameter("core", 0.16)
+	_glow_mat.set_shader_parameter("halo", 0.4)
+	_glow_mat.set_shader_parameter("roil", 0.5)
+	_glow_mat.render_priority = 3
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * 2.0
+	_glow = MeshInstance3D.new()
+	_glow.mesh = quad
+	_glow.material_override = _glow_mat
+	_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_glow)
+
+	_build_inflow()
+	_build_smoke()
+	_build_trail(noise)
+
+	_light = OmniLight3D.new()
+	_light.light_color = TINT
+	_light.omni_range = 2.5
+	_light.omni_attenuation = 1.4
+	_light.light_energy = 0.0
+	add_child(_light)
+
+	_sphere = SphereShape3D.new()
+	_query = PhysicsShapeQueryParameters3D.new()
+	_query.shape = _sphere
+	if shooter:
+		_query.exclude = [shooter.get_rid()]
+	_apply_size(0.0)
+
+
+## Held: called every frame by the technique with the palms' point and charge.
+func hold_at(point: Vector3, charge_: float) -> void:
+	if phase != Phase.HELD:
+		return
+	global_position = point
+	charge = charge_
+
+
+## Throws the ball along `direction`. Its density is fixed at this charge.
+func fire(direction: Vector3) -> void:
+	if phase != Phase.HELD:
+		return
+	phase = Phase.FLYING
+	_direction = direction.normalized()
+	_launch_charge = charge
+	_speed = AuraShotModel.speed(charge)
+	_inflow.emitting = false
+	# Loose puffs torn off the ball around the ribbon trail: scattered over the
+	# ball's volume and thrown every way, so they don't line up frame by frame.
+	_smoke_mat.emission_sphere_radius = AuraShotModel.radius(charge)
+	_smoke_mat.spread = 180.0
+	_smoke_mat.initial_velocity_min = 0.4
+	_smoke_mat.initial_velocity_max = 1.4
+	_smoke_mat.gravity = Vector3(0, 0.6, 0)
+	_smoke_mat.color = Color(TINT, 0.28)
+	_smoke.lifetime = 0.6
+
+
+## Falls apart where it is: a puff of smoke, no blow (released too early,
+## cancelled, or flown out of range).
+func dissipate() -> void:
+	if phase == Phase.SPENT:
+		return
+	AuraShotBurst.spawn(get_parent(), global_position, -_direction, maxf(_shown_radius, 0.05),
+		AuraShotBurst.Kind.FIZZLE, 0.4 * _fade)
+	NenSfx.play(&"shot_fizzle", global_position, NenSfx.strength_db(_fade, 8.0))
+	_spend()
+
+
+## Removes it at once, effects and all (the technique was deselected).
+func discard() -> void:
+	queue_free()
+
+
+func _process(delta: float) -> void:
+	_age += delta
+	match phase:
+		Phase.HELD:
+			_apply_size(delta)
+			_light.light_energy = 0.3 + 1.4 * charge
+		Phase.FLYING:
+			_fly(delta)
+		Phase.SPENT:
+			_spent_age += delta
+			if _spent_age > LINGER:
+				queue_free()
+	_update_trail()
+
+
+func _fly(delta: float) -> void:
+	var step := _direction * _speed * delta
+	var hit := _sweep(step)
+	if hit.is_empty():
+		global_position += step
+		travelled += step.length()
+	else:
+		global_position = hit.position
+		travelled += step.length() * float(hit.fraction)
+	_fade = AuraShotModel.retention(travelled, power)
+	_apply_size(delta)
+	_light.light_energy = (0.4 + 1.4 * _launch_charge) * _fade
+	if not hit.is_empty():
+		_impact(hit)
+	elif _fade <= AuraShotModel.FIZZLE_BELOW:
+		dissipate()
+
+
+## Sphere sweep over this frame's motion. Returns {} or {position, fraction,
+## point, normal, collider, shape} for the first contact.
+func _sweep(motion: Vector3) -> Dictionary:
+	_sphere.radius = maxf(_shown_radius * HIT_RADIUS_SHARE, 0.03)
+	_query.transform = Transform3D(Basis.IDENTITY, global_position)
+	_query.motion = motion
+	var space := get_world_3d().direct_space_state
+	var fractions := space.cast_motion(_query)
+	if fractions.is_empty() or fractions[1] >= 1.0:
+		return {}
+	var at := global_position + motion * fractions[1]
+	_query.transform = Transform3D(Basis.IDENTITY, at)
+	_query.motion = Vector3.ZERO
+	var info := space.get_rest_info(_query)
+	var result := {"position": global_position + motion * fractions[0], "fraction": fractions[0]}
+	if info.is_empty():
+		# Grazing contact: find what we overlap instead.
+		var hits := space.intersect_shape(_query, MAX_QUERY_RESULTS)
+		if hits.is_empty():
+			return {}
+		result.point = at + _direction * _sphere.radius
+		result.normal = -_direction
+		result.collider = hits[0].collider
+		result.shape = hits[0].shape
+	else:
+		result.point = info.point
+		result.normal = info.normal
+		result.collider = instance_from_id(info.collider_id)
+		result.shape = info.shape
+	return result
+
+
+func _impact(hit: Dictionary) -> void:
+	var point: Vector3 = hit.point
+	var normal: Vector3 = hit.normal
+	var collider: Object = hit.collider
+	var target := _find_target(collider)
+	var rigid := collider as RigidBody3D
+	var density := AuraShotModel.density_at(_launch_charge, power, travelled)
+	var impulse := AuraShotModel.impulse_at(_launch_charge, power, travelled)
+	var size := clampf(_shown_radius / AuraShotModel.RADIUS_MAX, 0.3, 1.0)
+	var result: DamageModel.Result = null
+	if target:
+		var strike := Strike.new()
+		strike.attacker = shooter
+		strike.base_damage = AuraShotModel.BASE_DAMAGE
+		strike.attacker_density = density
+		strike.strength = 1.0 # Aura alone: no muscle behind a shot.
+		strike.impulse = impulse
+		strike.direction = _direction
+		strike.point = point
+		strike.collider = collider
+		strike.shape = hit.shape
+		strike.caption = "AURA SHOT"
+		result = target.take_strike(strike)
+		if shooter and shooter.combat:
+			shooter.combat.struck.emit(target, result)
+			shooter.combat.hit_stop(lerpf(0.035, 0.075, size))
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade)
+	elif rigid:
+		rigid.apply_impulse(_direction * impulse, point - rigid.global_position)
+		if shooter and shooter.combat:
+			shooter.combat.struck.emit(rigid, null)
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade)
+	else:
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade)
+	_camera_feedback(point, size)
+	NenSfx.shot_landed(point, size * _fade, target != null or rigid != null)
+	landed.emit(result)
+	_spend()
+
+
+## A landing near the camera shakes it; one far away barely registers.
+func _camera_feedback(point: Vector3, size: float) -> void:
+	if shooter == null:
+		return
+	var rig := shooter.camera_rig
+	var dist := rig.camera.global_position.distance_to(point)
+	var near := clampf(1.0 - (dist - 3.0) / 25.0, 0.15, 1.0)
+	rig.add_trauma((0.12 + 0.3 * size) * near * _fade)
+
+
+func _find_target(collider: Object) -> Node:
+	var node := collider as Node
+	while node:
+		if node.has_method("take_strike"):
+			return node
+		node = node.get_parent()
+	return null
+
+
+## The ball is gone; the trail drifts off on its own.
+func _spend() -> void:
+	phase = Phase.SPENT
+	_core.visible = false
+	_haze.visible = false
+	_glow.visible = false
+	_light.visible = false
+	_inflow.emitting = false
+	_smoke.emitting = false
+
+
+## Sizes and shades the ball from its charge (held) or what is left of it (flying).
+func _apply_size(delta: float) -> void:
+	var target := AuraShotModel.radius(charge) * (lerpf(0.7, 1.0, _fade) if phase == Phase.FLYING else 1.0)
+	if charge <= 0.001 and phase == Phase.HELD:
+		target = 0.02
+	_shown_radius = lerpf(_shown_radius, target, 1.0 - exp(-14.0 * delta)) if delta > 0.0 else target
+	var r := _shown_radius
+	var fray := 1.0 - _fade
+	# Stretch along the flight so speed reads; the core breathes while held.
+	var breathe := 1.0 + 0.06 * sin(_age * lerpf(5.0, 13.0, charge)) if phase == Phase.HELD else 1.0
+	var stretch := 1.0 + FLIGHT_STRETCH * (_speed / AuraShotModel.SPEED_MAX) if phase == Phase.FLYING else 1.0
+	var forward := _direction if phase == Phase.FLYING else Vector3.FORWARD
+	var side := forward.cross(Vector3.UP)
+	if side.length_squared() < 0.001:
+		side = Vector3.RIGHT
+	var axes := Basis(side.normalized(), side.normalized().cross(forward).normalized() * -1.0, forward).orthonormalized()
+	_core.basis = axes.scaled_local(Vector3(r, r, r * stretch) * breathe)
+	_haze.basis = axes.scaled_local(Vector3(r, r, r * stretch * 1.15) * HAZE_SCALE * (1.0 + 0.35 * fray))
+	_glow.scale = Vector3.ONE * r * 1.6
+	var churn := lerpf(0.8, 2.6, charge)
+	_core_mat.set_shader_parameter("churn", churn)
+	_haze_mat.set_shader_parameter("churn", churn * 0.8)
+	_core_mat.set_shader_parameter("fray", fray)
+	_haze_mat.set_shader_parameter("fray", fray)
+	_core_mat.set_shader_parameter("alpha", lerpf(0.75, 1.0, charge) * lerpf(0.35, 1.0, _fade))
+	_haze_mat.set_shader_parameter("alpha", lerpf(0.45, 0.7, charge) * lerpf(0.5, 1.0, _fade))
+	_glow_mat.set_shader_parameter("strength", lerpf(0.3, 0.7, charge) * _fade)
+	_glow_mat.set_shader_parameter("roil", lerpf(0.3, 0.9, charge))
+	# Aura streaming in from around the hands, faster and wider as it fills.
+	_inflow_mat.emission_sphere_radius = lerpf(0.22, 0.42, charge)
+	_inflow.amount_ratio = lerpf(0.35, 1.0, charge)
+	_smoke.amount_ratio = lerpf(0.08, 0.25, charge) if phase == Phase.HELD else 0.12
+	_smoke_mat.scale_min = 0.6 + r * 4.0
+	_smoke_mat.scale_max = 1.1 + r * 7.0
+
+
+func _orb_material(noise: Texture3D, layer: float) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = ORB_SHADER
+	mat.set_shader_parameter("noise_tex", noise)
+	mat.set_shader_parameter("color", TINT)
+	mat.set_shader_parameter("layer", layer)
+	mat.set_shader_parameter("energy", 1.55 if layer < 0.5 else 1.15)
+	mat.render_priority = 2 if layer < 0.5 else 1
+	return mat
+
+
+func _sphere_mesh(material: ShaderMaterial, priority: int) -> MeshInstance3D:
+	var mesh := SphereMesh.new()
+	mesh.radius = 1.0
+	mesh.height = 2.0
+	mesh.radial_segments = 32
+	mesh.rings = 16
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = material
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.sorting_offset = float(priority) * 0.01
+	add_child(mi)
+	return mi
+
+
+func _build_inflow() -> void:
+	_inflow_mat = ParticleProcessMaterial.new()
+	_inflow_mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
+	_inflow_mat.emission_sphere_radius = 0.3
+	_inflow_mat.direction = Vector3.UP
+	_inflow_mat.spread = 180.0
+	_inflow_mat.initial_velocity_min = 0.0
+	_inflow_mat.initial_velocity_max = 0.1
+	_inflow_mat.radial_velocity_min = -0.9
+	_inflow_mat.radial_velocity_max = -0.55
+	_inflow_mat.orbit_velocity_min = 0.25
+	_inflow_mat.orbit_velocity_max = 0.6
+	_inflow_mat.gravity = Vector3.ZERO
+	_inflow_mat.scale_min = 0.4
+	_inflow_mat.scale_max = 1.0
+	_inflow_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.4, 1.0), Vector2(1, 0.2)])
+	_inflow_mat.color = Color(TINT, 0.6)
+	_inflow_mat.color_ramp = AuraVisual.fade_ramp()
+	_inflow = GPUParticles3D.new()
+	_inflow.amount = 48
+	_inflow.lifetime = 0.42
+	_inflow.local_coords = true
+	_inflow.process_material = _inflow_mat
+	_inflow.draw_pass_1 = AuraVisual.particle_quad(0.07, 1.8)
+	_inflow.visibility_aabb = AABB(Vector3(-1, -1, -1), Vector3(2, 2, 2))
+	_inflow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_inflow)
+
+
+func _build_smoke() -> void:
+	_smoke_mat = ParticleProcessMaterial.new()
+	_smoke_mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	_smoke_mat.emission_sphere_radius = 0.05
+	_smoke_mat.direction = Vector3.UP
+	_smoke_mat.spread = 40.0
+	_smoke_mat.initial_velocity_min = 0.05
+	_smoke_mat.initial_velocity_max = 0.3
+	_smoke_mat.gravity = Vector3(0, 0.45, 0)
+	_smoke_mat.damping_min = 1.0
+	_smoke_mat.damping_max = 2.0
+	_smoke_mat.scale_min = 0.8
+	_smoke_mat.scale_max = 1.5
+	_smoke_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.3, 1.0), Vector2(1, 1.4)])
+	_smoke_mat.color = Color(TINT, 0.42)
+	_smoke_mat.color_ramp = AuraVisual.fade_ramp()
+	_smoke_mat.turbulence_enabled = true
+	_smoke_mat.turbulence_noise_strength = 1.2
+	_smoke_mat.turbulence_noise_scale = 2.0
+	_smoke_mat.turbulence_influence_min = 0.05
+	_smoke_mat.turbulence_influence_max = 0.15
+	_smoke = GPUParticles3D.new()
+	_smoke.amount = 200
+	_smoke.lifetime = 0.9
+	_smoke.local_coords = false
+	_smoke.process_material = _smoke_mat
+	_smoke.fixed_fps = 0 # Emit every frame: at 30 fps a fast ball leaves beads.
+	_smoke.draw_pass_1 = AuraVisual.particle_quad(0.12, 1.4)
+	_smoke.visibility_aabb = AABB(Vector3(-30, -10, -30), Vector3(60, 20, 60))
+	_smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_smoke)
+
+
+func _build_trail(noise: Texture3D) -> void:
+	var mat := ShaderMaterial.new()
+	mat.shader = TRAIL_SHADER
+	mat.set_shader_parameter("noise_tex", noise)
+	mat.set_shader_parameter("color", TINT)
+	_trail_mesh = ImmediateMesh.new()
+	_trail = MeshInstance3D.new()
+	_trail.mesh = _trail_mesh
+	_trail.material_override = mat
+	_trail.top_level = true
+	_trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_trail.extra_cull_margin = 40.0
+	add_child(_trail)
+
+
+## The smoke stream: a ribbon through the ball's recent positions, facing the
+## camera, narrow at the ball and spreading and thinning toward the tail.
+func _update_trail() -> void:
+	if phase == Phase.FLYING:
+		_trail_points.append(global_position)
+		_trail_times.append(_age)
+	while not _trail_times.is_empty() and _age - _trail_times[0] > TRAIL_LIFE:
+		_trail_points.remove_at(0)
+		_trail_times.remove_at(0)
+	_trail_mesh.clear_surfaces()
+	var count := _trail_points.size()
+	var camera := get_viewport().get_camera_3d()
+	if count < 2 or camera == null:
+		return
+	var base := AuraShotModel.radius(_launch_charge)
+	_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for k in count:
+		var i := count - 1 - k # head first
+		var p := _trail_points[i]
+		var tangent := _trail_points[mini(i + 1, count - 1)] - _trail_points[maxi(i - 1, 0)]
+		var side := tangent.cross(camera.global_position - p)
+		if side.length_squared() < 1e-8:
+			side = Vector3.UP
+		side = side.normalized()
+		var a := clampf((_age - _trail_times[i]) / TRAIL_LIFE, 0.0, 1.0)
+		var width := base * (0.8 + 2.2 * a)
+		var alpha := 0.75 * pow(1.0 - a, 1.4) * (_fade if phase == Phase.FLYING else 1.0)
+		for edge in 2:
+			_trail_mesh.surface_set_color(Color(1, 1, 1, alpha))
+			_trail_mesh.surface_set_uv(Vector2(a, float(edge)))
+			_trail_mesh.surface_add_vertex(p + side * width * (float(edge) * 2.0 - 1.0))
+	_trail_mesh.surface_end()
+
+
+## The aura noise volume shared with the player's shroud (a fresh one if
+## there is no AuraVisual, e.g. in a bare test scene).
+func _shared_noise() -> Texture3D:
+	if shooter:
+		var visual := shooter.get_node_or_null("AuraVisual") as AuraVisual
+		if visual and visual.noise:
+			return visual.noise
+	var fallback := NoiseTexture3D.new()
+	fallback.width = 32
+	fallback.height = 32
+	fallback.depth = 32
+	fallback.seamless = true
+	fallback.noise = FastNoiseLite.new()
+	return fallback

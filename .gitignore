@@ -1,0 +1,24 @@
+# Godot 4 cache and imported resources (rebuilt on open)
+.godot/
+/android/
+
+# Export output
+/build/
+/export/
+*.pck
+*.apk
+*.aab
+*.exe
+*.dmg
+
+# Temporary and scratch files
+*.tmp
+_scratch/
+*.orig
+*.log
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

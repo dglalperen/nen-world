@@ -1,0 +1,691 @@
+extends CanvasLayer
+## Pause menu with settings: Controls (rebinding per device), Camera, Display
+## and Interface. Opened with the `menu` action (Esc / Start); pauses the game.
+## Built in code so its look stays in one place (see _make_theme).
+##
+## Rebinding: pick a slot, then press the new input. Esc cancels, Backspace or
+## Delete clears the slot. An input already used elsewhere on the same device
+## is moved, and the menu says where it was taken from.
+
+const COLOR_TEXT := Color(0.94, 0.96, 1.0)
+const COLOR_DIM := Color(0.62, 0.66, 0.74)
+const COLOR_AURA := Color(0.86, 0.93, 1.0)
+const COLOR_WARN := Color(1.0, 0.72, 0.5)
+const PANEL_SIZE := Vector2(1040, 680)
+const BACKDROP_SHADER := preload("res://shaders/menu_backdrop.gdshader")
+
+## The menu's action list: [group, [[action, label], ...]]. Actions registered
+## in code but missing here still appear, under "Other".
+const CATALOG := [
+	["Movement", [
+		["move_forward", "Move forward"], ["move_back", "Move back"], ["move_left", "Move left"],
+		["move_right", "Move right"], ["jump", "Jump"], ["sprint", "Sprint"], ["walk", "Walk"]]],
+	["Camera", [
+		["look_up", "Look up"], ["look_down", "Look down"], ["look_left", "Look left"], ["look_right", "Look right"]]],
+	["Combat", [["attack", "Strike"], ["guard", "Guard (hold)"]]],
+	["Nen", [
+		["ren", "Ren (hold)"], ["zetsu", "Zetsu"], ["ten_toggle", "Hold / release Ten"], ["gyo", "Gyo"],
+		["en", "En (hold)"], ["ko", "Ko (hold)"]]],
+	["Hatsu", [["hatsu", "Use Hatsu"], ["nen_type_cycle", "Change type (debug)"]]],
+	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"]]],
+]
+
+const PAGES := ["Controls", "Camera", "Audio", "Display", "Interface"]
+
+var _open := false
+var _fade := 0.0
+var _resume_capture := false
+var _device := Settings.Device.KEYBOARD_MOUSE
+var _page := 0
+
+var _backdrop: ColorRect
+var _backdrop_material: ShaderMaterial
+var _root: Control
+var _panel: PanelContainer
+var _nav_buttons: Array[Button] = []
+var _pages: Array[Control] = []
+var _controls_list: VBoxContainer
+var _device_buttons: Array[Button] = []
+var _notice: Label
+
+var _capture_action := &""
+var _capture_slot := 0
+var _capture_wait := 0.0
+var _capture_overlay: Control
+var _capture_label: Label
+var _capture_title: Label
+
+
+func _ready() -> void:
+	layer = 100
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build()
+	UiSounds.attach(_root)
+	_set_visible(false)
+	Settings.bindings_changed.connect(_refresh_controls)
+	Settings.changed.connect(_refresh_controls)
+
+
+func _input(event: InputEvent) -> void:
+	if not _capture_action.is_empty():
+		_handle_capture(event)
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("menu") and not event.is_echo():
+		toggle()
+		get_viewport().set_input_as_handled()
+	elif _open and event.is_action_pressed("ui_cancel"):
+		close()
+		get_viewport().set_input_as_handled()
+
+
+func _process(delta: float) -> void:
+	_fade = move_toward(_fade, 1.0 if _open else 0.0, delta * 6.0)
+	var eased := 1.0 - pow(1.0 - _fade, 3.0)
+	_backdrop_material.set_shader_parameter("fade", eased)
+	_root.modulate.a = eased
+	_panel.scale = Vector2.ONE * lerpf(0.97, 1.0, eased)
+	if not _open and _fade <= 0.0 and visible:
+		_set_visible(false)
+	if _capture_wait > 0.0:
+		_capture_wait -= delta
+
+
+func toggle() -> void:
+	if _open:
+		close()
+	else:
+		open()
+
+
+func open() -> void:
+	if _open:
+		return
+	_open = true
+	UiSounds.open()
+	_resume_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().paused = true
+	_set_visible(true)
+	_refresh_controls()
+	_nav_buttons[_page].grab_focus.call_deferred()
+
+
+func close() -> void:
+	if not _open:
+		return
+	_open = false
+	UiSounds.close()
+	_end_capture()
+	get_tree().paused = false
+	Settings.save_settings()
+	if _resume_capture:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func is_open() -> bool:
+	return _open
+
+
+func _set_visible(on: bool) -> void:
+	visible = on
+	_backdrop.visible = on
+	_root.visible = on
+
+
+# --- Construction -----------------------------------------------------------
+
+func _build() -> void:
+	_backdrop_material = ShaderMaterial.new()
+	_backdrop_material.shader = BACKDROP_SHADER
+	_backdrop = ColorRect.new()
+	_backdrop.material = _backdrop_material
+	_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_backdrop)
+
+	_root = Control.new()
+	_root.theme = _make_theme()
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	_panel = PanelContainer.new()
+	_panel.custom_minimum_size = PANEL_SIZE
+	_panel.pivot_offset = PANEL_SIZE * 0.5
+	_root.add_child(_panel)
+	_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_panel.offset_left = -PANEL_SIZE.x * 0.5
+	_panel.offset_top = -PANEL_SIZE.y * 0.5
+	_panel.offset_right = PANEL_SIZE.x * 0.5
+	_panel.offset_bottom = PANEL_SIZE.y * 0.5
+
+	var layout := HBoxContainer.new()
+	layout.add_theme_constant_override("separation", 0)
+	_panel.add_child(layout)
+	layout.add_child(_build_nav())
+	var divider := ColorRect.new()
+	divider.color = Color(COLOR_AURA, 0.08)
+	divider.custom_minimum_size = Vector2(1, 0)
+	layout.add_child(divider)
+
+	var content := MarginContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for side in ["left", "right", "top", "bottom"]:
+		content.add_theme_constant_override("margin_" + side, 26)
+	layout.add_child(content)
+	var stack := Control.new()
+	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.add_child(stack)
+	_pages = [_build_controls_page(), _build_camera_page(), _build_audio_page(), _build_display_page(), _build_interface_page()]
+	for page in _pages:
+		page.set_anchors_preset(Control.PRESET_FULL_RECT)
+		stack.add_child(page)
+	_show_page(0)
+	_build_capture_overlay()
+
+
+func _build_nav() -> Control:
+	var margin := MarginContainer.new()
+	margin.custom_minimum_size = Vector2(230, 0)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 22)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	margin.add_child(column)
+
+	var kanji := Label.new()
+	kanji.text = "設定"
+	var kanji_font := SystemFont.new()
+	kanji_font.font_names = PackedStringArray(["Hiragino Mincho ProN", "Hiragino Sans", "Yu Mincho",
+		"Noto Serif CJK JP", "Noto Sans CJK JP", "MS Mincho"])
+	kanji_font.multichannel_signed_distance_field = true
+	kanji.add_theme_font_override("font", kanji_font)
+	kanji.add_theme_font_size_override("font_size", 44)
+	kanji.add_theme_color_override("font_color", COLOR_AURA)
+	column.add_child(kanji)
+	var title := Label.new()
+	title.text = "PAUSED"
+	title.add_theme_font_size_override("font_size", 13)
+	title.add_theme_color_override("font_color", COLOR_DIM)
+	column.add_child(title)
+	column.add_child(_spacer(18))
+
+	var resume := _nav_button("Resume")
+	resume.pressed.connect(close)
+	column.add_child(resume)
+	column.add_child(_spacer(10))
+	for i in PAGES.size():
+		var button := _nav_button(PAGES[i])
+		button.toggle_mode = true
+		button.pressed.connect(_show_page.bind(i))
+		column.add_child(button)
+		_nav_buttons.append(button)
+
+	var filler := Control.new()
+	filler.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(filler)
+	var quit := _nav_button("Quit game")
+	quit.pressed.connect(func() -> void: Settings.save_settings(); get_tree().quit())
+	column.add_child(quit)
+	return margin
+
+
+func _build_controls_page() -> Control:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 12)
+	page.add_child(_page_title("Controls", "Pick a slot, then press the new input. Esc cancels · Backspace clears."))
+
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 8)
+	for device in [Settings.Device.KEYBOARD_MOUSE, Settings.Device.CONTROLLER]:
+		var button := Button.new()
+		button.text = "Keyboard & mouse" if device == Settings.Device.KEYBOARD_MOUSE else "Controller"
+		button.toggle_mode = true
+		button.custom_minimum_size = Vector2(170, 34)
+		button.pressed.connect(func() -> void: _device = device; _refresh_controls())
+		bar.add_child(button)
+		_device_buttons.append(button)
+	var filler := Control.new()
+	filler.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(filler)
+	var reset_all := Button.new()
+	reset_all.text = "Reset all to defaults"
+	reset_all.pressed.connect(func() -> void: Settings.reset_all_bindings(); _say("All bindings reset."))
+	bar.add_child(reset_all)
+	page.add_child(bar)
+
+	_notice = Label.new()
+	_notice.add_theme_color_override("font_color", COLOR_WARN)
+	_notice.add_theme_font_size_override("font_size", 13)
+	_notice.custom_minimum_size = Vector2(0, 18)
+	page.add_child(_notice)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	page.add_child(scroll)
+	_controls_list = VBoxContainer.new()
+	_controls_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_controls_list.add_theme_constant_override("separation", 4)
+	scroll.add_child(_controls_list)
+	return page
+
+
+func _build_camera_page() -> Control:
+	var page := _settings_page("Camera", "How the camera answers your hands.")
+	var list: VBoxContainer = page.get_meta("list")
+	_slider_row(list, "Mouse sensitivity", "mouse_sensitivity", 0.2, 3.0, 0.05, "%.2f×")
+	_slider_row(list, "Controller look sensitivity", "stick_sensitivity", 0.2, 3.0, 0.05, "%.2f×")
+	_check_row(list, "Invert vertical look", "invert_y")
+	_slider_row(list, "Field of view", "fov", 50.0, 100.0, 1.0, "%d°")
+	_slider_row(list, "Camera shake", "camera_shake", 0.0, 1.5, 0.05, "%d%%", 100.0)
+	_slider_row(list, "Stick deadzone", "stick_deadzone", 0.05, 0.5, 0.01, "%d%%", 100.0)
+	return page
+
+
+func _build_audio_page() -> Control:
+	var page := _settings_page("Audio", "How loud each part of the world is.")
+	var list: VBoxContainer = page.get_meta("list")
+	_slider_row(list, "Master", "volume_master", 0.0, 1.0, 0.01, "%d%%", 100.0)
+	_slider_row(list, "Effects (aura, combat, footsteps)", "volume_sfx", 0.0, 1.0, 0.01, "%d%%", 100.0)
+	_slider_row(list, "Ambience (wind, birds, water)", "volume_ambience", 0.0, 1.0, 0.01, "%d%%", 100.0)
+	_slider_row(list, "Music", "volume_music", 0.0, 1.0, 0.01, "%d%%", 100.0)
+	_slider_row(list, "Menus", "volume_ui", 0.0, 1.0, 0.01, "%d%%", 100.0)
+	return page
+
+
+func _build_display_page() -> Control:
+	var page := _settings_page("Display", "Lower these if the frame rate drops.")
+	var list: VBoxContainer = page.get_meta("list")
+	_option_row(list, "Window", "window_mode", ["Windowed", "Fullscreen", "Exclusive fullscreen"])
+	_check_row(list, "Vertical sync", "vsync")
+	var caps: Array = []
+	for cap in Settings.FPS_CAPS:
+		caps.append("Unlimited" if cap == 0 else "%d fps" % cap)
+	_option_row(list, "Frame rate limit", "fps_cap", caps)
+	_slider_row(list, "Render scale (FSR below 100%)", "render_scale", 0.5, 1.0, 0.05, "%d%%", 100.0)
+	_option_row(list, "Anti-aliasing (MSAA)", "msaa", ["Off", "2×", "4×", "8×"])
+	_option_row(list, "Shadow quality", "shadow_quality", ["Low", "Medium", "High"])
+	_check_row(list, "Ambient occlusion", "ssao")
+	_check_row(list, "Glow", "glow")
+	return page
+
+
+func _build_interface_page() -> Control:
+	var page := _settings_page("Interface", "The HUD and how inputs are named.")
+	var list: VBoxContainer = page.get_meta("list")
+	_slider_row(list, "HUD scale", "hud_scale", 1.0, 1.8, 0.05, "%d%%", 100.0)
+	_option_row(list, "Controller button names", "glyphs", ["Xbox", "PlayStation", "Nintendo"])
+	_check_row(list, "Show control hints", "show_control_hints")
+	return page
+
+
+func _build_capture_overlay() -> void:
+	_capture_overlay = ColorRect.new()
+	(_capture_overlay as ColorRect).color = Color(0.02, 0.03, 0.05, 0.82)
+	_capture_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_capture_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_capture_overlay.visible = false
+	_root.add_child(_capture_overlay)
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(520, 0)
+	card.add_theme_stylebox_override("panel", _box(Color(0.06, 0.07, 0.10, 0.98), 14, Color(COLOR_AURA, 0.35), Vector2(32, 28)))
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_capture_overlay.add_child(center)
+	center.add_child(card)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	card.add_child(column)
+	_capture_title = Label.new()
+	_capture_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_capture_title.add_theme_font_size_override("font_size", 28)
+	column.add_child(_capture_title)
+	_capture_label = Label.new()
+	_capture_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_capture_label.add_theme_font_size_override("font_size", 18)
+	_capture_label.add_theme_color_override("font_color", COLOR_AURA)
+	column.add_child(_capture_label)
+	var hint := Label.new()
+	hint.text = "Esc cancels  ·  Backspace clears this slot"
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.add_theme_font_size_override("font_size", 13)
+	hint.add_theme_color_override("font_color", COLOR_DIM)
+	column.add_child(hint)
+
+
+# --- Controls page ------------------------------------------------------------
+
+func _refresh_controls() -> void:
+	if _controls_list == null:
+		return
+	for i in _device_buttons.size():
+		_device_buttons[i].button_pressed = i == _device
+	for child in _controls_list.get_children():
+		child.queue_free()
+	var listed := {}
+	for group: Array in _catalog():
+		var rows: Array = []
+		for entry: Array in group[1]:
+			var action := StringName(entry[0])
+			if not InputMap.has_action(action):
+				continue
+			listed[action] = true
+			rows.append(entry)
+		if rows.is_empty():
+			continue
+		_controls_list.add_child(_group_header(group[0]))
+		for entry: Array in rows:
+			_controls_list.add_child(_binding_row(StringName(entry[0]), entry[1]))
+	var others: Array = []
+	for action in Settings.bindable_actions():
+		if not listed.has(action):
+			others.append(action)
+	if not others.is_empty():
+		_controls_list.add_child(_group_header("Other"))
+		for action: StringName in others:
+			_controls_list.add_child(_binding_row(action, str(action).capitalize()))
+
+
+## CATALOG plus the "try another category" keys, named after the categories.
+func _catalog() -> Array:
+	var catalog := CATALOG.duplicate(true)
+	for group: Array in catalog:
+		if group[0] == "Hatsu":
+			var entries: Array = group[1]
+			for i in NenType.LIST_ORDER.size():
+				entries.insert(entries.size() - 1, ["hatsu_select_%d" % (i + 1),
+					"Try %s" % NenType.CATEGORY_NAMES[NenType.LIST_ORDER[i]]])
+	return catalog
+
+
+func _binding_row(action: StringName, label_text: String) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var label := Label.new()
+	label.text = label_text
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.add_theme_color_override("font_color", COLOR_TEXT if Settings.is_default(action) else COLOR_AURA)
+	row.add_child(label)
+	var events := Settings.events_for(action, _device)
+	for slot in Settings.SLOTS:
+		var button := Button.new()
+		button.custom_minimum_size = Vector2(190, 32)
+		button.clip_text = true
+		if slot < events.size():
+			button.text = Settings.event_label(events[slot])
+		else:
+			button.text = "—"
+			button.add_theme_color_override("font_color", Color(COLOR_DIM, 0.6))
+		button.pressed.connect(_begin_capture.bind(action, slot, label_text))
+		row.add_child(button)
+	var reset := Button.new()
+	reset.text = "Reset"
+	reset.custom_minimum_size = Vector2(64, 32)
+	reset.disabled = Settings.is_default(action)
+	reset.pressed.connect(func() -> void: Settings.reset_action(action))
+	row.add_child(reset)
+	return row
+
+
+func _group_header(text: String) -> Control:
+	var box := VBoxContainer.new()
+	box.add_child(_spacer(8))
+	var label := Label.new()
+	label.text = text.to_upper()
+	label.add_theme_font_size_override("font_size", 12)
+	label.add_theme_color_override("font_color", COLOR_DIM)
+	box.add_child(label)
+	return box
+
+
+func _begin_capture(action: StringName, slot: int, label_text: String) -> void:
+	_capture_action = action
+	_capture_slot = slot
+	_capture_wait = 0.15
+	var what := "a key or mouse button" if _device == Settings.Device.KEYBOARD_MOUSE else "a button, trigger or stick direction"
+	_capture_title.text = label_text
+	_capture_label.text = "Press %s" % what
+	_capture_overlay.visible = true
+
+
+func _end_capture() -> void:
+	_capture_action = &""
+	if _capture_overlay:
+		_capture_overlay.visible = false
+
+
+func _handle_capture(event: InputEvent) -> void:
+	if _capture_wait > 0.0:
+		return
+	if event is InputEventKey and event.is_pressed() and not event.is_echo():
+		var key := event as InputEventKey
+		var code := key.physical_keycode
+		if code == KEY_ESCAPE and _capture_action != &"menu":
+			_end_capture()
+			return
+		if code == KEY_BACKSPACE or code == KEY_DELETE:
+			Settings.unbind(_capture_action, _device, _capture_slot)
+			_end_capture()
+			return
+		if _device == Settings.Device.KEYBOARD_MOUSE:
+			var clean := InputEventKey.new()
+			clean.physical_keycode = code
+			_commit(clean)
+		return
+	if _device == Settings.Device.KEYBOARD_MOUSE and event is InputEventMouseButton and event.is_pressed():
+		var clean_mouse := InputEventMouseButton.new()
+		clean_mouse.button_index = (event as InputEventMouseButton).button_index
+		_commit(clean_mouse)
+	elif _device == Settings.Device.CONTROLLER and event is InputEventJoypadButton and event.is_pressed():
+		var clean_button := InputEventJoypadButton.new()
+		clean_button.button_index = (event as InputEventJoypadButton).button_index
+		_commit(clean_button)
+	elif _device == Settings.Device.CONTROLLER and event is InputEventJoypadMotion:
+		var motion := event as InputEventJoypadMotion
+		if absf(motion.axis_value) > 0.6:
+			var clean_axis := InputEventJoypadMotion.new()
+			clean_axis.axis = motion.axis
+			clean_axis.axis_value = signf(motion.axis_value)
+			_commit(clean_axis)
+
+
+func _commit(event: InputEvent) -> void:
+	var action := _capture_action
+	_end_capture()
+	var displaced := Settings.bind(action, _capture_slot, event)
+	if displaced.is_empty():
+		_say("")
+	else:
+		var names := PackedStringArray()
+		for other in displaced:
+			names.append(_label_for(other))
+		_say("%s was also bound to %s; it has been moved here." % [Settings.event_label(event), ", ".join(names)])
+
+
+func _label_for(action: StringName) -> String:
+	for group: Array in _catalog():
+		for entry: Array in group[1]:
+			if StringName(entry[0]) == action:
+				return entry[1]
+	return str(action).capitalize()
+
+
+func _say(text: String) -> void:
+	_notice.text = text
+
+
+# --- Generic rows -------------------------------------------------------------
+
+func _settings_page(title: String, subtitle: String) -> Control:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 12)
+	page.add_child(_page_title(title, subtitle))
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	page.add_child(scroll)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 10)
+	scroll.add_child(list)
+	page.set_meta("list", list)
+	return page
+
+
+func _page_title(title: String, subtitle: String) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	var heading := Label.new()
+	heading.text = title
+	heading.add_theme_font_size_override("font_size", 26)
+	box.add_child(heading)
+	var sub := Label.new()
+	sub.text = subtitle
+	sub.add_theme_color_override("font_color", COLOR_DIM)
+	sub.add_theme_font_size_override("font_size", 13)
+	box.add_child(sub)
+	return box
+
+
+func _row(list: VBoxContainer, label_text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.custom_minimum_size = Vector2(0, 36)
+	var label := Label.new()
+	label.text = label_text
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(label)
+	list.add_child(row)
+	return row
+
+
+## `display_scale` multiplies the value for its readout (0.85 -> "85%").
+func _slider_row(list: VBoxContainer, label_text: String, property: String, low: float, high: float,
+		step: float, format: String, display_scale := 1.0) -> void:
+	var row := _row(list, label_text)
+	var slider := HSlider.new()
+	slider.min_value = low
+	slider.max_value = high
+	slider.step = step
+	slider.custom_minimum_size = Vector2(300, 24)
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider.value = Settings.get(property)
+	var readout := Label.new()
+	readout.custom_minimum_size = Vector2(70, 0)
+	readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	readout.add_theme_color_override("font_color", COLOR_AURA)
+	var show := func(value: float) -> void:
+		var shown := value * display_scale
+		readout.text = format % (roundi(shown) if format.contains("%d") else shown)
+	show.call(slider.value)
+	slider.value_changed.connect(func(value: float) -> void:
+		show.call(value)
+		Settings.set(property, value)
+		Settings.apply_all())
+	row.add_child(slider)
+	row.add_child(readout)
+
+
+func _check_row(list: VBoxContainer, label_text: String, property: String) -> void:
+	var row := _row(list, label_text)
+	var check := CheckButton.new()
+	check.button_pressed = Settings.get(property)
+	check.toggled.connect(func(on: bool) -> void:
+		Settings.set(property, on)
+		Settings.apply_all())
+	row.add_child(check)
+
+
+func _option_row(list: VBoxContainer, label_text: String, property: String, options: Array) -> void:
+	var row := _row(list, label_text)
+	var picker := OptionButton.new()
+	picker.custom_minimum_size = Vector2(240, 34)
+	for option: String in options:
+		picker.add_item(option)
+	picker.selected = int(Settings.get(property))
+	picker.item_selected.connect(func(index: int) -> void:
+		Settings.set(property, index)
+		Settings.apply_all())
+	row.add_child(picker)
+
+
+func _nav_button(text: String) -> Button:
+	var button := Button.new()
+	button.text = text
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.custom_minimum_size = Vector2(0, 38)
+	return button
+
+
+func _spacer(height: float) -> Control:
+	var spacer := Control.new()
+	spacer.custom_minimum_size = Vector2(0, height)
+	return spacer
+
+
+func _show_page(index: int) -> void:
+	_page = index
+	for i in _pages.size():
+		_pages[i].visible = i == index
+	for i in _nav_buttons.size():
+		_nav_buttons[i].button_pressed = i == index
+	_say("")
+
+
+# --- Theme --------------------------------------------------------------------
+
+func _box(color: Color, radius: int, border := Color(0, 0, 0, 0), padding := Vector2(12, 6)) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = color
+	box.set_corner_radius_all(radius)
+	if border.a > 0.0:
+		box.border_color = border
+		box.set_border_width_all(1)
+	box.content_margin_left = padding.x
+	box.content_margin_right = padding.x
+	box.content_margin_top = padding.y
+	box.content_margin_bottom = padding.y
+	return box
+
+
+func _make_theme() -> Theme:
+	var theme := Theme.new()
+	theme.default_font_size = 16
+	theme.set_stylebox("panel", "PanelContainer", _box(Color(0.05, 0.06, 0.09, 0.94), 14, Color(COLOR_AURA, 0.14), Vector2.ZERO))
+	theme.set_color("font_color", "Label", COLOR_TEXT)
+
+	theme.set_stylebox("normal", "Button", _box(Color(1, 1, 1, 0.04), 8))
+	theme.set_stylebox("hover", "Button", _box(Color(1, 1, 1, 0.10), 8))
+	theme.set_stylebox("pressed", "Button", _box(Color(COLOR_AURA, 0.20), 8, Color(COLOR_AURA, 0.35)))
+	theme.set_stylebox("hover_pressed", "Button", _box(Color(COLOR_AURA, 0.24), 8, Color(COLOR_AURA, 0.45)))
+	theme.set_stylebox("disabled", "Button", _box(Color(1, 1, 1, 0.015), 8))
+	theme.set_stylebox("focus", "Button", _box(Color(0, 0, 0, 0), 8, Color(COLOR_AURA, 0.7)))
+	theme.set_color("font_color", "Button", COLOR_TEXT)
+	theme.set_color("font_hover_color", "Button", Color.WHITE)
+	theme.set_color("font_pressed_color", "Button", Color.WHITE)
+	theme.set_color("font_disabled_color", "Button", Color(COLOR_DIM, 0.35))
+
+	for type in ["OptionButton", "CheckButton"]:
+		for state in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
+			theme.set_stylebox(state, type, theme.get_stylebox(state, "Button"))
+		theme.set_color("font_color", type, COLOR_TEXT)
+	theme.set_stylebox("panel", "PopupMenu", _box(Color(0.07, 0.08, 0.11, 0.98), 8, Color(COLOR_AURA, 0.14), Vector2(6, 6)))
+	theme.set_stylebox("hover", "PopupMenu", _box(Color(COLOR_AURA, 0.14), 6))
+	theme.set_color("font_color", "PopupMenu", COLOR_TEXT)
+
+	var track := _box(Color(1, 1, 1, 0.08), 3, Color(0, 0, 0, 0), Vector2(0, 3))
+	var fill := _box(Color(COLOR_AURA, 0.55), 3, Color(0, 0, 0, 0), Vector2(0, 3))
+	theme.set_stylebox("slider", "HSlider", track)
+	theme.set_stylebox("grabber_area", "HSlider", fill)
+	theme.set_stylebox("grabber_area_highlight", "HSlider", fill)
+
+	var bar := _box(Color(1, 1, 1, 0.03), 4, Color(0, 0, 0, 0), Vector2(2, 2))
+	var grabber := _box(Color(1, 1, 1, 0.16), 4, Color(0, 0, 0, 0), Vector2(2, 2))
+	theme.set_stylebox("scroll", "VScrollBar", bar)
+	theme.set_stylebox("grabber", "VScrollBar", grabber)
+	theme.set_stylebox("grabber_highlight", "VScrollBar", _box(Color(1, 1, 1, 0.26), 4, Color(0, 0, 0, 0), Vector2(2, 2)))
+	theme.set_stylebox("grabber_pressed", "VScrollBar", _box(Color(COLOR_AURA, 0.4), 4, Color(0, 0, 0, 0), Vector2(2, 2)))
+	return theme

@@ -1,0 +1,183 @@
+extends Node
+## Autoload "Sfx": one place to fire one-shot sounds.
+##
+## A `sound` argument may be:
+##   - an AudioStream,
+##   - an Array of AudioStreams (variants: one is picked at random, never the
+##     same one twice in a row),
+##   - a String path to a file, or to a folder (every .wav/.ogg/.mp3 in it
+##     becomes the variants). Loads are cached.
+## Every play gets a little pitch and volume jitter so repeats don't sound
+## mechanical. Looping sounds (a held aura hum, wind) are not for this: the
+## system that owns them keeps its own AudioStreamPlayer(3D) and fades it.
+##
+## Buses (created by Settings): Master > Music, SFX > (Nen, Foley), Ambience, UI.
+
+const POOL_3D := 40
+const POOL_2D := 10
+## Same sound at (almost) the same moment is played once (seconds).
+const REPEAT_GUARD := 0.03
+
+var _pool_3d: Array[AudioStreamPlayer3D] = []
+var _pool_2d: Array[AudioStreamPlayer] = []
+var _next_3d := 0
+var _next_2d := 0
+var _cache := {}
+var _last_pick := {}
+var _last_time := {}
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	for i in POOL_3D:
+		var player := AudioStreamPlayer3D.new()
+		player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(player)
+		_pool_3d.append(player)
+	for i in POOL_2D:
+		var player := AudioStreamPlayer.new()
+		add_child(player)
+		_pool_2d.append(player)
+
+
+## A positional one-shot at `position`. Returns the player (null if skipped).
+## `unit_size` is the distance (m) at which it sounds at full volume.
+func play_at(sound: Variant, position: Vector3, bus := &"SFX", volume_db := 0.0, pitch := 1.0,
+		jitter := 0.06, unit_size := 3.0, max_distance := 60.0) -> AudioStreamPlayer3D:
+	var stream := pick(sound)
+	if stream == null or _repeated(stream):
+		return null
+	var player := _free_3d()
+	player.stop()
+	if player.get_parent() != self:
+		player.reparent(self)
+	player.stream = stream
+	player.bus = bus
+	player.global_position = position
+	player.unit_size = unit_size
+	player.max_distance = max_distance
+	player.volume_db = volume_db + randf_range(-1.5, 1.5) * jitter * 10.0
+	player.pitch_scale = maxf(0.05, pitch * (1.0 + randf_range(-jitter, jitter)))
+	player.play()
+	return player
+
+
+## A positional one-shot that follows `node` while it plays.
+func play_on(sound: Variant, node: Node3D, bus := &"SFX", volume_db := 0.0, pitch := 1.0,
+		jitter := 0.06, unit_size := 3.0, max_distance := 60.0) -> AudioStreamPlayer3D:
+	var player := play_at(sound, node.global_position, bus, volume_db, pitch, jitter, unit_size, max_distance)
+	if player:
+		player.reparent(node, false)
+		player.position = Vector3.ZERO
+		if not player.finished.is_connected(_return_home.bind(player)):
+			player.finished.connect(_return_home.bind(player), CONNECT_ONE_SHOT)
+	return player
+
+
+## A non-positional one-shot (UI, the player's own body, stingers).
+func play_2d(sound: Variant, bus := &"UI", volume_db := 0.0, pitch := 1.0, jitter := 0.0) -> AudioStreamPlayer:
+	var stream := pick(sound)
+	if stream == null or _repeated(stream):
+		return null
+	var player := _pool_2d[_next_2d]
+	_next_2d = (_next_2d + 1) % _pool_2d.size()
+	player.stop()
+	player.stream = stream
+	player.bus = bus
+	player.volume_db = volume_db
+	player.pitch_scale = maxf(0.05, pitch * (1.0 + randf_range(-jitter, jitter)))
+	player.play()
+	return player
+
+
+## The stream `sound` resolves to this time (a random variant for sets).
+func pick(sound: Variant) -> AudioStream:
+	if sound is AudioStream:
+		return sound
+	var variants: Array = []
+	var key: Variant = sound
+	if sound is String or sound is StringName:
+		variants = load_variants(str(sound))
+	elif sound is Array:
+		variants = sound
+		key = sound.hash()
+	if variants.is_empty():
+		return null
+	if variants.size() == 1:
+		return variants[0]
+	var last: int = _last_pick.get(key, -1)
+	var index := randi() % variants.size()
+	if index == last:
+		index = (index + 1) % variants.size()
+	_last_pick[key] = index
+	return variants[index]
+
+
+## The streams behind a path: one file, or every audio file in a folder (sorted).
+func load_variants(path: String) -> Array:
+	if _cache.has(path):
+		return _cache[path]
+	var result: Array = []
+	if ResourceLoader.exists(path):
+		result.append(load(path))
+	elif DirAccess.dir_exists_absolute(path):
+		var files := ResourceLoader.list_directory(path)
+		files.sort()
+		for file in files:
+			var ext := file.get_extension().to_lower()
+			if ext in ["wav", "ogg", "mp3"]:
+				result.append(load(path.path_join(file)))
+	if result.is_empty():
+		push_warning("Sfx: no audio at %s" % path)
+	_cache[path] = result
+	return result
+
+
+func _repeated(stream: AudioStream) -> bool:
+	var now := Time.get_ticks_msec() * 0.001
+	var id := stream.get_instance_id()
+	if now - float(_last_time.get(id, -1.0)) < REPEAT_GUARD:
+		return true
+	_last_time[id] = now
+	return false
+
+
+## The next pool player that isn't busy, else the one that started longest ago.
+func _free_3d() -> AudioStreamPlayer3D:
+	# A player lent to a node that was freed went with it: replace it.
+	for i in _pool_3d.size():
+		if not is_instance_valid(_pool_3d[i]):
+			var fresh := AudioStreamPlayer3D.new()
+			fresh.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+			add_child(fresh)
+			_pool_3d[i] = fresh
+	for i in _pool_3d.size():
+		var index := (_next_3d + i) % _pool_3d.size()
+		var player := _pool_3d[index]
+		if not player.playing and player.get_parent() == self:
+			_next_3d = (index + 1) % _pool_3d.size()
+			return player
+	var player := _pool_3d[_next_3d]
+	_next_3d = (_next_3d + 1) % _pool_3d.size()
+	if player.get_parent() != self:
+		player.reparent(self)
+	return player
+
+
+## Let go of every stream at exit, so none is still referenced when the
+## engine checks for leaks (players lent to nodes may outlive the pool).
+func _exit_tree() -> void:
+	for player in _pool_3d:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
+	for player in _pool_2d:
+		player.stop()
+		player.stream = null
+	_cache.clear()
+	_last_pick.clear()
+
+
+func _return_home(player: AudioStreamPlayer3D) -> void:
+	if is_instance_valid(player) and player.get_parent() != self:
+		player.reparent(self)
