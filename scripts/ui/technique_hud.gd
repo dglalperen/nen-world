@@ -15,6 +15,12 @@ extends Control
 ##   red seal (封); trying it shakes the chip and flashes the seal with "not
 ##   learned". Learned techniques show their proficiency as a fine line along
 ##   the chip's top (story mode only: free training looks as it always did).
+## - Above the panel, a strip for the held techniques: 堅 Ken (its endurance
+##   left, running down), 隠 In (how deeply the aura is hidden) and 周 Shu
+##   (the coat on what is in hand). It only rises while one of them is in use
+##   (or holding a prop makes Shu relevant, or one is refused), so the panel
+##   looks as it always did for anyone not using them. Ken flashes red when it
+##   gives out.
 ##
 ## Like AuraHud, every value eases toward its target so changes read as motion.
 
@@ -45,6 +51,14 @@ const TECHNIQUES := [
 	{"key": "ryu", "kanji": "流", "name": "RYU", "technique": NenProgress.Technique.RYU},
 ]
 const SEAL_RED := Color(0.86, 0.25, 0.2)
+## The held-technique strip above the panel.
+const HELD := [
+	{"key": "ken", "kanji": "堅", "name": "KEN", "technique": NenProgress.Technique.KEN},
+	{"key": "in", "kanji": "隠", "name": "IN", "technique": NenProgress.Technique.IN},
+	{"key": "shu", "kanji": "周", "name": "SHU", "technique": NenProgress.Technique.SHU},
+]
+const STRIP_HEIGHT := 30.0
+const STRIP_GAP := 6.0
 
 const SHORT_NAMES := {
 	AuraFlow.Region.HEAD: "head",
@@ -105,6 +119,14 @@ var _refused := {}
 var _skill := {}
 ## A newly learned chip's seal breaks away (1 -> 0).
 var _unsealed := {}
+## The held-technique strip: eased 0..1 shown, and per chip lit, level,
+## flash, refusal and the Ken "gave out" flash.
+var _strip := 0.0
+var _held_on := {}
+var _held_level := {}
+var _held_flash := {}
+var _held_was := {}
+var _ken_broke := 0.0
 
 
 func _ready() -> void:
@@ -127,6 +149,12 @@ func _ready() -> void:
 		_refused[technique.key] = 0.0
 		_skill[technique.key] = 1.0
 		_unsealed[technique.key] = 0.0
+	for technique: Dictionary in HELD:
+		_held_on[technique.key] = 0.0
+		_held_level[technique.key] = 0.0
+		_held_flash[technique.key] = 0.0
+		_held_was[technique.key] = false
+		_refused[technique.key] = 0.0
 
 
 func _process(delta: float) -> void:
@@ -136,6 +164,7 @@ func _process(delta: float) -> void:
 			return
 		_nen = _player.nen
 		_nen.technique_refused.connect(_on_refused)
+		_nen.ken_broke.connect(func() -> void: _ken_broke = 1.0)
 		for technique: Dictionary in TECHNIQUES:
 			_locked[technique.key] = 0.0 if _nen.knows(technique.technique) else 1.0
 	if _en_sense == null or not is_instance_valid(_en_sense):
@@ -175,12 +204,36 @@ func _process(delta: float) -> void:
 	# Everything held on top of Ten/Ren: the flow techniques and the Hatsu.
 	_drain_shown = lerpf(_drain_shown, _nen.aura.technique_drain, 1.0 - exp(-8.0 * delta))
 
+	_step_held(delta)
 	_step_motes(delta)
 	queue_redraw()
 
 
+func _step_held(delta: float) -> void:
+	var aura := _nen.aura
+	var holding: bool = _player.combat.hands.holding if _player.combat and _player.combat.hands else false
+	var states := {
+		"ken": [_nen.ken_active, 1.0 - aura.ken_fatigue],
+		"in": [_nen.in_active, _nen.in_strength],
+		"shu": [_nen.shu_coat > 0.01, _nen.shu_coat],
+	}
+	var wanted := holding or _ken_broke > 0.0
+	for key: String in states:
+		var active: bool = states[key][0]
+		if active and not _held_was[key]:
+			_held_flash[key] = 1.0
+		_held_was[key] = active
+		_held_on[key] = lerpf(_held_on[key], 1.0 if active else 0.0, 1.0 - exp(-(9.0 if active else 4.0) * delta))
+		_held_level[key] = lerpf(_held_level[key], clampf(states[key][1], 0.0, 1.0), 1.0 - exp(-10.0 * delta))
+		_held_flash[key] = maxf(0.0, _held_flash[key] - delta * 2.2)
+		_refused[key] = maxf(0.0, _refused[key] - delta * 1.6)
+		wanted = wanted or active or _refused[key] > 0.0 or _held_on[key] > 0.05
+	_ken_broke = maxf(0.0, _ken_broke - delta * 0.6)
+	_strip = lerpf(_strip, 1.0 if wanted else 0.0, 1.0 - exp(-(10.0 if wanted else 3.0) * delta))
+
+
 func _on_refused(technique: int) -> void:
-	for chip: Dictionary in TECHNIQUES:
+	for chip: Dictionary in TECHNIQUES + HELD:
 		if chip.technique == technique:
 			_refused[chip.key] = 1.0
 
@@ -204,6 +257,7 @@ func _draw() -> void:
 	_draw_motes()
 	_draw_chips()
 	_draw_readouts()
+	_draw_held_strip()
 
 
 # --- Body figure --------------------------------------------------------------
@@ -617,3 +671,92 @@ func _guard_hint() -> String:
 func _readout(font: Font, at: Vector2, width: float, label: String, value: String, active: bool) -> void:
 	draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, COLOR_DIM)
 	draw_string(font, at, value, HORIZONTAL_ALIGNMENT_RIGHT, width, 13, COLOR_TEXT if active else Color(COLOR_DIM, 0.6))
+
+
+# --- Held techniques (Ken, In, Shu) ------------------------------------------
+
+## Three small chips in a row above the panel, rising into place while in use.
+func _draw_held_strip() -> void:
+	if _strip < 0.01:
+		return
+	var font := get_theme_default_font()
+	var left := DIVIDER_X + 12.0
+	var width := (PANEL_SIZE.x - left - 14.0 - STRIP_GAP * (HELD.size() - 1)) / HELD.size()
+	var top := -STRIP_HEIGHT - STRIP_GAP + (1.0 - _strip) * 10.0
+	for i in HELD.size():
+		var technique: Dictionary = HELD[i]
+		var key: String = technique.key
+		var on: float = _held_on[key]
+		var flash: float = _held_flash[key]
+		var refused: float = _refused[key]
+		var locked := 0.0 if _nen.knows(technique.technique) else 1.0
+		var broke := _ken_broke if key == "ken" else 0.0
+		var shake := sin(maxf(refused, broke) * 38.0) * 3.0 * maxf(refused, broke)
+		var rect := Rect2(left + i * (width + STRIP_GAP) + shake, top, width, STRIP_HEIGHT)
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color(COLOR_PANEL, COLOR_PANEL.a * _strip)
+		box.bg_color = box.bg_color.blend(Color(COLOR_AURA, (0.03 + 0.08 * on + 0.12 * flash) * _strip))
+		var border := Color(COLOR_AURA.lerp(Color.WHITE, flash), (0.1 + 0.4 * on + 0.4 * flash) * _strip)
+		if broke > 0.0:
+			border = border.lerp(Color(COLOR_LOSS, _strip), broke)
+		if locked > 0.5:
+			border = border.lerp(Color(SEAL_RED, (0.25 + 0.6 * refused) * _strip), 0.3 + 0.7 * refused)
+		box.border_color = border
+		box.set_border_width_all(1)
+		box.set_corner_radius_all(6)
+		draw_style_box(box, rect)
+
+		var alpha := _strip * (1.0 - 0.55 * locked)
+		var kanji_pos := Vector2(rect.position.x + 5.0, rect.position.y + 22.0)
+		if on + flash > 0.01:
+			draw_string_outline(_kanji_font, kanji_pos, technique.kanji, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, 4,
+				Color(COLOR_AURA, (0.2 * on + 0.3 * flash) * alpha))
+		var kanji_color := Color(COLOR_DIM, 0.35).lerp(COLOR_AURA, on).lerp(Color.WHITE, flash)
+		draw_string(_kanji_font, kanji_pos, technique.kanji, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(kanji_color, kanji_color.a * alpha))
+		var text_x := rect.position.x + 27.0
+		var text_w := rect.size.x - 32.0
+		var label: String = technique.name
+		var label_color := Color(COLOR_DIM, (0.45 + 0.5 * on) * alpha)
+		if refused > 0.0 and locked > 0.5:
+			label = "NOT LEARNED"
+			label_color = Color(SEAL_RED.lerp(COLOR_DIM, 1.0 - refused), (0.5 + 0.5 * refused) * _strip)
+		elif broke > 0.3:
+			label = "SPENT"
+			label_color = Color(COLOR_LOSS, _strip)
+		draw_string(font, Vector2(text_x, rect.position.y + 13.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			9 if label.length() < 6 else 7, label_color)
+		draw_string(font, Vector2(text_x, rect.position.y + 13.0), _held_value(key), HORIZONTAL_ALIGNMENT_RIGHT, text_w, 10,
+			Color(COLOR_TEXT if on > 0.5 else COLOR_DIM, (0.4 + 0.6 * on) * alpha))
+		# The level: Ken's endurance left, In's depth, Shu's coat.
+		var bar := Rect2(text_x, rect.position.y + 19.0, text_w, 3.0)
+		draw_rect(bar, Color(COLOR_TRACK, COLOR_TRACK.a * _strip))
+		var level: float = _held_level[key]
+		if level > 0.005:
+			var fill := COLOR_AURA
+			var flicker := 1.0
+			if key == "ken" and level < 0.25:
+				# Running out: the bar warms and flickers.
+				fill = COLOR_AURA.lerp(COLOR_LOSS, 1.0 - level / 0.25)
+				flicker = 0.75 + 0.25 * sin(_time * 18.0)
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * level, bar.size.y)), Color(fill, (0.35 + 0.6 * on) * alpha * flicker))
+		if locked > 0.5 and refused > 0.0:
+			_draw_seal(Rect2(rect.position + Vector2(0, -3), rect.size), 1.0, refused, 0.0)
+
+
+## The value beside a held chip's name.
+func _held_value(key: String) -> String:
+	match key:
+		"ken":
+			var aura := _nen.aura
+			if _nen.ken_active:
+				var left := aura.ken_left
+				return "%d s" % ceili(left) if left < 90.0 else "%d:%02d" % [floori(left / 60.0), floori(fmod(left, 60.0))]
+			return "%d%%" % roundi((1.0 - aura.ken_fatigue) * 100.0) if aura.ken_fatigue > 0.02 else "—"
+		"in":
+			return "%d%%" % roundi(_nen.in_strength * 100.0) if _nen.in_active else "—"
+		"shu":
+			var hands: HeldObjectHands = _player.combat.hands if _player.combat else null
+			if hands and hands.holding:
+				return hands.held.noun
+			return "—"
+	return ""

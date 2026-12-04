@@ -10,16 +10,24 @@ extends Node3D
 ## through a thin target). Away from the body it frays: the core shrinks and
 ## dims, the haze loosens and a smoke trail streams behind it. Its density
 ## follows AuraShotModel.retention over the distance flown.
+## ARMED (a mine): it struck a surface and stuck there, small and breathing,
+## until something comes close or the technique sets it off (detonate()).
 ## SPENT: it hit something or came apart; the trail drifts off, then the node
 ## frees itself.
+##
+## A design's form tunes it before fire(): density and reach scales, a
+## seeker's turn toward the nearest target and its life counted in seconds
+## rather than metres, a mine's blast.
 ##
 ## Lives in the scene, not under the player, so it keeps flying while the
 ## player moves. Interpolation is off and it moves in _process: it follows
 ## rendered bone positions while held and stays smooth at any frame rate.
 
 signal landed(result: DamageModel.Result)
+## A mine went off (its blast already dealt).
+signal detonated
 
-enum Phase { HELD, FLYING, SPENT }
+enum Phase { HELD, FLYING, SPENT, ARMED }
 
 const ORB_SHADER := preload("res://shaders/hatsu_emission_orb.gdshader")
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
@@ -69,6 +77,37 @@ var _trail_points := PackedVector3Array()
 var _trail_times := PackedFloat32Array()
 var _query: PhysicsShapeQueryParameters3D
 var _sphere: SphereShape3D
+
+## Tuning, set before fire() (1 and off for the plain shot).
+## Density and knock-back, distance before it frays, flight speed.
+var density_scale := 1.0
+var reach_scale := 1.0
+var speed_scale := 1.0
+## Seeker: turn rate (rad/s) toward the nearest target in front, and seconds
+## for its density to halve (0 = it frays with distance, as a shot).
+var seek_rate := 0.0
+var half_life := 0.0
+## Mine: sticks to the first surface it meets and arms instead of bursting.
+var mine := false
+var blast_radius := 2.6
+var blast_damage := 10.5
+var mine_life := 30.0
+## Name on the strike's damage caption.
+var caption := "AURA SHOT"
+var _flight_time := 0.0
+var _seek_target: Node3D
+var _seek_scan := 0.0
+var _armed_time := 0.0
+var _armed_normal := Vector3.UP
+var _near := 0.0
+
+## Seconds after landing before a mine can be set off by something near it,
+## and the share of its blast radius that sets it off.
+const ARM_DELAY := 0.6
+const TRIGGER_SHARE := 0.55
+## How far (m) and how wide (degrees off the flight) a seeker looks.
+const SEEK_RANGE := 26.0
+const SEEK_CONE := 75.0
 
 
 ## Creates a held ball in `parent` (the current scene) for `player`.
@@ -139,7 +178,7 @@ func fire(direction: Vector3) -> void:
 	phase = Phase.FLYING
 	_direction = direction.normalized()
 	_launch_charge = charge
-	_speed = AuraShotModel.speed(charge)
+	_speed = AuraShotModel.speed(charge) * speed_scale
 	_inflow.emitting = false
 	# Loose puffs torn off the ball around the ribbon trail: scattered over the
 	# ball's volume and thrown every way, so they don't line up frame by frame.
@@ -176,6 +215,8 @@ func _process(delta: float) -> void:
 			_light.light_energy = 0.3 + 1.4 * charge
 		Phase.FLYING:
 			_fly(delta)
+		Phase.ARMED:
+			_step_armed(delta)
 		Phase.SPENT:
 			_spent_age += delta
 			if _spent_age > LINGER:
@@ -184,6 +225,9 @@ func _process(delta: float) -> void:
 
 
 func _fly(delta: float) -> void:
+	_flight_time += delta
+	if seek_rate > 0.0:
+		_steer(delta)
 	var step := _direction * _speed * delta
 	var hit := _sweep(step)
 	if hit.is_empty():
@@ -192,7 +236,7 @@ func _fly(delta: float) -> void:
 	else:
 		global_position = hit.position
 		travelled += step.length() * float(hit.fraction)
-	_fade = AuraShotModel.retention(travelled, power)
+	_fade = _retention()
 	_apply_size(delta)
 	_light.light_energy = (0.4 + 1.4 * _launch_charge) * _fade
 	if not hit.is_empty():
@@ -239,8 +283,14 @@ func _impact(hit: Dictionary) -> void:
 	var collider: Object = hit.collider
 	var target := _find_target(collider)
 	var rigid := collider as RigidBody3D
-	var density := AuraShotModel.density_at(_launch_charge, power, travelled)
-	var impulse := AuraShotModel.impulse_at(_launch_charge, power, travelled)
+	if mine:
+		if target == null and rigid == null:
+			_arm(point, normal)
+		else:
+			detonate()
+		return
+	var density := AuraShotModel.launch_density(_launch_charge, power) * _fade * density_scale
+	var impulse := AuraShotModel.impulse_at(_launch_charge, power, 0.0) * _fade * density_scale
 	var size := clampf(_shown_radius / AuraShotModel.RADIUS_MAX, 0.3, 1.0)
 	var result: DamageModel.Result = null
 	if target:
@@ -254,7 +304,7 @@ func _impact(hit: Dictionary) -> void:
 		strike.point = point
 		strike.collider = collider
 		strike.shape = hit.shape
-		strike.caption = "AURA SHOT"
+		strike.caption = caption
 		result = target.take_strike(strike)
 		if shooter and shooter.combat:
 			shooter.combat.struck.emit(target, result)
@@ -271,6 +321,174 @@ func _impact(hit: Dictionary) -> void:
 	NenSfx.shot_landed(point, size * _fade, target != null or rigid != null)
 	landed.emit(result)
 	_spend()
+
+
+## Share of the launch density left: over distance for a shot (stretched by
+## reach_scale), over time for a seeker.
+func _retention() -> float:
+	if half_life > 0.0:
+		return pow(0.5, _flight_time / half_life)
+	return AuraShotModel.retention(travelled / maxf(reach_scale, 0.01), power)
+
+
+## Seeker: turns after the nearest target ahead, re-chosen a few times a second.
+func _steer(delta: float) -> void:
+	_seek_scan -= delta
+	if _seek_scan <= 0.0 or not is_instance_valid(_seek_target):
+		_seek_scan = 0.25
+		_seek_target = _find_seek_target()
+	if _seek_target == null:
+		return
+	var aim := _seek_target.global_position + Vector3.UP * 1.1
+	if _seek_target.has_method("get_aim_point"):
+		aim = _seek_target.get_aim_point()
+	var want := (aim - global_position).normalized()
+	var angle := _direction.angle_to(want)
+	if angle < 0.0001:
+		return
+	var turn := minf(1.0, seek_rate * delta / angle)
+	_direction = _direction.slerp(want, turn).normalized()
+
+
+func _find_seek_target() -> Node3D:
+	var space := get_world_3d().direct_space_state
+	var sphere := SphereShape3D.new()
+	sphere.radius = SEEK_RANGE
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis.IDENTITY, global_position)
+	if shooter:
+		query.exclude = [shooter.get_rid()]
+	var best: Node3D = null
+	var best_score := INF
+	var seen := {}
+	for hit in space.intersect_shape(query, 48):
+		var target := _find_target(hit.collider) as Node3D
+		if target == null or target == shooter or seen.has(target):
+			continue
+		seen[target] = true
+		var to := target.global_position + Vector3.UP * 1.1 - global_position
+		var angle := rad_to_deg(_direction.angle_to(to))
+		if angle > SEEK_CONE:
+			continue
+		var score := to.length() * (1.0 + angle / 45.0)
+		if score < best_score:
+			best_score = score
+			best = target
+	return best
+
+
+## Mine: stuck to the surface at `point`, armed after a moment.
+func _arm(point: Vector3, normal: Vector3) -> void:
+	phase = Phase.ARMED
+	_armed_time = 0.0
+	_armed_normal = normal.normalized() if normal.length_squared() > 0.0001 else Vector3.UP
+	global_position = point + _armed_normal * _shown_radius * 0.6
+	_smoke.emitting = false
+	_trail_points.clear()
+	_trail_times.clear()
+	NenSfx.play(&"shot_fizzle", point, -6.0, 0.7)
+	AuraShotBurst.spawn(get_parent(), point, _armed_normal, 0.35, AuraShotBurst.Kind.FIZZLE, 0.3)
+
+
+func _step_armed(delta: float) -> void:
+	_armed_time += delta
+	_near = maxf(0.0, _near - delta * 2.0)
+	if _armed_time > ARM_DELAY and _intruder():
+		detonate()
+		return
+	if _armed_time > mine_life:
+		dissipate()
+		return
+	_apply_size(delta)
+	var beat := 0.5 + 0.5 * sin(_armed_time * lerpf(3.0, 14.0, _near))
+	_light.light_energy = (0.15 + 0.5 * beat) * (0.6 + 0.4 * _launch_charge)
+
+
+## Something that can be hurt (or a moving loose body) inside the trigger.
+func _intruder() -> bool:
+	var sphere := SphereShape3D.new()
+	sphere.radius = blast_radius * TRIGGER_SHARE
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis.IDENTITY, global_position)
+	if shooter:
+		query.exclude = [shooter.get_rid()]
+	for hit in get_world_3d().direct_space_state.intersect_shape(query, 16):
+		var target := _find_target(hit.collider)
+		if target and target != shooter:
+			return true
+		var rigid := hit.collider as RigidBody3D
+		if rigid and rigid.linear_velocity.length() > 1.5:
+			return true
+	# Close but not yet in: it quickens.
+	_near = minf(1.0, _near + 0.1)
+	return false
+
+
+## Sets the mine (or a mine-ball that struck someone) off: everything inside
+## the blast takes a blow that weakens toward the edge, loose things are
+## thrown out from it.
+func detonate() -> void:
+	if phase == Phase.SPENT:
+		return
+	var at := global_position
+	var space := get_world_3d().direct_space_state
+	var sphere := SphereShape3D.new()
+	sphere.radius = blast_radius
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis.IDENTITY, at)
+	if shooter:
+		query.exclude = [shooter.get_rid()]
+	var density := AuraShotModel.launch_density(_launch_charge, power) * density_scale
+	var struck := {}
+	for hit in space.intersect_shape(query, 32):
+		var collider: Object = hit.collider
+		var target := _find_target(collider)
+		var body := collider as Node3D
+		if target and target != shooter and not struck.has(target):
+			struck[target] = true
+			var to := (target as Node3D).global_position + Vector3.UP - at
+			var falloff := 1.0 - clampf(to.length() / blast_radius, 0.0, 1.0) * 0.7
+			var strike := Strike.new()
+			strike.attacker = shooter
+			strike.base_damage = blast_damage * falloff
+			strike.attacker_density = density * falloff
+			strike.strength = 1.0
+			strike.impulse = AuraShotModel.BASE_IMPULSE * 1.5 * falloff * density_scale
+			strike.direction = to.normalized() if to.length_squared() > 0.001 else Vector3.UP
+			strike.point = at + strike.direction * minf(to.length(), 0.5)
+			strike.collider = collider
+			strike.shape = hit.shape
+			strike.caption = caption
+			var result: DamageModel.Result = target.take_strike(strike)
+			if shooter and shooter.combat:
+				shooter.combat.struck.emit(target, result)
+		elif body is RigidBody3D and not struck.has(body):
+			struck[body] = true
+			var rigid := body as RigidBody3D
+			var offset := rigid.global_position - at
+			var falloff := 1.0 - clampf(offset.length() / blast_radius, 0.0, 1.0)
+			var out := (offset.normalized() + Vector3.UP * 0.6).normalized()
+			rigid.apply_central_impulse(out * AuraShotModel.BASE_IMPULSE * 1.2 * falloff * density_scale)
+	var size := clampf(blast_radius / 3.0, 0.5, 1.0)
+	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.TARGET, 1.0)
+	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.SURFACE, 0.9)
+	if shooter:
+		var rig := shooter.camera_rig
+		var dist := rig.camera.global_position.distance_to(at)
+		rig.add_trauma(clampf(0.55 - dist / 40.0, 0.12, 0.5))
+		if shooter.combat and not struck.is_empty():
+			shooter.combat.hit_stop(0.06)
+	NenSfx.shot_landed(at, 1.0, not struck.is_empty())
+	NenSfx.play(&"surge_land", at, -3.0, 1.15)
+	detonated.emit()
+	_spend()
+
+
+func is_armed() -> bool:
+	return phase == Phase.ARMED
 
 
 ## A landing near the camera shakes it; one far away barely registers.
@@ -306,6 +524,9 @@ func _spend() -> void:
 ## Sizes and shades the ball from its charge (held) or what is left of it (flying).
 func _apply_size(delta: float) -> void:
 	var target := AuraShotModel.radius(charge) * (lerpf(0.7, 1.0, _fade) if phase == Phase.FLYING else 1.0)
+	if phase == Phase.ARMED:
+		# Settled and drawn in on itself, breathing faster when someone is near.
+		target = AuraShotModel.radius(_launch_charge) * (0.62 + 0.08 * sin(_armed_time * lerpf(3.0, 14.0, _near)))
 	if charge <= 0.001 and phase == Phase.HELD:
 		target = 0.02
 	_shown_radius = lerpf(_shown_radius, target, 1.0 - exp(-14.0 * delta)) if delta > 0.0 else target

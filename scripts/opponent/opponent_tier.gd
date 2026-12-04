@@ -1,0 +1,114 @@
+class_name OpponentTier
+extends RefCounted
+## How good a sparring partner is, as Nen training rather than as a dial:
+## each level is a NenProgress (experience in the three qualities, techniques
+## learned and how well), and the partner's live NenStats are derived from it
+## exactly as the player's are. Its fighting habits (how fast it reacts, how
+## long its tells are, how often it feints, how well it reads aura) are then
+## read off those same stats, so a partner with a quicker Ryu also guards in
+## time more often. Pure logic.
+
+enum Level { NOVICE, STEADY, ADEPT }
+
+const NAMES := ["Novice", "Steady", "Adept"]
+const T := NenProgress.Technique
+const Q := NenProgress.Quality
+
+## Experience per quality and proficiency per technique for each level.
+const TRAINING := {
+	Level.NOVICE: {
+		"xp": {Q.QUANTITY: 60.0, Q.OUTPUT: 30.0, Q.CONTROL: 50.0},
+		"skill": {T.TEN: 0.45, T.ZETSU: 0.3, T.REN: 0.3, T.GYO: 0.2, T.RYU: 0.12, T.KEN: 0.1},
+	},
+	Level.STEADY: {
+		"xp": {Q.QUANTITY: 160.0, Q.OUTPUT: 120.0, Q.CONTROL: 180.0},
+		"skill": {T.TEN: 0.75, T.ZETSU: 0.6, T.REN: 0.6, T.GYO: 0.5, T.RYU: 0.45, T.KEN: 0.4, T.KO: 0.2},
+	},
+	Level.ADEPT: {
+		"xp": {Q.QUANTITY: 360.0, Q.OUTPUT: 300.0, Q.CONTROL: 460.0},
+		"skill": {T.TEN: 0.95, T.ZETSU: 0.85, T.REN: 0.85, T.GYO: 0.85, T.RYU: 0.85, T.KEN: 0.8,
+			T.KO: 0.6, T.IN: 0.6},
+	},
+}
+
+
+## The fighting habits that follow from a body of training.
+class Profile:
+	var level := 0
+	var stats: NenStats
+	var progress: NenProgress
+	## Seconds from seeing a blow start to the guard (or a step back) beginning.
+	var reaction := 0.35
+	## Chance it reacts to a blow at all (a novice is often caught flat).
+	var guard_chance := 0.6
+	## Multiplies every tell (wind-up) length: a novice telegraphs long.
+	var tell_scale := 1.0
+	## Chance a committed attack is a feint instead.
+	var feint_chance := 0.1
+	## Chance it reads where the player's aura sits (and aims at the thin spot).
+	var read_chance := 0.5
+	## Ryu share it moves into a striking limb, and into an expected target.
+	var strike_ryu := 0.4
+	var guard_ryu := 0.4
+	## Seconds between decisions in neutral.
+	var think := 0.4
+	## Hides its Ryu with In (only Gyo shows where its aura sits).
+	var uses_in := false
+	## Throws a true Ko for its heavy blow sometimes (everything in the fist).
+	var uses_ko := false
+	## Ko charge it builds for one (0..1).
+	var ko_charge := 0.5
+	## Seconds it keeps Gyo up when it decides to look.
+	var gyo_hold := 3.0
+	var max_health := 140.0
+	## Health share at which it stops and yields.
+	var yield_at := 0.2
+	## Preferred distance (m) between bodies while measuring, and striking range.
+	var outside := 2.25
+	var reach := 1.05
+	## Top footwork speed (m/s).
+	var speed := 1.6
+
+
+static func progress_for(level: int) -> NenProgress:
+	var p := NenProgress.apprentice()
+	p.awaken(NenProgress.Awakening.SLOW)
+	var spec: Dictionary = TRAINING[clampi(level, 0, Level.ADEPT)]
+	for quality: int in spec.xp:
+		p.experience[quality] = spec.xp[quality]
+	# Unlock in canon order so prerequisites are always met.
+	for technique: int in [T.TEN, T.ZETSU, T.REN, T.KEN, T.GYO, T.IN, T.SHU, T.EN, T.RYU, T.KO, T.HATSU]:
+		if spec.skill.has(technique):
+			p.unlock(technique)
+			p.proficiency[technique] = spec.skill[technique]
+	return p
+
+
+static func profile(level: int) -> Profile:
+	var p := progress_for(level)
+	var out := Profile.new()
+	out.level = clampi(level, 0, Level.ADEPT)
+	out.progress = p
+	out.stats = p.derive_stats(NenStats.new())
+	var control := p.level(Q.CONTROL)
+	var quantity := p.level(Q.QUANTITY)
+	var ryu := p.skill(T.RYU)
+	var gyo := p.skill(T.GYO)
+	# Reflexes follow how fast its aura moves: a guard that can't fill in time
+	# is a guard it doesn't bother raising.
+	var flow := clampf(out.stats.ryu_flow_rate / 10.0, 0.0, 1.0)
+	out.reaction = lerpf(0.46, 0.17, flow)
+	out.guard_chance = lerpf(0.45, 0.9, 0.5 * flow + 0.5 * control)
+	out.tell_scale = lerpf(1.55, 0.75, control)
+	out.feint_chance = lerpf(0.04, 0.3, ryu)
+	out.read_chance = lerpf(0.3, 0.95, 0.5 * gyo + 0.5 * control)
+	out.strike_ryu = out.stats.ryu_max_focus * 0.9
+	out.guard_ryu = out.stats.ryu_max_focus * 0.8
+	out.think = lerpf(0.55, 0.25, control)
+	out.uses_in = p.is_unlocked(T.IN) and p.skill(T.IN) > 0.3
+	out.uses_ko = p.is_unlocked(T.KO) and p.skill(T.KO) > 0.4
+	out.ko_charge = clampf(lerpf(0.3, 0.7, p.skill(T.KO)), 0.0, 1.0 - 0.45 * out.stats.ko_spill)
+	out.gyo_hold = lerpf(2.0, 4.0, gyo)
+	out.max_health = roundf(lerpf(120.0, 220.0, quantity))
+	out.speed = lerpf(1.3, 2.1, control)
+	return out

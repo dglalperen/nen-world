@@ -11,6 +11,9 @@ extends CanvasLayer
 ##   a proficiency stroke and a word for how far along they are; locked ones
 ##   are faint and sealed, with what they still need (and "ready to learn"
 ##   once nothing is missing).
+## - Beside the Hatsu entry: the user's own ability (HatsuBuilder). The `hatsu`
+##   input or a click opens it: to review a sealed one, or in free training
+##   to design one. In story mode only Oboro's trial writes it.
 ##
 ## Pauses the game like the settings menu (PROCESS_MODE_ALWAYS, blurred
 ## backdrop). Created once under the root by the player's NenController.
@@ -93,7 +96,11 @@ func _ready() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if event.is_echo():
+	if event.is_echo() or _hatsu_builder_open():
+		return
+	if _open and event.is_action_pressed("hatsu"):
+		_open_hatsu()
+		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("journal"):
 		if _open:
@@ -180,6 +187,7 @@ func _build() -> void:
 	_backdrop.material = _backdrop_material
 	_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	_backdrop.gui_input.connect(_on_backdrop_input)
 	add_child(_backdrop)
 
 	_book = Control.new()
@@ -361,6 +369,9 @@ func _draw_right(nen: NenController, progress: NenProgress) -> void:
 		var column := technique % 2
 		var row := technique / 2
 		_draw_technique(progress, technique, Vector2(x0 + column * (col_w + 6.0), 130.0 + row * 94.0), col_w)
+	# The free cell beside Hatsu: the user's own ability.
+	var hatsu_row := NenProgress.Technique.HATSU / 2
+	_draw_hatsu_entry(nen, progress, Vector2(x0 + (col_w + 6.0), 130.0 + hatsu_row * 94.0), col_w)
 
 
 func _draw_technique(progress: NenProgress, technique: int, at: Vector2, width: float) -> void:
@@ -504,3 +515,58 @@ func _draw_wrapped(text: String, at: Vector2, width: float, font_size: int, colo
 
 static func _ease(x: float) -> float:
 	return 1.0 - pow(1.0 - clampf(x, 0.0, 1.0), 3.0)
+
+
+# --- The user's own Hatsu (HatsuBuilder) --------------------------------------------
+
+## Where the Hatsu entry sits on the page (clickable when it opens something).
+var _hatsu_rect := Rect2()
+
+
+func _draw_hatsu_entry(nen: NenController, progress: NenProgress, at: Vector2, width: float) -> void:
+	var design := nen.design
+	var can_open := design != null or progress.sandbox
+	_hatsu_rect = Rect2(at - Vector2(4, 4), Vector2(width + 8, 86)) if can_open else Rect2()
+	# A faint frame, like a slip of paper tucked into the book.
+	_page.draw_rect(Rect2(at - Vector2(4, 4), Vector2(width + 8, 86)), Color(INK, 0.04))
+	_page.draw_rect(Rect2(at - Vector2(4, 4), Vector2(width + 8, 86)), Color(INK, 0.18), false, 1.0)
+	var text_x := at.x + 8.0
+	if design:
+		_stamp(at + Vector2(width - 40, 6), 30.0, "封", 0.9)
+		var title := design.ability_name
+		var size := 22
+		while size > 13 and _brush_font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > width - 60:
+			size -= 1
+		_page.draw_string(_brush_font, Vector2(text_x, at.y + 28), title, HORIZONTAL_ALIGNMENT_LEFT, -1, size, INK)
+		var form_name := HatsuForms.form_name(design.form) if HatsuForms.has_form(design.form) else ""
+		_page.draw_string(_serif_italic, Vector2(text_x, at.y + 48), "%s · %s" % [NenType.CATEGORY_NAMES.get(design.category, ""), form_name],
+			HORIZONTAL_ALIGNMENT_LEFT, width - 50, 12, INK_SOFT)
+		_page.draw_string(_serif_italic, Vector2(text_x, at.y + 70), "%s  review it" % Settings.hint(&"hatsu", "V"),
+			HORIZONTAL_ALIGNMENT_LEFT, width - 10, 12, RUST)
+	else:
+		_page.draw_string(_serif_bold, Vector2(text_x, at.y + 22), "YOUR OWN ABILITY", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK_SOFT)
+		_page.draw_string(_serif_italic, Vector2(text_x, at.y + 44), "Unwritten.", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK_FAINT)
+		var line := "%s  design it" % Settings.hint(&"hatsu", "V") if progress.sandbox else "Oboro will help you write it."
+		_page.draw_string(_serif_italic, Vector2(text_x, at.y + 66), line, HORIZONTAL_ALIGNMENT_LEFT, width - 10, 12,
+			RUST if progress.sandbox else INK_FAINT)
+
+
+func _open_hatsu() -> void:
+	var nen := _nen()
+	if nen == null or (nen.design == null and not nen.progress.sandbox):
+		return
+	HatsuBuilder.summon(get_tree()).open_from_journal()
+
+
+func _hatsu_builder_open() -> bool:
+	var builder := get_tree().root.get_node_or_null(^"HatsuBuilder") as HatsuBuilder
+	return builder != null and builder.is_open()
+
+
+func _on_backdrop_input(event: InputEvent) -> void:
+	var click := event as InputEventMouseButton
+	if not _open or click == null or not click.pressed or click.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if _hatsu_rect.has_area() and _hatsu_rect.has_point(_page.get_local_mouse_position()):
+		UiSounds.press()
+		_open_hatsu()

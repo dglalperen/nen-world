@@ -21,6 +21,12 @@ extends HatsuTechnique
 ## (LimbIK) as a ProceduralPose overlay, body hugging the surface and head up;
 ## tacky films where palms and soles touch and sticky strands that stretch and
 ## snap as they lift (ClingTraces).
+##
+## Forms (HatsuForms): "cling" is the above, its grip and crawl speed tuned by
+## the design. "current" turns the aura on the fists to electricity instead:
+## hold V and they crackle (CurrentVisual); every blow that lands while they
+## are charged discharges into the target as a second, aura-borne hit, and
+## the current jumps on to the nearest other target within its arc reach.
 
 enum State { IDLE, SEEKING, CLINGING }
 
@@ -98,6 +104,22 @@ var _overlay_added := false
 var _ik: LimbIK
 var _gait := ClingGait.new()
 var _traces: ClingTraces
+## The design's form and what it tunes (plain values without a design).
+var _form := &"cling"
+var _grip := 1.0
+var _crawl_scale := 1.0
+var _voltage := 9.0
+var _arc_reach := 2.5
+## Current: 0..1 charge on the fists, and its visual.
+var _charge := 0.0
+var _current: CurrentVisual
+var _combat_bound := false
+var _current_pose := 0.0
+
+## Current: seconds to charge the fists, AP/s held, AP per discharge.
+const CURRENT_RAMP := 0.4
+const CURRENT_DRAIN := 2.5
+const DISCHARGE_COST := 3.0
 
 
 func _ready() -> void:
@@ -111,11 +133,30 @@ func _ready() -> void:
 	_gait.lifted.connect(func(limb: int, at: Vector3) -> void: _traces.on_lifted(limb, at, _normal))
 
 
+func on_design_changed() -> void:
+	cancel()
+	_form = form()
+	_grip = tuned(&"grip", 0.8, 1.25, 1.0)
+	_crawl_scale = tuned(&"crawl", 0.75, 1.3, 1.0)
+	if _form == &"current":
+		_voltage = lerpf(4.0, 15.0, design.param(&"voltage"))
+		_arc_reach = lerpf(1.2, 4.5, design.param(&"arc"))
+
+
+## Grip strength: affinity, the design's tuning and its conditions.
+func _grip_power() -> float:
+	return potency() * _grip
+
+
 func technique_name() -> String:
-	return "Cling"
+	return "Current" if _form == &"current" else "Cling"
 
 
-func status_text() -> String:
+func _status_text() -> String:
+	if _form == &"current":
+		if _held:
+			return "Fists charged: land a blow" if _charge >= 1.0 else "Charging the fists %d%%" % roundi(_charge * 100.0)
+		return "Hold to turn the aura on your fists to current"
 	match _state:
 		State.CLINGING:
 			if _slipping > 0.0:
@@ -126,18 +167,29 @@ func status_text() -> String:
 	return "Hold V at a wall to stick and crawl"
 
 
-func press() -> void:
+func _press() -> void:
+	if _form == &"current":
+		_held = true
+		_bind_combat()
+		_ensure_current()
+		_current.bolt(player.combat.fist_position(0), player.combat.fist_position(1), 0.012)
+		_set_current_overlay(true)
+		NenSfx.play(&"ko_fizzle", player, -6.0, 1.7)
+		return
 	_held = true
 	_just_pressed = true
 	if _state == State.IDLE:
 		_state = State.SEEKING
 
 
-func hold(_delta: float) -> void:
+func _hold(_delta: float) -> void:
 	_held = true
 
 
-func release() -> void:
+func _release() -> void:
+	if _form == &"current":
+		_held = false
+		return
 	_held = false
 	if _state == State.CLINGING:
 		NenSfx.play(&"cling_release", player)
@@ -146,6 +198,9 @@ func release() -> void:
 
 
 func tick(delta: float) -> void:
+	if _form == &"current":
+		_tick_current(delta)
+		return
 	_regrab -= delta
 	if _kick > 0.0:
 		_kick -= delta
@@ -158,7 +213,7 @@ func tick(delta: float) -> void:
 			_attach(hit)
 	_just_pressed = false
 	if _state == State.CLINGING:
-		_traces.strength = clampf(0.45 + 0.55 * power(), 0.0, 1.0)
+		_traces.strength = clampf(0.45 + 0.55 * power(), 0.0, 1.0) * visibility()
 	# Idle and fully faded out: leave the pose alone.
 	if _overlay_added and _state != State.CLINGING and _pose_weight < 0.002 and _kick <= 0.0:
 		player.animator.pose.remove_overlay(_overlay)
@@ -166,6 +221,11 @@ func tick(delta: float) -> void:
 
 
 func cancel() -> void:
+	_charge = 0.0
+	_current_pose = 0.0
+	if _current:
+		_current.clear()
+	_set_current_overlay(false)
 	if _state == State.CLINGING:
 		player.release_movement(_move_callable)
 	_state = State.IDLE
@@ -181,6 +241,8 @@ func cancel() -> void:
 
 
 func is_active() -> bool:
+	if _form == &"current":
+		return _held or _charge > 0.0
 	return _state != State.IDLE
 
 
@@ -194,6 +256,8 @@ func surface_normal() -> Vector3:
 
 
 func drain_per_second() -> float:
+	if _form == &"current":
+		return CURRENT_DRAIN * _charge
 	match _state:
 		State.CLINGING:
 			return drain_hold + drain_crawl * clampf(_speed / crawl_speed, 0.0, 1.5)
@@ -303,7 +367,7 @@ func _move(delta: float) -> void:
 		_lost = 0.0
 
 	var direction := _crawl_direction()
-	var speed := crawl_speed * (0.25 + 0.75 * power()) * nen.speed_multiplier
+	var speed := crawl_speed * (0.25 + 0.75 * minf(potency(), 1.3)) * _crawl_scale * nen.speed_multiplier
 	if Input.is_action_pressed("sprint"):
 		speed *= sprint_factor
 	var move := direction * speed
@@ -319,8 +383,9 @@ func _move(delta: float) -> void:
 	# Too weak a grip slides down, faster on steeper faces.
 	var steep := sqrt(maxf(0.0, 1.0 - _normal.y * _normal.y))
 	_slipping = 0.0
-	if power() < slide_below:
-		_slipping = slide_speed * (slide_below - power()) / slide_below * steep
+	var grip := _grip_power()
+	if grip < slide_below:
+		_slipping = slide_speed * (slide_below - grip) / slide_below * steep
 		if _floor_below():
 			_slipping = 0.0
 	var velocity := move - _up * _slipping
@@ -466,7 +531,7 @@ func _load_surface() -> void:
 
 func _wall_jump() -> void:
 	var p := player
-	var push := lerpf(0.6, 1.0, power())
+	var push := lerpf(0.6, 1.0, minf(potency(), 1.2))
 	var wish := p.camera_relative(p.move_input)
 	var steer := wish - _normal * wish.dot(_normal)
 	steer.y = 0.0
@@ -486,6 +551,141 @@ func _wall_jump() -> void:
 func _grippable(n: Vector3) -> bool:
 	var angle := n.angle_to(Vector3.UP)
 	return angle > player.floor_max_angle + 0.02 and angle < deg_to_rad(max_overhang_degrees)
+
+
+# --- Current ------------------------------------------------------------------------
+
+func _tick_current(delta: float) -> void:
+	if _held:
+		_charge = minf(1.0, _charge + delta / CURRENT_RAMP)
+	else:
+		_charge = maxf(0.0, _charge - delta / 0.3)
+	_current_pose = lerpf(_current_pose, _charge, 1.0 - exp(-10.0 * delta))
+	if _current:
+		_current.charge = _charge * minf(potency(), 1.3) * visibility()
+		if _charge > 0.0:
+			_current.wake()
+	if _charge <= 0.0 and _current_pose < 0.01:
+		_set_current_overlay(false)
+
+
+func _ensure_current() -> void:
+	if _current:
+		return
+	_current = CurrentVisual.new()
+	_current.player = player
+	add_child(_current)
+
+
+func _bind_combat() -> void:
+	if _combat_bound or player.combat == null:
+		return
+	_combat_bound = true
+	player.combat.struck.connect(_on_struck)
+
+
+## A blow landed while the fists were charged: the current goes into the
+## target as a hit of its own, and jumps on to the nearest other one.
+func _on_struck(target: Object, _result: DamageModel.Result) -> void:
+	if _form != &"current" or _charge < 0.3 or nen.hatsu != self or not (target is Node3D):
+		return
+	var combat := player.combat
+	var side: int = combat.seq.current.side if combat.seq.current else 1
+	var fist := combat.fist_position(side)
+	var first := target as Node3D
+	var strength := _charge * minf(potency(), 1.6)
+	nen.aura.spend(minf(DISCHARGE_COST, nen.aura.reserve))
+	_discharge(first, fist, strength, 1.0)
+	var second := _next_target(first)
+	if second:
+		_discharge(second, _aim_point(first), strength, 0.6)
+	player.camera_rig.add_trauma(0.12 + 0.12 * strength)
+	NenSfx.play(&"ko_fizzle", fist, NenSfx.strength_db(strength, 6.0), 1.9)
+	_charge = maxf(0.0, _charge - 0.35)
+
+
+func _discharge(target: Node3D, from: Vector3, strength: float, share: float) -> void:
+	var at := _aim_point(target)
+	_current.bolt(from, at, 0.02 + 0.015 * strength * share)
+	if target.has_method("take_strike"):
+		var strike := Strike.new()
+		strike.attacker = player
+		strike.base_damage = _voltage * share
+		strike.attacker_density = 0.6 + 1.2 * strength
+		strike.strength = 1.0
+		strike.impulse = 6.0 * share
+		strike.direction = (at - from).normalized() if at.distance_squared_to(from) > 0.0001 else Vector3.UP
+		strike.point = at
+		strike.caption = design.ability_name.to_upper() if design and not design.ability_name.is_empty() else "CURRENT"
+		target.take_strike(strike)
+	elif target is RigidBody3D:
+		(target as RigidBody3D).apply_central_impulse(Vector3.UP * 2.0 * share)
+
+
+func _aim_point(target: Node3D) -> Vector3:
+	if target is RigidBody3D:
+		return target.global_position
+	return target.global_position + Vector3.UP * 1.1
+
+
+## Nearest other thing that can be struck within arc reach of `from`.
+func _next_target(from: Node3D) -> Node3D:
+	var sphere := SphereShape3D.new()
+	sphere.radius = _arc_reach
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis.IDENTITY, from.global_position + Vector3.UP)
+	query.exclude = [player.get_rid()]
+	var best: Node3D = null
+	var best_d := INF
+	for hit in player.get_world_3d().direct_space_state.intersect_shape(query, 24):
+		var node := hit.collider as Node
+		while node and not node.has_method("take_strike"):
+			node = node.get_parent()
+		if node == null or node == from or node == player or not (node is Node3D):
+			continue
+		var d := (node as Node3D).global_position.distance_to(from.global_position)
+		if d < best_d:
+			best_d = d
+			best = node
+	return best
+
+
+var _current_overlay := Callable(self, "_current_pose_layer")
+var _current_overlay_on := false
+
+
+func _set_current_overlay(on: bool) -> void:
+	if on == _current_overlay_on:
+		return
+	_current_overlay_on = on
+	if on:
+		player.animator.pose.add_overlay(_current_overlay)
+	else:
+		player.animator.pose.remove_overlay(_current_overlay)
+
+
+## Charged: arms held a little off the body, hands open and clawed, a fine
+## twitch running through them with the current. Strikes and guard take the
+## arms over. Skeleton space: +X the character's left, +Y up, +Z forward.
+func _current_pose_layer(pose: ProceduralPose, _delta: float) -> void:
+	var w := _current_pose
+	if w < 0.002:
+		return
+	var t := Time.get_ticks_msec() * 0.001
+	var twitch := (sin(t * 83.0) * sin(t * 13.0)) * 2.5 * w
+	pose.add_rotation("Spine2", Vector3.RIGHT, 3.0 * w)
+	pose.add_crouch(5.0 * w)
+	var combat := player.combat
+	if combat and (combat.striking or combat.guarding):
+		return
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, (16.0 * w + twitch) * s)
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -12.0 * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -38.0 * w + twitch)
+		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, 18.0 * w)
 
 
 func _ray(from: Vector3, to: Vector3) -> Dictionary:

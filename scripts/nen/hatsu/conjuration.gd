@@ -16,6 +16,12 @@ extends HatsuTechnique
 ##   smoke. At most two stand at once; making a third dissolves the oldest.
 ## - Size and lifetime follow power(); with no room (it would trap you) the
 ##   ghost stutters and releasing V lets it go without cost.
+##
+## Forms (HatsuForms): "slab" is the above, its durability, size and count
+## tuned by the design. "bulwark" raises a curved rampart of panels in an arc
+## round the user, facing the aim, all rising out of the ground at once.
+## "pillar" makes a column that erupts from the ground where the aim falls,
+## fast enough to strike and throw up whatever stands there, then crumbles.
 
 const SLAB_SIZES := {
 	ConjuredSlab.Kind.STEP: Vector3(1.2, 0.85, 1.2),
@@ -68,6 +74,60 @@ var _pose_weight := 0.0
 var _overlay: Callable
 var _overlay_added := false
 var _ik: LimbIK
+## The design's form and what it tunes (the exported values without a design).
+var _form := &"slab"
+var _life_scale := 1.0
+var _size_scale := 1.0
+var _count := 2
+var _bulwark_panels := 3
+var _bulwark_arc := 110.0
+var _pillar_height := 2.3
+var _pillar_force := 1.0
+var _extra_previews: Array[MeshInstance3D] = []
+
+## Bulwark: distance (m) of the panels from the body, and a panel's size.
+const BULWARK_RADIUS := 1.55
+const BULWARK_PANEL := Vector3(1.05, 1.9, 0.24)
+## Pillar: footprint (m), seconds it takes to erupt, seconds it stands,
+## farthest it can be raised (m), damage at full force.
+const PILLAR_WIDTH := 0.72
+const PILLAR_RISE := 0.2
+const PILLAR_LIFE := 3.2
+const PILLAR_RANGE := 9.0
+const PILLAR_DAMAGE := 14.0
+
+
+func on_design_changed() -> void:
+	cancel()
+	_form = form()
+	_life_scale = tuned(&"durability", 0.6, 1.4, 1.0)
+	_size_scale = tuned(&"size", 0.8, 1.2, 1.0)
+	_count = int(tuned(&"count", 1.0, 3.99, float(max_slabs)))
+	if _form == &"bulwark":
+		var breadth := design.param(&"breadth")
+		_bulwark_panels = 3 if breadth < 0.34 else (4 if breadth < 0.67 else 5)
+		_bulwark_arc = lerpf(90.0, 170.0, breadth)
+		_count = _bulwark_panels
+	elif _form == &"pillar":
+		_pillar_height = lerpf(1.6, 3.2, design.param(&"height"))
+		_pillar_force = lerpf(0.6, 1.4, design.param(&"force"))
+		_count = 2
+
+
+## AP to make what is planned: a rampart is several panels' worth.
+func _make_cost() -> float:
+	match _form:
+		&"bulwark": return cost * (0.45 * _bulwark_panels)
+		&"pillar": return cost * 1.25
+	return cost
+
+
+func _concealable() -> Array[Node]:
+	var nodes: Array[Node] = []
+	for slab in _slabs:
+		if is_instance_valid(slab):
+			nodes.append(slab)
+	return nodes
 
 
 func _ready() -> void:
@@ -98,24 +158,29 @@ func _ready() -> void:
 
 
 func technique_name() -> String:
-	return "Condensed Slab"
+	return HatsuForms.form_name(_form)
 
 
-func status_text() -> String:
+func _status_text() -> String:
 	var standing := _live_slabs()
+	var price := _make_cost()
 	if _shaping:
 		if not _plan.get("valid", false):
-			return "No room there: aim elsewhere"
-		if nen.aura.reserve < cost:
-			return "Not enough aura to condense it (%d AP)" % int(cost)
-		return "Shaping a %s: release to condense (%d AP)" % [_kind_name(_plan.kind), int(cost)]
+			return "Nothing to raise it from: aim at the ground" if _form == &"pillar" else "No room there: aim elsewhere"
+		if nen.aura.reserve < price:
+			return "Not enough aura to condense it (%d AP)" % int(price)
+		if _form == &"bulwark":
+			return "Shaping a rampart: release to raise it (%d AP)" % int(price)
+		if _form == &"pillar":
+			return "Shaping a pillar: release to raise it (%d AP)" % int(price)
+		return "Shaping a %s: release to condense (%d AP)" % [_kind_name(_plan.kind), int(price)]
 	if standing > 0:
 		return "%d slab%s standing, %.0f s left%s" % [standing, "" if standing == 1 else "s",
 			_newest_remaining(), _last_result]
 	return "Hold V to shape a slab where you aim" + _last_result
 
 
-func press() -> void:
+func _press() -> void:
 	_shaping = true
 	_shape_time = 0.0
 	_set_time = -1.0
@@ -126,22 +191,24 @@ func press() -> void:
 	set_process(true)
 
 
-func hold(delta: float) -> void:
+func _hold(delta: float) -> void:
 	_shape_time += delta
 
 
-func release() -> void:
+func _release() -> void:
 	if not _shaping:
 		return
 	_shaping = false
 	_preview.visible = false
+	_hide_extra_previews()
 	if not _plan.get("valid", false) or _shape_time < min_shape_time:
 		_last_result = ""
 		return
-	if nen.aura.reserve < cost:
+	var price := _make_cost()
+	if nen.aura.reserve < price:
 		_last_result = " (not enough aura)"
 		return
-	nen.aura.spend(cost)
+	nen.aura.spend(price)
 	_manifest(_plan)
 	_set_time = 0.0
 
@@ -173,6 +240,7 @@ func cancel() -> void:
 	_shaping = false
 	_set_time = -1.0
 	_preview.visible = false
+	_hide_extra_previews()
 	_stream_mesh.clear_surfaces()
 	for slab in _slabs:
 		if is_instance_valid(slab):
@@ -217,12 +285,16 @@ func plan() -> Dictionary:
 
 # --- Placement -------------------------------------------------------------------
 
-## Size scales with power: a weak conjurer makes smaller things.
+## Size scales with power: a weak conjurer makes smaller things. Conditions
+## make it a little larger, the design's size tunes it.
 func _scale() -> float:
-	return 0.55 + 0.45 * power()
+	return (0.55 + 0.45 * minf(potency(), 1.25)) * _size_scale
 
 
 func _plan_slab() -> Dictionary:
+	match _form:
+		&"bulwark": return _plan_bulwark()
+		&"pillar": return _plan_pillar()
 	var chest := player.global_position + Vector3.UP * CHEST_HEIGHT
 	var origin := chest
 	var aim := player.visual.global_basis.z
@@ -286,15 +358,199 @@ func _has_room(size: Vector3, xform: Transform3D) -> bool:
 
 
 func _manifest(p: Dictionary) -> void:
-	var slab := ConjuredSlab.new()
-	slab.tint = tint
-	slab.setup(p.kind, p.size, p.xform, p.offset, lifetime * (0.6 + 0.4 * power()))
-	get_tree().current_scene.add_child(slab)
-	_slabs.append(slab)
+	var life := lifetime * (0.6 + 0.4 * minf(potency(), 1.5)) * _life_scale
+	if _form == &"bulwark":
+		# A new rampart replaces the old one whole.
+		for old in slabs():
+			old.dissolve()
+	var parts: Array = [p]
+	parts.append_array(p.get("extra", []))
+	for part: Dictionary in parts:
+		var slab := ConjuredSlab.new()
+		slab.tint = tint
+		if _form == &"pillar":
+			slab.condense_time = PILLAR_RISE
+			slab.setup(part.kind, part.size, part.xform, part.offset, PILLAR_LIFE * _life_scale)
+		else:
+			slab.setup(part.kind, part.size, part.xform, part.offset, life)
+		get_tree().current_scene.add_child(slab)
+		_slabs.append(slab)
 	var live := slabs()
-	while live.size() > max_slabs:
+	var limit := _count if design else max_slabs
+	while live.size() > limit:
 		live.pop_front().dissolve()
-	player.camera_rig.add_trauma(0.08)
+	if _form == &"pillar":
+		_erupt(p)
+	player.camera_rig.add_trauma(0.08 if _form == &"slab" else 0.16)
+	if concealment > 0.0:
+		refresh_concealment()
+
+
+# --- Bulwark ---------------------------------------------------------------------
+
+## Panels on an arc round the body, centred on the aim's heading, each
+## standing on the ground below it and facing outward.
+func _plan_bulwark() -> Dictionary:
+	var aim := player.visual.global_basis.z
+	var camera := get_viewport().get_camera_3d()
+	if camera:
+		aim = -camera.global_basis.z
+	var heading := atan2(aim.x, aim.z)
+	var s := _scale()
+	var size := BULWARK_PANEL * Vector3(s, s, 1.0)
+	var parts: Array = []
+	var valid := true
+	for i in _bulwark_panels:
+		var u := (float(i) / float(_bulwark_panels - 1)) - 0.5 if _bulwark_panels > 1 else 0.0
+		var yaw := heading + deg_to_rad(_bulwark_arc) * u
+		var out := Vector3(sin(yaw), 0.0, cos(yaw))
+		var at := player.global_position + out * BULWARK_RADIUS + Vector3.UP * 1.0
+		var ground := _ray(at + Vector3.UP * 0.8, at + Vector3.DOWN * 2.5)
+		var base_y := (ground.position as Vector3).y if not ground.is_empty() else player.global_position.y
+		var xform := Transform3D(Basis(Vector3.UP, yaw), Vector3(at.x, base_y + size.y * 0.5, at.z))
+		valid = valid and _has_room(size, xform)
+		parts.append({"kind": ConjuredSlab.Kind.STEP, "size": size, "xform": xform, "offset": Vector3.DOWN * size.y * 0.9})
+	var main: Dictionary = parts[parts.size() / 2]
+	var extra := parts.duplicate()
+	extra.erase(main)
+	return {"kind": main.kind, "size": main.size, "xform": main.xform, "offset": main.offset,
+		"valid": valid, "extra": extra}
+
+
+# --- Pillar ----------------------------------------------------------------------
+
+## The ground under the aim (or under whoever the aim is on), within reach.
+func _plan_pillar() -> Dictionary:
+	var chest := player.global_position + Vector3.UP * CHEST_HEIGHT
+	var origin := chest
+	var aim := player.visual.global_basis.z
+	var camera := get_viewport().get_camera_3d()
+	if camera:
+		var centre := get_viewport().get_visible_rect().size * 0.5
+		origin = camera.project_ray_origin(centre)
+		aim = camera.project_ray_normal(centre)
+	var hit := _ray(origin, origin + aim * (origin.distance_to(chest) + PILLAR_RANGE))
+	var s := _scale()
+	var size := Vector3(PILLAR_WIDTH * s, _pillar_height * s, PILLAR_WIDTH * s)
+	var at: Vector3 = hit.position if not hit.is_empty() else origin + aim * PILLAR_RANGE
+	var valid := false
+	if hit.is_empty() or (hit.normal as Vector3).y < 0.7 or _strikeable(hit.collider):
+		# On someone, or a wall: the ground below that point, under whoever
+		# stands there (their own body and base are looked through).
+		var ground := _ground_below(at + Vector3.UP * 0.2, 4.0)
+		if not ground.is_empty():
+			at = ground.position
+			valid = true
+	else:
+		valid = true
+	valid = valid and at.distance_to(player.global_position) <= PILLAR_RANGE \
+		and Vector2(at.x - player.global_position.x, at.z - player.global_position.z).length() > 0.9
+	var xform := Transform3D(Basis.IDENTITY, at + Vector3.UP * size.y * 0.5)
+	return {"kind": ConjuredSlab.Kind.STEP, "size": size, "xform": xform, "offset": Vector3.DOWN * size.y,
+		"valid": valid}
+
+
+## The first walkable surface below `from` within `depth`, looking through
+## anything that can be struck and anything loose.
+func _ground_below(from: Vector3, depth: float) -> Dictionary:
+	var exclude: Array[RID] = [player.get_rid()]
+	for i in 6:
+		var query := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * depth, player.collision_mask, exclude)
+		var hit := player.get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty():
+			return {}
+		if _strikeable(hit.collider) or hit.collider is RigidBody3D:
+			exclude.append(hit.rid)
+			continue
+		return hit if (hit.normal as Vector3).y > 0.7 else {}
+	return {}
+
+
+func _strikeable(collider: Object) -> bool:
+	var node := collider as Node
+	while node:
+		if node.has_method("take_strike"):
+			return true
+		node = node.get_parent()
+	return false
+
+
+## The column breaking the surface: whoever stands on it is struck and
+## thrown up, loose things are flung, the ground cracks.
+func _erupt(p: Dictionary) -> void:
+	var size: Vector3 = p.size
+	var base: Vector3 = (p.xform as Transform3D).origin - Vector3.UP * size.y * 0.5
+	var box := BoxShape3D.new()
+	box.size = Vector3(size.x + 0.5, size.y + 0.6, size.z + 0.5)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = box
+	query.transform = Transform3D(Basis.IDENTITY, base + Vector3.UP * (size.y * 0.5 + 0.3))
+	query.exclude = [player.get_rid()]
+	var hit_any := false
+	var done := {}
+	var force := _pillar_force * minf(potency(), 1.6)
+	for hit in player.get_world_3d().direct_space_state.intersect_shape(query, 24):
+		var collider: Object = hit.collider
+		var node := collider as Node
+		var target: Node = null
+		while node:
+			if node.has_method("take_strike"):
+				target = node
+				break
+			node = node.get_parent()
+		if target and not done.has(target) and target != player:
+			done[target] = true
+			hit_any = true
+			var strike := Strike.new()
+			strike.attacker = player
+			strike.base_damage = PILLAR_DAMAGE * _pillar_force
+			strike.attacker_density = 0.8 + 1.4 * force
+			strike.strength = 1.0
+			strike.impulse = 90.0 * force
+			var away := (target as Node3D).global_position - player.global_position
+			strike.direction = (Vector3.UP * 2.0 + Vector3(away.x, 0.0, away.z).normalized()).normalized()
+			strike.point = (target as Node3D).global_position + Vector3.UP * 0.4
+			strike.collider = collider
+			strike.shape = hit.shape
+			strike.caption = design.ability_name.to_upper() if design and not design.ability_name.is_empty() else "RISING PILLAR"
+			var result: DamageModel.Result = target.take_strike(strike)
+			if player.combat:
+				player.combat.struck.emit(target, result)
+			HitEffect.spawn(get_tree().current_scene, strike.point, Vector3.DOWN, 0.9, true)
+		elif collider is RigidBody3D and not done.has(collider):
+			done[collider] = true
+			var rigid := collider as RigidBody3D
+			rigid.apply_central_impulse(Vector3.UP * rigid.mass * (5.0 + 4.0 * force))
+			rigid.apply_torque_impulse(Vector3(randf_range(-1, 1), 0.0, randf_range(-1, 1)) * rigid.mass * 0.3)
+	AuraShotBurst.spawn(get_tree().current_scene, base + Vector3.UP * 0.02, Vector3.UP, 0.9, AuraShotBurst.Kind.SURFACE, 0.9)
+	var dist := player.camera_rig.camera.global_position.distance_to(base)
+	player.camera_rig.add_trauma(clampf(0.4 - dist / 40.0, 0.1, 0.35) + (0.1 if hit_any else 0.0))
+	NenSfx.play(&"surge_land", base, -2.0, 0.85)
+
+
+func _hide_extra_previews() -> void:
+	for preview in _extra_previews:
+		preview.visible = false
+
+
+## The ghosts of a rampart's other panels (the main one is _preview).
+func _draw_extra_previews() -> void:
+	var extra: Array = _plan.get("extra", []) if _shaping else []
+	while _extra_previews.size() < extra.size():
+		var preview := MeshInstance3D.new()
+		preview.mesh = _preview.mesh
+		preview.material_override = _preview_material
+		preview.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		preview.top_level = true
+		add_child(preview)
+		_extra_previews.append(preview)
+	for i in _extra_previews.size():
+		var preview := _extra_previews[i]
+		preview.visible = i < extra.size()
+		if preview.visible:
+			var part: Dictionary = extra[i]
+			var xform: Transform3D = part.xform
+			preview.global_transform = Transform3D(xform.basis.orthonormalized().scaled_local(part.size), xform.origin)
 
 
 func _live_slabs() -> int:
@@ -333,8 +589,9 @@ func _process(_delta: float) -> void:
 		_preview.global_transform = Transform3D(_preview_xform.basis.orthonormalized().scaled_local(size), _preview_xform.origin)
 		_preview_material.set_shader_parameter("size", size)
 		_preview_material.set_shader_parameter("grow", smoothstep(0.0, 0.3, _shape_time))
-		var can_make: bool = _plan.valid and nen.aura.reserve >= cost
+		var can_make: bool = _plan.valid and nen.aura.reserve >= _make_cost()
 		_preview_material.set_shader_parameter("valid", 1.0 if can_make else 0.0)
+	_draw_extra_previews()
 	_draw_stream()
 
 

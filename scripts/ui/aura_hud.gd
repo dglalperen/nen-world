@@ -179,6 +179,10 @@ func _status_line(aura: AuraState) -> String:
 		return "%s — not learned yet" % _refused_name
 	if aura.is_exhausted:
 		return "Exhausted — nodes forced shut  %.1fs" % aura.exhaustion_left
+	if _nen.ken_active:
+		return "Ken · held steady · %d s left" % ceili(aura.ken_left) + (" · In" if _nen.in_active else "")
+	if _nen.in_active and aura.mode == AuraState.Mode.TEN:
+		return "Aura held, hidden with In · %d%%" % roundi(_nen.in_strength * 100.0)
 	match aura.mode:
 		AuraState.Mode.TEN: return "Aura held around the body"
 		AuraState.Mode.ZETSU: return "Nodes closed · hidden · recovering fast"

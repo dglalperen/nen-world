@@ -585,6 +585,10 @@ func _is_nearest_dummy(player: Node3D) -> bool:
 	for other in get_tree().get_nodes_in_group(&"training_dummy"):
 		if other != self and other is Node3D and other._flat_distance(player) < mine:
 			return false
+	# A sparring partner offering a bout (or in one with this player) takes interact.
+	for partner in get_tree().get_nodes_in_group(&"sparring_partner"):
+		if partner.has_method("takes_interact") and partner.takes_interact(player):
+			return false
 	return true
 
 

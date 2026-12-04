@@ -37,6 +37,8 @@ var final_transform := Transform3D.IDENTITY
 ## moves out of it while condensing.
 var start_offset := Vector3.ZERO
 var lifetime := 8.0
+## Seconds from smoke to solid (a Rising Pillar erupts much faster).
+var condense_time := CONDENSE_TIME
 var tint := Color(0.88, 0.93, 1.0)
 
 var phase := Phase.CONDENSING
@@ -94,7 +96,7 @@ func _physics_process(delta: float) -> void:
 	_time += delta
 	match phase:
 		Phase.CONDENSING:
-			var t := clampf(_time / CONDENSE_TIME, 0.0, 1.0)
+			var t := clampf(_time / condense_time, 0.0, 1.0)
 			# Out of the ground or wall with a firm, slightly springy set.
 			var travel := 1.0 - pow(1.0 - t, 3.0)
 			global_transform = final_transform.translated(start_offset * (1.0 - travel))

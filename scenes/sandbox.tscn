@@ -14,6 +14,7 @@
 [ext_resource type="Shader" path="res://shaders/sky_panorama.gdshader" id="12_sky"]
 [ext_resource type="Texture2D" path="res://assets/hdri/kloofendal_38d_partly_cloudy_puresky_4k.hdr" id="13_hdri"]
 [ext_resource type="Script" path="res://scripts/story/story_director.gd" id="14_story"]
+[ext_resource type="Script" path="res://scripts/opponent/partner_spawner.gd" id="15_partner"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_sky"]
 shader = ExtResource("12_sky")
@@ -143,3 +144,6 @@ script = ExtResource("7_type_hud")
 
 [node name="Story" type="Node" parent="."]
 script = ExtResource("14_story")
+
+[node name="SparringPartner" type="Node3D" parent="."]
+script = ExtResource("15_partner")

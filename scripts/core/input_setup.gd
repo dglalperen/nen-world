@@ -1,6 +1,11 @@
 extends Node
 ## Registers every input action in code so all bindings live in one place.
 ## Keys use physical keycodes, so WASD works on any keyboard layout.
+##
+## Ken, In, Shu and throwing have keys of their own but no controller button:
+## on a pad (and on keys too) they are modifiers on guard, read by
+## NenController and HeldObjectHands: guard + Ren = Ken, guard + Zetsu = In,
+## guard + Ten = Shu, guard + strike with an object in hand = throw.
 
 const KEYS := {
 	"move_forward": [KEY_W, KEY_UP],
@@ -17,6 +22,10 @@ const KEYS := {
 	"gyo": [KEY_G],
 	"en": [KEY_E],
 	"ko": [KEY_Q],
+	"ken": [KEY_B],
+	"in": [KEY_H],
+	"shu": [KEY_Y],
+	"throw": [KEY_Z],
 	"guard": [KEY_F],
 	"hatsu": [KEY_V],
 	"hatsu_select_1": [KEY_1],
@@ -33,6 +42,7 @@ const KEYS := {
 const MOUSE_BUTTONS := {
 	"attack": [MOUSE_BUTTON_LEFT],
 	"guard": [MOUSE_BUTTON_RIGHT],
+	"throw": [MOUSE_BUTTON_MIDDLE],
 }
 
 const JOY_AXES := {

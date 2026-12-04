@@ -183,7 +183,8 @@ func _forced_run() -> void:
 	await t.wait_until(func() -> bool: return not d.ui.dialogue.showing, 20.0)
 	await t.wait(1.0)
 	await t.shot("o60_trials_free")
-	d.scripted_choices = [3]
+	# "Nothing for now" (the last entry): the trials have suites of their own.
+	d.scripted_choices = [7]
 	player.teleport(d.mentor.global_position + Vector3(0, 0, 1.8), PI)
 	_look_at(d.mentor.global_position, -8.0)
 	await t.wait(0.8)
@@ -194,7 +195,7 @@ func _forced_run() -> void:
 	await t.shot("o62_trial_menu")
 	await t.wait_until(func() -> bool: return d.ui.dialogue.showing and d.ui.dialogue.choices.is_empty(), 10.0)
 	await t.wait(0.6)
-	await t.shot("o63_trial_stub")
+	await t.shot("o63_trial_declined")
 	await t.wait(2.0)
 	t.log_line("forced run done: type=%s unlocked=%s" % [NenType.USER_NAMES[player.nen.nen_type], Progress.data.unlocked])
 

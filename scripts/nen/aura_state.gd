@@ -14,6 +14,14 @@ extends RefCounted
 ## anyone could see, aura seeping away unnoticed about as fast as it is made.
 ## A novice's Ten (stats.ten_stability below 1) leaks a little extra under
 ## strain: Ren, techniques held on top, or a fight.
+##
+## Ken is Ren held steady: the mode stays REN (everything that works in Ren
+## works in Ken) but `ken` is set. Instead of charging and bursting, the
+## shroud is held at an even, high intensity (stats.ken_output of Ren's
+## headroom) at a steady cost. How long it lasts is the skill:
+## `ken_time` counts up toward stats.ken_endurance; near the end the hold
+## sags, and at the end Ken gives out back to Ten (`ken_broke`). Out of Ken
+## the endurance comes back (faster in Zetsu). Blows taken in Ken cost some.
 
 enum Mode { LEAK, TEN, ZETSU, REN, DORMANT }
 
@@ -30,6 +38,9 @@ signal mode_changed(previous: Mode, current: Mode)
 signal ren_burst(strength: float)
 signal exhausted
 signal recovered
+signal ken_changed(on: bool)
+## Ken's endurance ran out: it fell back to Ten.
+signal ken_broke
 
 var stats: NenStats
 var mode := Mode.TEN
@@ -56,6 +67,13 @@ var rest_mode := Mode.TEN
 var strain := 0.0
 ## AP per second lost through an unstable Ten during the last step.
 var ten_leak := 0.0
+## True while Ren is held as Ken (mode is REN).
+var ken := false
+## Seconds of Ken spent out of stats.ken_endurance.
+var ken_time := 0.0
+## Share of the endurance spent at or above which Ken can't be raised again:
+## after giving out, some of it has to come back first.
+const KEN_RESTART := 0.6
 
 
 func _init(stats_: NenStats = null) -> void:
@@ -82,7 +100,55 @@ var physical_multiplier: float:
 var shroud_strain: float:
 	get:
 		var load := technique_drain / maxf(stats.regen, 0.5)
-		return clampf(maxf(maxf(ren_power, strain), 0.15 + 0.35 * load), 0.0, 1.0)
+		var held := (0.45 + 0.5 * ken_fatigue) if ken else 0.0
+		return clampf(maxf(maxf(maxf(ren_power, strain), held), 0.15 + 0.35 * load), 0.0, 1.0)
+
+
+## 0..1 how much of Ken's endurance is spent (0 fresh, 1 about to give out).
+var ken_fatigue: float:
+	get: return clampf(ken_time / maxf(stats.ken_endurance, 0.01), 0.0, 1.0)
+
+## Seconds of Ken left at the current endurance.
+var ken_left: float:
+	get: return maxf(0.0, stats.ken_endurance - ken_time)
+
+## The intensity Ken holds when fresh (1 + ken_output of Ren's headroom).
+var ken_intensity: float:
+	get: return 1.0 + stats.ken_output * (stats.ren_ceiling - 1.0)
+
+
+## Settles Ren into Ken (from Ten or Ren), without a burst. False if the
+## body can't: exhausted, nodes shut or leaking, or too spent from the last.
+func begin_ken() -> bool:
+	if ken:
+		return true
+	if is_exhausted or not (mode == Mode.TEN or mode == Mode.REN):
+		return false
+	if ken_fatigue >= KEN_RESTART:
+		return false
+	var previous := mode
+	ken = true
+	ren_drive = 0.0
+	mode = Mode.REN
+	if previous != Mode.REN:
+		mode_changed.emit(previous, mode)
+	ken_changed.emit(true)
+	return true
+
+
+## Lets Ken go, back to `to` (Ten by default).
+func end_ken(to := Mode.TEN) -> void:
+	if not ken:
+		return
+	_drop_ken()
+	if mode == Mode.REN:
+		set_mode(to)
+
+
+func _drop_ken() -> void:
+	if ken:
+		ken = false
+		ken_changed.emit(false)
 
 
 ## Requests a mode. Returns false if the body can't do it right now.
@@ -92,6 +158,8 @@ func set_mode(new_mode: Mode) -> bool:
 	if is_exhausted and new_mode != Mode.ZETSU:
 		return false
 	var previous := mode
+	if new_mode != Mode.REN:
+		_drop_ken()
 	mode = new_mode
 	if new_mode == Mode.REN:
 		ren_burst.emit(reserve_ratio)
@@ -105,6 +173,7 @@ func set_mode(new_mode: Mode) -> bool:
 ## Puts the body straight into `new_mode`, whatever it was doing (exhaustion
 ## and Ren are dropped): progression changing what the user can do at all.
 func force_mode(new_mode: Mode) -> void:
+	_drop_ken()
 	exhaustion_left = 0.0
 	ren_drive = 0.0
 	if new_mode != Mode.REN:
@@ -120,6 +189,7 @@ func force_mode(new_mode: Mode) -> void:
 
 func step(delta: float) -> void:
 	_update_exhaustion(delta)
+	_update_ken(delta)
 	_update_ren_power(delta)
 	_update_intensity(delta)
 	_update_reserve(delta)
@@ -129,8 +199,24 @@ func target_intensity() -> float:
 	match mode:
 		Mode.LEAK: return stats.leak_intensity
 		Mode.TEN: return 1.0
-		Mode.REN: return 1.0 + ren_power * (stats.ren_ceiling - 1.0)
+		Mode.REN:
+			if ken:
+				# Even and steady; the hold sags a little as it nears its end.
+				return ken_intensity * (1.0 - 0.14 * smoothstep(0.7, 1.0, ken_fatigue))
+			return 1.0 + ren_power * (stats.ren_ceiling - 1.0)
 	return 0.0
+
+
+func _update_ken(delta: float) -> void:
+	if ken and mode == Mode.REN:
+		ken_time += delta
+		if ken_time >= stats.ken_endurance:
+			ken_time = stats.ken_endurance
+			end_ken()
+			ken_broke.emit()
+	else:
+		var rate := stats.ken_endurance / maxf(stats.ken_recovery, 0.1) * (2.0 if mode == Mode.ZETSU else 1.0)
+		ken_time = maxf(0.0, ken_time - rate * delta)
 
 
 func _update_exhaustion(delta: float) -> void:
@@ -143,7 +229,7 @@ func _update_exhaustion(delta: float) -> void:
 
 
 func _update_ren_power(delta: float) -> void:
-	var drive := ren_drive if mode == Mode.REN else 0.0
+	var drive := ren_drive if mode == Mode.REN and not ken else 0.0
 	if drive > ren_power:
 		ren_power = minf(drive, ren_power + stats.ren_charge_rate * delta)
 	else:
@@ -169,7 +255,10 @@ func _update_reserve(delta: float) -> void:
 		Mode.ZETSU:
 			regen *= stats.zetsu_regen_multiplier
 		Mode.REN:
-			drain = stats.ten_upkeep + stats.ren_cost * ren_cost_scale * pow(maxf(intensity - 1.0, 0.0), 1.5)
+			if ken:
+				drain = stats.ten_upkeep + stats.ken_cost
+			else:
+				drain = stats.ten_upkeep + stats.ren_cost * ren_cost_scale * pow(maxf(intensity - 1.0, 0.0), 1.5)
 			regen = 0.0
 		Mode.DORMANT:
 			# Seeps faster the fuller it is: an ordinary body settles part-full.

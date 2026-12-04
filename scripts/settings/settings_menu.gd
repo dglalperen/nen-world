@@ -25,7 +25,9 @@ const CATALOG := [
 	["Combat", [["attack", "Strike"], ["guard", "Guard (hold)"]]],
 	["Nen", [
 		["ren", "Ren (hold)"], ["zetsu", "Zetsu"], ["ten_toggle", "Hold / release Ten"], ["gyo", "Gyo"],
-		["en", "En (hold)"], ["ko", "Ko (hold)"]]],
+		["en", "En (hold)"], ["ko", "Ko (hold)"], ["ken", "Ken (also guard + Ren)"],
+		["in", "In (also guard + Zetsu)"], ["shu", "Shu (also guard + Ten)"],
+		["throw", "Throw held object (also guard + strike)"]]],
 	["Hatsu", [["hatsu", "Use Hatsu"], ["nen_type_cycle", "Change type (debug)"]]],
 	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"]]],
 ]

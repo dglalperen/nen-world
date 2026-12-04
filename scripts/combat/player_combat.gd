@@ -11,6 +11,12 @@ extends Node
 ## Ryu follows the fists: a strike pulls aura into the striking arm during its
 ## windup and extension, so a patient, well-timed punch lands reinforced and a
 ## spammed one lands thinner. The guard pulls it into the lead forearm.
+##
+## Held objects (HeldObjectHands): with a stave in hand the strikes are
+## swings, swept along the stave (its reach) instead of at the fist, at the
+## object's density (DamageModel.object_density: hardness, plus Shu's coat
+## carrying the arm's aura). A bare stave snaps on a real blow; a coated one
+## holds. Guard + strike (or throw) throws what is in hand.
 
 signal struck(target: Object, result: DamageModel.Result)
 signal hurt(result: DamageModel.Result)
@@ -53,6 +59,8 @@ const HIT_STOP_KEY := &"hit_stop"
 
 var seq := StrikeSequencer.new()
 var guarding := false
+## Loose props in hand (pick up, swing, throw) and Shu over them.
+var hands: HeldObjectHands
 var health := 100.0
 ## Charge spent by the current Ko strike (0 when none).
 var ko_spent := 0.0
@@ -63,6 +71,8 @@ var _skeleton: Skeleton3D
 var _pose: ProceduralPose
 var _prev_fist := Vector3.ZERO
 var _fist_valid := false
+## Previous sweep samples along a held object.
+var _prev_points := PackedVector3Array()
 var _hit_ids := {}
 var _aim_yaw := NAN
 var _aim_height := 4.0
@@ -82,6 +92,9 @@ func _ready() -> void:
 	_nen = _player.nen
 	health = max_health
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	hands = HeldObjectHands.new()
+	hands.name = "Hands"
+	add_child(hands)
 
 
 ## Clicks that only capture the mouse must not throw a punch. Joypad and
@@ -107,9 +120,10 @@ func _exit_tree() -> void:
 func physics_update(delta: float) -> void:
 	if _skeleton == null:
 		_cache_skeleton()
-	if Input.is_action_just_pressed("attack") and Time.get_ticks_msec() > _suppress_until_msec:
+	hands.physics_update(delta)
+	if Input.is_action_just_pressed("attack") and Time.get_ticks_msec() > _suppress_until_msec and not hands.takes_attack():
 		seq.press()
-	guarding = Input.is_action_pressed("guard")
+	guarding = Input.is_action_pressed("guard") and not hands.throwing
 
 	var started := seq.step(delta, _nen.flow.ko_charge)
 	if started:
@@ -185,6 +199,14 @@ func apply_pose(pose: ProceduralPose) -> void:
 	pose.strike_move = seq.current
 	pose.strike_time = seq.time
 	pose.strike_aim = _aim_height
+	# Ken: a steady, grounded version of the Ren stance (fists at the hips),
+	# without Ren's strain tremble until the endurance starts to give.
+	if hands.throwing:
+		pose.guard = 0.0
+		pose.fight = 0.0
+	if _nen.ken_active:
+		pose.ren = 0.72
+		pose.tremble = 0.85 * smoothstep(0.6, 1.0, _nen.aura.ken_fatigue)
 
 
 ## Resolves a strike landing on the player. The region comes from where it
@@ -253,7 +275,8 @@ func _pick_aim_yaw() -> float:
 		var offset := target.global_position - origin
 		offset.y = 0.0
 		var dist := offset.length()
-		if dist > assist_range or dist < 0.05:
+		var reach := assist_range + (hands.held.reach * 0.8 if hands.holding else 0.0)
+		if dist > reach or dist < 0.05:
 			continue
 		var yaw := atan2(offset.x, offset.z)
 		var off_angle := absf(wrapf(yaw - wish_yaw, -PI, PI))
@@ -323,6 +346,9 @@ func fist_position(side: int) -> Vector3:
 
 ## Sweeps the hit sphere from last frame's fist to this frame's.
 func _sweep() -> void:
+	if hands.holding:
+		_sweep_object()
+		return
 	var m := seq.current
 	var fist := fist_position(m.side)
 	var from := _prev_fist if _fist_valid else fist
@@ -345,6 +371,40 @@ func _sweep() -> void:
 			_on_contact(hit, at)
 		if seq.current == null or not seq.current.is_active(seq.time):
 			return
+
+
+## Sweeps spheres along the held object, from where its points were last
+## frame to where they are now: the stave's reach, and no tunnelling.
+func _sweep_object() -> void:
+	var object := hands.held
+	var samples := [0.25, 0.55, 0.8, 1.0] if object.kind == HeldObject.Kind.STICK else [0.0]
+	var now := PackedVector3Array()
+	for k: float in samples:
+		now.append(object.point_along(k))
+	var before := _prev_points if _fist_valid and _prev_points.size() == now.size() else now
+	_prev_points = now
+	_fist_valid = true
+	var shape := SphereShape3D.new()
+	shape.radius = maxf(object.radius * 2.5, 0.06)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = shape
+	query.exclude = [_player.get_rid(), object.get_rid()]
+	var space := _player.get_world_3d().direct_space_state
+	var travel := 0.0
+	for i in now.size():
+		travel = maxf(travel, before[i].distance_to(now[i]))
+	var steps := clampi(ceili(travel / sweep_step), 1, 10)
+	for step in range(1, steps + 1):
+		var f := float(step) / steps
+		for i in range(now.size() - 1, -1, -1):
+			var at := before[i].lerp(now[i], f)
+			query.transform = Transform3D(Basis.IDENTITY, at)
+			for hit in space.intersect_shape(query, 8):
+				_on_contact(hit, at)
+				if not hands.holding:
+					return
+			if seq.current == null or not seq.current.is_active(seq.time):
+				return
 
 
 func _shape_distance(hit: Dictionary, at: Vector3) -> float:
@@ -370,6 +430,9 @@ func _on_contact(hit: Dictionary, at: Vector3) -> void:
 	var m := seq.current
 	var is_ko := m.kind == StrikeMove.Kind.KO
 	var density := _nen.density(m.region)
+	var object := hands.held if hands.holding else null
+	if object:
+		density = hands.strike_density(density)
 	var charge := 0.0
 	if is_ko and not _ko_resolved:
 		_ko_resolved = true
@@ -379,13 +442,15 @@ func _on_contact(hit: Dictionary, at: Vector3) -> void:
 	strike.attacker = _player
 	strike.move = m
 	strike.ko_charge = charge
-	strike.base_damage = m.damage * ((0.35 + 0.65 * charge) if is_ko else 1.0)
+	strike.base_damage = m.damage * ((0.35 + 0.65 * charge) if is_ko else 1.0) * (object.damage_scale if object else 1.0)
+	if object and hands.coat > 0.4:
+		strike.caption = "SHU"
 	strike.attacker_density = density
 	strike.strength = _nen.strength_multiplier
 	strike.impulse = DamageModel.impulse(m.impulse * ((0.4 + 0.6 * charge) if is_ko else 1.0), density, strike.strength)
 	var facing := Vector3(sin(_aim_yaw), 0.0, cos(_aim_yaw)) if not is_nan(_aim_yaw) else _player.visual.global_basis.z
 	strike.direction = (facing + Vector3.UP * 0.12).normalized()
-	strike.point = at - facing * fist_radius * 0.5
+	strike.point = at - facing * fist_radius * 0.5 if object == null else at
 	strike.collider = collider
 	strike.shape = hit.shape
 
@@ -401,6 +466,20 @@ func _on_contact(hit: Dictionary, at: Vector3) -> void:
 		struck.emit(rigid, null)
 	_feedback(m, strike, power, charge)
 	NenSfx.strike_landed(strike, result, power)
+	if object:
+		_object_took(object, m, strike, collider)
+
+
+## The held object took the blow it dealt: a bare one may snap; a coated one
+## holds, and the use trains Shu.
+func _object_took(object: HeldObject, m: StrikeMove, strike: Strike, collider: Object) -> void:
+	var force := sqrt(maxf(strike.strength, 0.0)) * m.damage / 8.0
+	var coat := hands.coat
+	if object.take_impact(HeldObject.hardness_of(collider), force, strike.point, strike.direction):
+		_player.camera_rig.add_trauma(0.12)
+	elif coat > 0.05:
+		NenSfx.play(&"hit_reinforced", strike.point, -10.0, 1.35)
+		_nen.report_shu_use(clampf(force, 0.0, 1.0))
 
 
 func _find_target(collider: Object) -> Node:

@@ -290,7 +290,7 @@ func _draw_hatsu_block() -> void:
 	draw_string(font, Vector2(RIGHT_X, 76), header, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 		COLOR_DIM.lerp(COLOR_AURA, _select_flash))
 	var learned := _nen.knows(NenProgress.Technique.HATSU)
-	var name := _fit(font, technique.technique_name() if has and learned else "Sealed", 14, RIGHT_W)
+	var name := _fit(font, technique.display_name() if has and learned else "Sealed", 14, RIGHT_W)
 	# Long status lines shrink a little before they are cut.
 	var status_text: String = technique.status_text() if has else "No technique here yet"
 	if not learned:

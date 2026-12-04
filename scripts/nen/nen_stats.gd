@@ -95,6 +95,37 @@ extends Resource
 ## 0..1: how steady the sphere is held (a novice's wavers at its edge).
 @export_range(0.0, 1.0) var en_steadiness := 1.0
 
+@export_group("Ken (Ren held steady as a guard)")
+## Share of Ren's headroom above Ten that Ken holds (0..1): intensity in Ken
+## is 1 + ken_output * (ren_ceiling - 1), the same over the whole body.
+@export_range(0.0, 1.0) var ken_output := 0.55
+## AP per second for holding Ken, on top of Ten's upkeep (the body makes none
+## meanwhile, as in Ren).
+@export var ken_cost := 1.3
+## Seconds Ken can be held from fresh before it gives out. The real skill:
+## a novice manages a few seconds, a master minutes.
+@export var ken_endurance := 60.0
+## Seconds out of Ken to win a spent endurance fully back (half in Zetsu).
+@export var ken_recovery := 15.0
+
+@export_group("In (hiding the aura)")
+## 0..1: how much a settled In hides of the shroud and techniques from eyes
+## without Gyo.
+@export_range(0.0, 1.0) var in_strength_max := 0.92
+## Seconds for In to settle from nothing to its full strength.
+@export var in_settle_time := 0.7
+## AP per second while In is held.
+@export var in_cost := 0.5
+
+@export_group("Shu (the shroud extended into an object)")
+## How dense a settled Shu coat is, relative to the arm holding it (1 = as
+## dense as the arm, so Ryu into the arm reaches the object too).
+@export var shu_density := 1.0
+## Seconds for the coat to cover a held object.
+@export var shu_coat_time := 0.45
+## AP per second while an object is coated (scaled by its size).
+@export var shu_cost := 0.4
+
 @export_group("Dormant (nodes never opened)")
 ## Aura an unawakened body lets seep away per second, unseen (most of what it
 ## makes: ordinary people lose aura all the time without knowing).

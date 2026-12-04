@@ -111,6 +111,10 @@ var proficiency := {}
 var experience := {Quality.QUANTITY: 0.0, Quality.OUTPUT: 0.0, Quality.CONTROL: 0.0}
 ## 0 = fresh, 1 = spent: scales training gains down.
 var fatigue := 0.0
+## The user's own Hatsu (HatsuDesign.to_dict()), {} until one is made.
+var hatsu_design := {}
+## Memory capacity scarred for good by rewriting a Hatsu (story mode).
+var hatsu_scar := 0.0
 ## Last whole percent reported per quality / technique (signals fire on change).
 var _reported_level := {}
 var _reported_skill := {}
@@ -322,6 +326,27 @@ func derive_stats(base: NenStats) -> NenStats:
 	stats.en_cost = base.en_cost * lerpf(2.0, 0.6, en)
 	stats.en_cost_per_m2 = base.en_cost_per_m2 * lerpf(2.5, 0.5, en)
 	stats.en_steadiness = lerpf(0.25, 1.0, smoothstep(0.0, 0.8, en))
+
+	# Ken: endurance is the skill (a novice holds it for seconds, a master for
+	# minutes: ~5 s to ~5 min here, the canon ratio scaled down); how much
+	# it holds is output, how cheaply it holds is quantity.
+	var ken_mix := 0.6 * ken + 0.25 * q + 0.15 * o
+	stats.ken_endurance = base.ken_endurance * lerpf(0.13, 5.0, pow(ken_mix, 2.2))
+	stats.ken_output = clampf(base.ken_output * lerpf(0.55, 1.35, 0.5 * o + 0.5 * ken), 0.1, 0.95)
+	stats.ken_cost = base.ken_cost * lerpf(1.8, 0.55, 0.5 * ken + 0.5 * q)
+	stats.ken_recovery = base.ken_recovery * lerpf(0.8, 0.4, 0.5 * ken + 0.5 * q)
+
+	# In: a novice's In settles slowly and leaves a thin shroud showing.
+	var veil := 0.75 * skill(Technique.IN) + 0.25 * c
+	stats.in_strength_max = clampf(lerpf(0.45, 1.05, pow(veil, 0.7)), 0.0, 1.0)
+	stats.in_settle_time = base.in_settle_time * lerpf(3.2, 0.4, veil)
+	stats.in_cost = base.in_cost * lerpf(2.0, 0.5, veil)
+
+	# Shu: a novice's coat is thin and slow to cover the object.
+	var shu := 0.7 * skill(Technique.SHU) + 0.3 * c
+	stats.shu_density = base.shu_density * lerpf(0.45, 1.4, shu)
+	stats.shu_coat_time = base.shu_coat_time * lerpf(3.0, 0.45, shu)
+	stats.shu_cost = base.shu_cost * lerpf(2.0, 0.6, shu)
 	return stats
 
 
@@ -329,6 +354,7 @@ func to_dict() -> Dictionary:
 	return {
 		"sandbox": sandbox, "awakening": awakening, "unlocked": unlocked.keys(),
 		"proficiency": proficiency, "experience": experience, "fatigue": fatigue,
+		"hatsu_design": hatsu_design, "hatsu_scar": hatsu_scar,
 	}
 
 
@@ -343,6 +369,8 @@ static func from_dict(data: Dictionary) -> NenProgress:
 	for quality in data.get("experience", {}):
 		progress.experience[int(quality)] = float(data.experience[quality])
 	progress.fatigue = float(data.get("fatigue", 0.0))
+	progress.hatsu_design = data.get("hatsu_design", {})
+	progress.hatsu_scar = float(data.get("hatsu_scar", 0.0))
 	for quality: int in progress.experience:
 		progress._reported_level[quality] = _percent(progress.level(quality))
 	for technique: int in progress.proficiency:

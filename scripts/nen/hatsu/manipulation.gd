@@ -16,8 +16,16 @@ extends HatsuTechnique
 ##   loads. Liftable mass, stiffness and throw speed follow power().
 ## - Pose: the right arm extended along the line, two fingers guiding, the
 ##   wrist following the object's motion; a flick of the hand on the throw.
+##
+## Forms (HatsuForms): "puppet_line" is the above (remote control), its lift,
+## throw and reach tuned by the design. "sentinel" is automatic control: the
+## object is soaked the same way, then the line lets go and it carries its
+## order out alone. It hovers at the user's shoulder, wrapped in aura, and
+## whenever something that can be struck comes within its watch it rams it,
+## then drifts back. The hands are free meanwhile; the order runs out after a
+## while (or press V again to call it off).
 
-enum State { IDLE, REACHING, CHARGING, CONTROLLING, THROWN }
+enum State { IDLE, REACHING, CHARGING, CONTROLLING, THROWN, SENTINEL }
 
 @export_group("Reach")
 ## Farthest object that can be taken (m from the chest).
@@ -91,6 +99,50 @@ var _hand_world := Vector3.ZERO
 var _hand_dir := Vector3.FORWARD
 var _hand_valid := false
 var _hits := 0
+## The design's form and what it tunes (the exported values without a design).
+var _form := &"puppet_line"
+var _lift := -1.0
+var _throw_speed := -1.0
+var _range := -1.0
+## Sentinel: how far it watches, seconds between strikes, how long the order lasts.
+var _watch := 7.0
+var _interval := 1.6
+var _order_time := 14.0
+var _order_left := 0.0
+var _lunge := -1.0
+var _lunge_wait := 0.0
+var _lunge_target: Node3D
+var _watching_contacts := false
+
+## Sentinel: where it hovers relative to the body (right, up, back; m), its
+## ramming speed (m/s at potency 1) and how long one lunge is watched (s).
+const SENTINEL_HOVER := Vector3(0.85, 1.05, -0.55)
+const SENTINEL_SPEED := 15.0
+const LUNGE_TIME := 1.1
+
+
+func on_design_changed() -> void:
+	cancel()
+	_form = form()
+	_lift = tuned(&"lift", 35.0, 75.0, lift_mass)
+	_throw_speed = tuned(&"throw", 14.0, 24.0, throw_speed)
+	_range = tuned(&"reach", 7.0, 13.0, max_range)
+	if _form == &"sentinel":
+		_lift = lerpf(25.0, 60.0, design.param(&"lift"))
+		_watch = lerpf(5.0, 11.0, design.param(&"vigilance"))
+		_interval = lerpf(2.2, 0.9, design.param(&"vigilance"))
+		_order_time = lerpf(8.0, 24.0, design.param(&"duration"))
+
+
+func _reach_range() -> float:
+	return _range if _range > 0.0 else max_range
+
+
+func _concealable() -> Array[Node]:
+	var nodes: Array[Node] = []
+	if is_instance_valid(_body):
+		nodes.append(_body)
+	return nodes
 
 
 func _ready() -> void:
@@ -103,11 +155,15 @@ func _ready() -> void:
 
 
 func technique_name() -> String:
-	return "Puppet Line"
+	return HatsuForms.form_name(_form)
 
 
-func status_text() -> String:
+func _status_text() -> String:
 	match _state:
+		State.SENTINEL:
+			if _lunge >= 0.0:
+				return "Sentinel striking (%.0f s left)" % _order_left
+			return "Sentinel on watch, %.0f s left (press to call it off)" % _order_left
 		State.REACHING:
 			return "Nothing loose there to take hold of"
 		State.CHARGING:
@@ -121,7 +177,11 @@ func status_text() -> String:
 	return "Aim at a loose object and hold V" + _message
 
 
-func press() -> void:
+func _press() -> void:
+	if _state == State.SENTINEL:
+		# Calling the order off: the object drops where it is.
+		_let_go()
+		return
 	_message = ""
 	var body := _find_target()
 	_ensure_overlay()
@@ -134,11 +194,11 @@ func press() -> void:
 	_take(body)
 
 
-func hold(_delta: float) -> void:
+func _hold(_delta: float) -> void:
 	pass
 
 
-func release() -> void:
+func _release() -> void:
 	match _state:
 		State.CONTROLLING:
 			_throw()
@@ -167,6 +227,8 @@ func tick(delta: float) -> void:
 			_step_controlling(delta)
 		State.THROWN:
 			_step_thrown(delta)
+		State.SENTINEL:
+			_step_sentinel(delta)
 		State.IDLE:
 			_reach = maxf(0.0, _reach - delta / (REACH_TIME * 0.7))
 	_update_view()
@@ -178,7 +240,7 @@ func tick(delta: float) -> void:
 
 
 func cancel() -> void:
-	if _state == State.THROWN or _state == State.CONTROLLING or _state == State.CHARGING:
+	if _state != State.IDLE and _state != State.REACHING:
 		_drop_body()
 	_state = State.IDLE
 	_reach = 0.0
@@ -196,7 +258,7 @@ func is_active() -> bool:
 
 
 func drain_per_second() -> float:
-	if (_state == State.CHARGING or _state == State.CONTROLLING) and is_instance_valid(_body):
+	if (_state == State.CHARGING or _state == State.CONTROLLING or _state == State.SENTINEL) and is_instance_valid(_body):
 		return drain_base + drain_load * clampf(_body.mass / _lift_limit(), 0.0, 1.5)
 	return 0.0
 
@@ -218,7 +280,7 @@ func hits() -> int:
 # --- Taking hold ------------------------------------------------------------------
 
 func _lift_limit() -> float:
-	return lift_mass * power()
+	return (_lift if _lift > 0.0 else lift_mass) * minf(potency(), 1.5)
 
 
 func _chest() -> Vector3:
@@ -245,12 +307,12 @@ func _find_target() -> RigidBody3D:
 	var chest := _chest()
 	var space := player.get_world_3d().direct_space_state
 	# What the aim hits directly wins.
-	var hit := _ray(origin, origin + direction * (origin.distance_to(chest) + max_range))
+	var hit := _ray(origin, origin + direction * (origin.distance_to(chest) + _reach_range()))
 	if not hit.is_empty() and hit.collider is RigidBody3D and _usable(hit.collider, chest):
 		return hit.collider
 	# Otherwise the nearest to the aim line, allowing for its size.
 	var sphere := SphereShape3D.new()
-	sphere.radius = max_range
+	sphere.radius = _reach_range()
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = sphere
 	query.transform = Transform3D(Basis.IDENTITY, chest)
@@ -291,7 +353,7 @@ func _aim_point() -> Vector3:
 
 
 func _usable(body: RigidBody3D, chest: Vector3) -> bool:
-	return not body.freeze and body.global_position.distance_to(chest) <= max_range
+	return not body.freeze and body.global_position.distance_to(chest) <= _reach_range()
 
 
 func _take(body: RigidBody3D) -> void:
@@ -309,13 +371,16 @@ func _step_charging(delta: float) -> void:
 	_reach = minf(1.0, _reach + delta / REACH_TIME)
 	if _reach < 1.0:
 		return
-	_charge = minf(1.0, _charge + delta / (charge_time / (0.5 + 0.5 * power())))
+	_charge = minf(1.0, _charge + delta / (charge_time / (0.5 + 0.5 * minf(potency(), 1.3))))
 	if _body.global_position.distance_to(_chest()) > break_range:
 		_let_go()
 		return
 	# The aura soaking in makes it shiver.
 	var shiver := Vector3(randf_range(-1, 1), randf_range(0, 1), randf_range(-1, 1)) * _charge * 0.6
 	_body.apply_central_impulse(shiver * minf(_body.mass, _lift_limit()) * 0.02)
+	if _charge >= 1.0 and _form == &"sentinel":
+		_begin_sentinel()
+		return
 	if _charge >= 1.0:
 		_state = State.CONTROLLING
 		_hold_range = clampf(_body.global_position.distance_to(_chest()), min_hold, max_hold)
@@ -334,7 +399,7 @@ func _step_controlling(delta: float) -> void:
 	side = side.normalized() if side.length_squared() > 0.01 else player.visual.global_basis.x * -1.0
 	var hold := chest + _aim * _hold_range + side * hold_offset.x \
 			+ Vector3.UP * (hold_offset.y + 0.08 * sin(_bob * 2.1))
-	var omega := stiffness * (0.55 + 0.45 * power())
+	var omega := stiffness * (0.55 + 0.45 * minf(potency(), 1.3))
 	var k := omega * omega
 	var c := 2.0 * damping_ratio * omega
 	var g := ProjectSettings.get_setting("physics/3d/default_gravity", 9.8) as float * body.gravity_scale
@@ -359,7 +424,7 @@ func _throw() -> void:
 		_message = " (too heavy to throw)"
 		_let_go()
 		return
-	var speed := throw_speed * (0.4 + 0.6 * power()) * heavy
+	var speed := (_throw_speed if _throw_speed > 0.0 else throw_speed) * (0.4 + 0.6 * minf(potency(), 1.4)) * heavy
 	# Toward what the crosshair is on (not merely parallel to the aim), with a
 	# little loft for the drop over the distance.
 	var to := _aim_point() - body.global_position
@@ -374,14 +439,125 @@ func _throw() -> void:
 	_flick = 0.0
 	_hit_done = false
 	_last_velocity = want
-	NenSfx.play(&"puppet_throw", body.global_position, NenSfx.strength_db(heavy * power(), 6.0))
+	NenSfx.play(&"puppet_throw", body.global_position, NenSfx.strength_db(heavy * minf(potency(), 1.0), 6.0))
+	_watch_contacts(body)
+	player.camera_rig.kick_fov(2.0)
+
+
+## Reports the body's contacts to _on_thrown_contact (restored by _unwatch_contacts).
+func _watch_contacts(body: RigidBody3D) -> void:
+	if _watching_contacts:
+		return
+	_watching_contacts = true
 	_saved_monitor = body.contact_monitor
 	_saved_contacts = body.max_contacts_reported
 	body.contact_monitor = true
 	body.max_contacts_reported = maxi(body.max_contacts_reported, 4)
 	if not body.body_shape_entered.is_connected(_on_thrown_contact):
 		body.body_shape_entered.connect(_on_thrown_contact)
-	player.camera_rig.kick_fov(2.0)
+
+
+func _unwatch_contacts(body: RigidBody3D) -> void:
+	if not _watching_contacts:
+		return
+	_watching_contacts = false
+	if body.body_shape_entered.is_connected(_on_thrown_contact):
+		body.body_shape_entered.disconnect(_on_thrown_contact)
+	body.contact_monitor = _saved_monitor
+	body.max_contacts_reported = _saved_contacts
+
+
+# --- Sentinel (automatic control) --------------------------------------------------
+
+## Soaked through: the line lets go and the order takes over.
+func _begin_sentinel() -> void:
+	_state = State.SENTINEL
+	_order_left = _order_time * sqrt(minf(potency(), 2.0))
+	_lunge = -1.0
+	_lunge_wait = 0.6
+	_flash = 0.8
+	_flick = 0.0
+	NenSfx.play(&"puppet_release", player, -2.0, 1.2)
+	player.camera_rig.kick_fov(1.5)
+
+
+func _step_sentinel(delta: float) -> void:
+	var body := _body
+	_order_left -= delta
+	_reach = maxf(0.0, _reach - delta / 0.15)
+	if _order_left <= 0.0 or body.global_position.distance_to(_chest()) > break_range + _watch:
+		_let_go()
+		return
+	body.sleeping = false
+	if _lunge >= 0.0:
+		_lunge += delta
+		if not _hit_done:
+			_last_velocity = body.linear_velocity
+		if _lunge > LUNGE_TIME or _hit_done and _lunge > 0.35:
+			_lunge = -1.0
+			_lunge_wait = _interval
+			_unwatch_contacts(body)
+		return
+	_bob += delta
+	# Hovering at the shoulder, turning slowly, following the body.
+	var yaw := player.visual.global_rotation.y
+	var basis := Basis(Vector3.UP, yaw)
+	var hover := player.global_position + basis * Vector3(-SENTINEL_HOVER.x, SENTINEL_HOVER.y, SENTINEL_HOVER.z) \
+		+ Vector3.UP * 0.07 * sin(_bob * 2.3)
+	var omega := stiffness * 0.8
+	var g := ProjectSettings.get_setting("physics/3d/default_gravity", 9.8) as float * body.gravity_scale
+	var accel := (hover - body.global_position) * omega * omega - body.linear_velocity * 2.0 * damping_ratio * omega
+	var force := accel * body.mass + Vector3.UP * body.mass * g
+	var limit := _lift_limit() * g * 1.8
+	if force.length() > limit:
+		force = force.normalized() * limit
+	body.apply_central_force(force)
+	body.apply_torque(-body.angular_velocity * body.mass * 0.25 + Vector3.UP * body.mass * 0.08)
+	_lunge_wait -= delta
+	if _lunge_wait <= 0.0:
+		_lunge_wait = 0.25
+		var target := _sentinel_target()
+		if target:
+			_ram(target)
+
+
+## The nearest thing that can be struck within the watch, in plain sight.
+func _sentinel_target() -> Node3D:
+	var sphere := SphereShape3D.new()
+	sphere.radius = _watch
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis.IDENTITY, player.global_position)
+	query.exclude = [player.get_rid(), _body.get_rid()]
+	var best: Node3D = null
+	var best_d := INF
+	for hit in player.get_world_3d().direct_space_state.intersect_shape(query, 32):
+		var target := _strike_target(hit.collider) as Node3D
+		if target == null or target == player:
+			continue
+		var d := target.global_position.distance_to(player.global_position)
+		if d < best_d:
+			best_d = d
+			best = target
+	return best
+
+
+func _ram(target: Node3D) -> void:
+	var body := _body
+	var heavy := clampf(_lift_limit() / body.mass, 0.0, 1.0)
+	var speed := SENTINEL_SPEED * (0.5 + 0.5 * minf(potency(), 1.4)) * maxf(heavy, 0.4)
+	var aim := target.global_position + Vector3.UP * 1.1
+	var to := aim - body.global_position
+	var g := ProjectSettings.get_setting("physics/3d/default_gravity", 9.8) as float * body.gravity_scale
+	var want := to.normalized() * speed + Vector3.UP * minf(0.5 * g * to.length() / speed, speed * 0.25)
+	body.apply_central_impulse((want - body.linear_velocity) * body.mass)
+	_lunge = 0.0
+	_lunge_target = target
+	_hit_done = false
+	_last_velocity = want
+	_flash = 1.0
+	_watch_contacts(body)
+	NenSfx.play(&"puppet_throw", body.global_position, NenSfx.strength_db(heavy, 6.0) - 2.0, 1.1)
 
 
 func _step_thrown(delta: float) -> void:
@@ -398,7 +574,8 @@ func _step_thrown(delta: float) -> void:
 
 
 func _on_thrown_contact(_rid: RID, other: Node, other_shape: int, _local_shape: int) -> void:
-	if _hit_done or _state != State.THROWN or not is_instance_valid(_body):
+	var striking := _state == State.THROWN or (_state == State.SENTINEL and _lunge >= 0.0)
+	if _hit_done or not striking or not is_instance_valid(_body):
 		return
 	var target := _strike_target(other)
 	if target == null:
@@ -410,14 +587,14 @@ func _on_thrown_contact(_rid: RID, other: Node, other_shape: int, _local_shape: 
 	strike.attacker = player
 	strike.base_damage = clampf(energy * damage_per_joule, 1.0, 30.0)
 	# The object carries the user's aura, as a fist would.
-	strike.attacker_density = 0.6 + 0.8 * power()
+	strike.attacker_density = 0.6 + 0.8 * minf(potency(), 1.6)
 	strike.strength = 1.0
 	strike.impulse = _body.mass * speed * 0.6
 	strike.direction = _last_velocity.normalized() if speed > 0.01 else _aim
 	strike.point = _body.global_position
 	strike.collider = other
 	strike.shape = other_shape
-	strike.caption = "PUPPET LINE"
+	strike.caption = design.ability_name.to_upper() if design and not design.ability_name.is_empty() else "PUPPET LINE"
 	var result: DamageModel.Result = target.take_strike(strike)
 	_hits += 1
 	_message = ": hit for %.0f" % result.damage if result else ": hit"
@@ -444,10 +621,9 @@ func _let_go() -> void:
 
 func _drop_body() -> void:
 	if is_instance_valid(_body):
-		if _body.body_shape_entered.is_connected(_on_thrown_contact):
-			_body.body_shape_entered.disconnect(_on_thrown_contact)
-			_body.contact_monitor = _saved_monitor
-			_body.max_contacts_reported = _saved_contacts
+		_unwatch_contacts(_body)
+	_watching_contacts = false
+	_lunge = -1.0
 	_view.unwrap()
 	_body = null
 	_charge = 0.0
@@ -482,13 +658,17 @@ func _update_view() -> void:
 		_view.target = hand + _aim * 3.0
 		_view.target_velocity = Vector3.ZERO
 	_view.reach = _reach
-	_view.strength = (1.0 if held else 0.55) * (0.5 + 0.5 * power())
+	_view.strength = (1.0 if held else 0.55) * (0.5 + 0.5 * minf(potency(), 1.2)) * visibility()
 	_view.flow = 1.0 if _state == State.CHARGING else 0.15
 	_view.flash = _flash
 	var shroud := _charge if _state == State.CHARGING else (1.0 if _state == State.CONTROLLING else 0.0)
 	if _state == State.THROWN:
 		shroud = clampf(1.0 - _flight / 0.8, 0.0, 1.0)
-	_view.set_shroud(shroud * (0.55 + 0.45 * power()), _flash)
+	if _state == State.SENTINEL:
+		# Soaked with its order: a steady shroud that guts out as it runs low.
+		_view.target = _body.global_position
+		shroud = 0.85 * clampf(_order_left / 2.0, 0.25, 1.0)
+	_view.set_shroud(shroud * (0.55 + 0.45 * minf(potency(), 1.2)) * visibility(), _flash)
 
 
 ## ProceduralPose overlay: the right arm along the line, two fingers guiding.

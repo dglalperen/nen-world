@@ -22,8 +22,17 @@ extends Node3D
 ##   flickers and gutters, more under strain, and frays into stray wisps.
 ##   The nodes opening (NenController.awakened) bloom the shroud out from
 ##   nothing; a forced awakening gushes, a slow one wells up.
-## - Children for the techniques: KoVisual (fist), GyoVisual (eyes) and EnSense
-##   (the sphere and what it feels).
+## - Ken (AuraState.ken): the shroud is dense, even and steady instead of
+##   flaring. It hugs the body (little lift), rises slowly, shows over the
+##   front of the body as well as the silhouette, and wisps stay close. As
+##   the endurance runs out it starts to flicker and gutter. KenVisual adds
+##   the stance, the settling pulse and the sounds.
+## - In (NenController.veil): the drawn shroud, wisps, light and the
+##   technique visuals that scale with it are thinned to what eyes without
+##   Gyo would see; the user's own Gyo reads back through it
+##   (NenController.visibility_to). En uses `en_visibility`.
+## - Children for the techniques: KoVisual (fist), GyoVisual (eyes), EnSense
+##   (the sphere and what it feels) and KenVisual.
 
 const SHELL_SHADER := preload("res://shaders/aura_shell.gdshader")
 const WISP_SHADER := preload("res://shaders/aura_wisp.gdshader")
@@ -71,6 +80,14 @@ var noise: NoiseTexture3D
 var ko_visual: KoVisual
 var gyo_visual: GyoVisual
 var en_sense: EnSense
+var ken_visual: KenVisual
+## 0..1 how much of the shroud shows through In to the user's own eyes.
+var in_visibility := 1.0
+## 0..1 how visible the En sphere is (In hides it unless Gyo reads it).
+var en_visibility := 1.0
+## 0..1 eased: how far the shroud has settled into Ken's look.
+var ken_look := 0.0
+var _ken_sent := -1.0
 
 ## Per skeleton bone: body region and depth along its limb (0 root .. 1 tip).
 var _bone_region := PackedInt32Array()
@@ -135,6 +152,7 @@ func _ready() -> void:
 	nen.ren_burst.connect(_on_ren_burst)
 	nen.stats_changed.connect(_on_stats_changed)
 	nen.awakened.connect(_on_awakened)
+	nen.in_changed.connect(_on_in_changed)
 
 	ko_visual = KoVisual.new()
 	ko_visual.name = "KoVisual"
@@ -148,6 +166,10 @@ func _ready() -> void:
 	en_sense.name = "EnSense"
 	en_sense.visual = self
 	add_child(en_sense)
+	ken_visual = KenVisual.new()
+	ken_visual.name = "KenVisual"
+	ken_visual.visual = self
+	add_child(ken_visual)
 
 
 func _process(delta: float) -> void:
@@ -159,6 +181,8 @@ func _process(delta: float) -> void:
 	var shown := _shown_intensity + _burst_boost
 	shown = _unstable_ten(shown, delta)
 	shown += _awakening_bloom(delta)
+	shown = _ken_hold(shown, delta)
+	shown *= _in_veil(delta)
 	shown_intensity = shown
 	# Calm keeps Ten's sheath but holds whatever is above it close to the skin.
 	_calm_shown = lerpf(_calm_shown, calm, 1.0 - exp(-4.0 * delta))
@@ -181,12 +205,18 @@ func _process(delta: float) -> void:
 		_wisp_material.spread = 160.0 if leaking else lerpf(35.0, 120.0, _unsteady)
 		_wisp_material.initial_velocity_max = 0.6 if leaking else lerpf(0.35, 0.55, _unsteady)
 		_wisp_material.color = Color(aura_color, 0.5 if leaking else clampf(shown * 0.55, 0.0, 0.9))
+		if ken_look > 0.01:
+			# Ken holds its aura close: slow, short-lived, hugging the body.
+			_wisp_material.gravity = _wisp_material.gravity.lerp(Vector3(0.0, 0.35, 0.0), ken_look)
+			_wisp_material.spread = lerpf(_wisp_material.spread, 25.0, ken_look)
+			_wisp_material.initial_velocity_max = lerpf(_wisp_material.initial_velocity_max, 0.15, ken_look)
 		# Each wisp follows its bone's share: a bare region stops emitting.
 		for i in _wisps.size():
 			var wisp := _wisps[i]
 			var share := minf(presence_of(bone_density(_wisp_bones[i])), 1.3)
-			wisp.emitting = shown * share > 0.08
-			wisp.amount_ratio = clampf((0.7 if leaking else 0.12 + output * 0.88 + _unsteady * 0.35) * share, 0.0, 1.0)
+			wisp.emitting = shown * share > 0.08 and in_visibility > 0.2
+			var amount := 0.7 if leaking else 0.12 + output * 0.88 + _unsteady * 0.35
+			wisp.amount_ratio = clampf(amount * share * pow(in_visibility, 1.5), 0.0, 1.0)
 			wisp.global_position = bone_position(_wisp_bones[i])
 
 	# A concentrated fist or foot spews dense, churning aura.
@@ -196,16 +226,16 @@ func _process(delta: float) -> void:
 		var bones := _focus_bones[i]
 		var focus := focus_of(bone_density(bones[0]) * minf(shown, 1.5))
 		var wisp := _focus_wisps[i]
-		wisp.emitting = focus > 0.08 and not leaking
-		wisp.amount_ratio = clampf(focus * 1.15, 0.1, 1.0)
+		wisp.emitting = focus > 0.08 and not leaking and in_visibility > 0.25
+		wisp.amount_ratio = clampf(focus * 1.15 * in_visibility, 0.1, 1.0)
 		wisp.global_position = bone_position(bones[0]).lerp(bone_position(bones[1]), 0.5)
 
 	# The body light dims with the torso's share (Ko pulls it into the fist).
-	_light.light_energy = maxf(0.0, shown - 0.7) * 0.6 * clampf(_region_tip[AuraFlow.Region.TORSO], 0.0, 1.0)
+	_light.light_energy = maxf(0.0, shown - 0.7) * 0.6 * clampf(_region_tip[AuraFlow.Region.TORSO], 0.0, 1.0) * in_visibility
 	_light.global_position = bone_position(_wisp_bones[1])
 
 	var ren_power := aura.ren_power if aura.mode == AuraState.Mode.REN else 0.0
-	_ground_dust.emitting = shown > 2.0 and player.is_on_floor()
+	_ground_dust.emitting = shown > 2.0 and player.is_on_floor() and not aura.ken
 	_ground_dust.global_position = player.global_position
 	player.camera_rig.sustained_shake = ren_power * clampf((shown - 1.5) / 2.0, 0.0, 1.0) * 0.35
 
@@ -308,6 +338,55 @@ func _unstable_ten(shown: float, delta: float) -> float:
 	# Every so often the hold slips: a sharp, short dip.
 	var slip := pow(maxf(0.0, sin(t * 1.9) * sin(t * 0.77 + 2.0)), 6.0)
 	return shown * (1.0 + _unsteady * (0.28 * wave - 0.75 * slip))
+
+
+## Ken: eases the shell stack into its dense, close, slow look, and near the
+## end of the endurance makes the hold flicker and gutter.
+func _ken_hold(shown: float, delta: float) -> float:
+	var aura := nen.aura
+	ken_look = lerpf(ken_look, 1.0 if aura.ken else 0.0, 1.0 - exp(-(5.0 if aura.ken else 3.0) * delta))
+	if absf(ken_look - _ken_sent) > 0.004:
+		_ken_sent = ken_look
+		var k := ken_look
+		for material in _shell_materials:
+			material.set_shader_parameter("ren_lift", lerpf(0.42, 0.09, k))
+			material.set_shader_parameter("ten_lift", lerpf(0.03, 0.02, k))
+			material.set_shader_parameter("rise_speed", lerpf(1.0, 0.38, k))
+			material.set_shader_parameter("front_opacity", lerpf(0.025, 0.085, k))
+			material.set_shader_parameter("ren_thickness", lerpf(0.06, 0.085, k))
+			material.set_shader_parameter("layer_opacity", lerpf(0.32, 0.4, k))
+	if not aura.ken:
+		return shown
+	var tired := smoothstep(0.62, 1.0, aura.ken_fatigue)
+	if tired <= 0.0:
+		return shown
+	var t := _time
+	var wave := sin(t * 13.0) * 0.5 + sin(t * 29.0 + 0.7) * 0.3 + sin(t * 5.1) * 0.2
+	var slip := pow(maxf(0.0, sin(t * 2.6) * sin(t * 1.15 + 1.0)), 5.0)
+	return shown * (1.0 + tired * (0.16 * wave - 0.55 * slip))
+
+
+## In: how much of the shroud the user's own eyes see through it (their own
+## Gyo reads it back). Returns the factor to draw the shroud at.
+func _in_veil(delta: float) -> float:
+	var flow := nen.flow
+	var target := 1.0
+	var en_target := 1.0
+	if nen.veil and nen.in_strength > 0.001:
+		var gyo := flow.gyo_strength * nen.aura.stats.gyo_clarity
+		target = nen.visibility_to(gyo)
+		en_target = target
+	in_visibility = lerpf(in_visibility, target, 1.0 - exp(-10.0 * delta))
+	en_visibility = lerpf(en_visibility, en_target, 1.0 - exp(-10.0 * delta))
+	# Not cut off as in Zetsu: a thin skin of it always stays.
+	return lerpf(0.1, 1.0, in_visibility)
+
+
+func _on_in_changed(on: bool) -> void:
+	if on:
+		NenSfx.play(&"zetsu_close", player, -9.0, 1.3)
+	else:
+		NenSfx.play(&"zetsu_open", player, -8.0, 1.25)
 
 
 ## The nodes opening: the shroud blooms out of nothing and settles.

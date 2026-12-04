@@ -137,7 +137,9 @@ func _process(delta: float) -> void:
 				1.0 + unsteady * 0.07 * sin(w * 2.9 + 4.1)) * r * (1.0 + unsteady * 0.05 * breathe)
 		# Fade in as it leaves the body; the body's own shroud covers small radii.
 		var hold := 1.0 - unsteady * 0.35 * (0.5 + 0.5 * sin(_wobble * 11.0) * sin(_wobble * 4.3))
-		_field_material.set_shader_parameter("strength", smoothstep(0.3, 1.6, r) * hold)
+		# Hidden with In, the sphere shows only as far as Gyo reads it.
+		var seen := lerpf(0.12, 1.0, visual.en_visibility)
+		_field_material.set_shader_parameter("strength", smoothstep(0.3, 1.6, r) * hold * seen)
 		_field_material.set_shader_parameter("growth", _growth)
 		_field_material.set_shader_parameter("radius", r)
 

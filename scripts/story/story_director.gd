@@ -568,8 +568,10 @@ func _beat_trials() -> void:
 func _offer_trials() -> void:
 	mentor.face_point(player.global_position)
 	mentor.gesture("talk")
-	var offers := [[T.KEN, "Ken: hold Ren like a wall"], [T.EN, "En: find what I've hidden, eyes closed"],
-		[T.RYU, "Ryu: move your guard where the blow lands"], [T.KO, "Ko: everything in one fist"]]
+	var offers := [[T.KEN, "Ken: hold Ren like a wall"], [T.SHU, "Shu: put your aura into a thing"],
+		[T.EN, "En: find what I've hidden, eyes closed"], [T.IN, "In: hide your aura from eyes"],
+		[T.RYU, "Ryu: move your guard where the blow lands"], [T.KO, "Ko: everything in one fist"],
+		[T.HATSU, "Hatsu: an ability of your own"]]
 	var labels: Array = []
 	for offer: Array in offers:
 		var learned := Progress.data.is_unlocked(offer[0])
@@ -581,7 +583,9 @@ func _offer_trials() -> void:
 		mentor.gesture("behind")
 		return
 	var technique: int = offers[pick][0]
-	if Progress.data.is_unlocked(technique):
+	if technique == T.HATSU and Progress.data.is_unlocked(technique):
+		await load("res://scripts/story/trial_hatsu.gd").new().rewrite(self)
+	elif Progress.data.is_unlocked(technique):
 		await say("You already have that one. Use it until it's boring.")
 	elif not Progress.data.can_learn(technique):
 		var missing: Array[String] = []
@@ -590,18 +594,41 @@ func _offer_trials() -> void:
 				missing.append(NenProgress.TECHNIQUE_NAMES[required])
 		await say("Not yet. You'll need %s first." % " and ".join(missing))
 	else:
-		match technique:
-			T.KEN: await say("Ken: Ren held for as long as you can stand it, so a blow from anywhere meets a wall. Come back when you can hold Ren steady for a slow count of thirty. (This trial is still being prepared.)")
-			T.EN: await say("En: stretch your Ten into a sphere and feel what's inside it. I'll hide three things on the mat and you'll find them with your eyes shut. (This trial is still being prepared.)")
-			T.RYU: await say("Ryu: the dummies guard with aura. You'll spar slowly and move your own guard to where they aim. (This trial is still being prepared.)")
-			T.KO: await say("Ko: Ten, Zetsu, Ren and Gyo, all at once, into one fist. Not until your Gyo is honest. (This trial is still being prepared.)")
+		await _run_trial(technique)
 	mentor.gesture("behind")
+
+
+## Trials live in res://scripts/story/trial_<technique>.gd (trial_ken.gd,
+## trial_en.gd, trial_ryu.gd, trial_ko.gd, trial_hatsu.gd): a RefCounted with
+## `func run(director: StoryDirector) -> void` that teaches, tests, and on a
+## pass unlocks the technique (Progress.data.unlock) before returning. A
+## trial that isn't written yet gets the mentor's promise instead.
+const TRIAL_PROMISES := {
+	T.KEN: "Ken: Ren held for as long as you can stand it, so a blow from anywhere meets a wall. (This trial is still being prepared.)",
+	T.SHU: "Shu: Ten for an object. A stick that cuts like a blade, a stone that doesn't shatter. (This trial is still being prepared.)",
+	T.IN: "In: Zetsu for your techniques. What you make can't be seen, unless someone looks with Gyo. (This trial is still being prepared.)",
+	T.EN: "En: stretch your Ten into a sphere and feel what's inside it. (This trial is still being prepared.)",
+	T.HATSU: "Hatsu: an ability that is yours alone. Sit with what you are first. (This trial is still being prepared.)",
+}
+
+
+func _run_trial(technique: int) -> void:
+	var path := "res://scripts/story/trial_%s.gd" % NenProgress.TECHNIQUE_NAMES[technique].to_lower()
+	if ResourceLoader.exists(path):
+		await load(path).new().run(self)
+		# The finished trial no longer leads; tests look for the next one.
+		if has_meta("lesson"):
+			remove_meta("lesson")
+	else:
+		await say(TRIAL_PROMISES[technique])
 
 
 # --- Dialogue -----------------------------------------------------------------------
 
 ## A line from the mentor; returns when the player advances it.
 func say(text: String, speaker := StoryMentor.NAME, kanji := StoryMentor.KANJI) -> void:
+	# A bark still on its timer would hide this line when it runs out.
+	_bark_left = 0.0
 	ui.dialogue.auto_advance = autoplay
 	ui.dialogue.show_line(speaker, kanji, text)
 	var result: Array = await ui.dialogue.advanced
@@ -613,6 +640,7 @@ func say(text: String, speaker := StoryMentor.NAME, kanji := StoryMentor.KANJI) 
 ## A question with answers; returns the index picked. Holds the player still
 ## while choosing (the move keys pick).
 func ask(text: String, options: Array) -> int:
+	_bark_left = 0.0
 	ui.dialogue.auto_advance = autoplay
 	ui.dialogue.auto_choice = scripted_choices.pop_front() if not scripted_choices.is_empty() else 0
 	ui.dialogue.show_line(StoryMentor.NAME, StoryMentor.KANJI, text)

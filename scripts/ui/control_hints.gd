@@ -68,6 +68,16 @@ func _rebuild() -> void:
 		"%s change type (debug)" % s.hint(&"nen_type_cycle") if sandbox else "",
 		"Hold %s at the glass of water to learn your type" % s.hint(&"ren") if sandbox else "",
 	]))
+	# The held techniques: their own keys on a keyboard, guard + the base
+	# technique on a pad (no spare buttons there).
+	var guard := s.hint(&"guard")
+	lines.append(_join([
+		("%s+%s Ken" % [guard, s.hint(&"ren")] if pad else "%s Ken" % s.hint(&"ken")) if _knows(T.KEN) else "",
+		("%s+%s In" % [guard, s.hint(&"zetsu")] if pad else "%s In" % s.hint(&"in")) if _knows(T.IN) else "",
+		("%s+%s Shu" % [guard, s.hint(&"ten_toggle")] if pad else "%s Shu" % s.hint(&"shu")) if _knows(T.SHU) else "",
+		"%s pick up/set down" % s.hint(&"interact") if _knows(T.SHU) else "",
+		("%s+%s throw" % [guard, s.hint(&"attack")] if pad else "%s throw" % s.hint(&"throw")) if _knows(T.SHU) else "",
+	]))
 	while not lines.is_empty() and lines.back().is_empty():
 		lines.pop_back()
 	text = "\n".join(lines)

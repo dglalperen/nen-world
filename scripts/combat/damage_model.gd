@@ -28,12 +28,27 @@ extends RefCounted
 ## The defender's side covers Ko too: while charging Ko every region but the
 ## fist is nearly bare, so any hit taken then lands at roughly 3× (see tests).
 
+##
+## Held and thrown objects (Shu). An object carries no aura of its own:
+## bare, it strikes with its own hardness (in the same Ten-density units: a
+## stick ~0.6, a stone ~0.9) and breaks easily. Coated with Shu the arm's
+## aura runs into it:
+##   object density = hardness + coat × shu_density × arm_density × SHU_GAIN
+##   toughness      = base toughness × (1 + SHU_TOUGHNESS × coat × shu_density)
+## - Ten arm, settled Shu stick:  0.6 + 1.6 = 2.2   ~1.8× a Ten fist, and it holds
+## - Ryu arm (~4), Shu stick:     0.6 + 6.4 = 7.0   hits like steel
+## - bare stick on a dummy: stress 1.25 against toughness 0.55: it snaps
+
 enum Verdict { NORMAL, WEAK_SPOT, REINFORCED }
 
 ## What the bare body adds to a strike, in Ten-density units.
 const BODY_OFFENCE := 0.5
 ## What the bare body resists on its own, in Ten-density units.
 const BODY_TOUGHNESS := 0.5
+## Aura a Shu coat carries into an object, per unit of the arm's density.
+const SHU_GAIN := 1.6
+## How much a full Shu coat toughens an object, per unit of shu_density.
+const SHU_TOUGHNESS := 6.0
 ## A strike caught on a guard (forearms in the way) keeps this share of its force.
 const BLOCK_FACTOR := 0.5
 ## Defender density below this reads as a weak spot (aura moved elsewhere or shut off).
@@ -88,3 +103,21 @@ static func verdict_for(defender_density: float) -> Verdict:
 static func impulse(base_impulse: float, attacker_density: float, strength: float = 1.0) -> float:
 	var reference := BODY_OFFENCE + 1.0
 	return base_impulse * maxf(strength, 0.0) * sqrt((BODY_OFFENCE + maxf(attacker_density, 0.0)) / reference)
+
+
+## Strike density of a held or thrown object (see the header): its own
+## hardness plus what a Shu coat (`coat` 0..1 at `shu_density`) carries over
+## from an arm at `arm_density`.
+static func object_density(hardness: float, coat: float, shu_density: float, arm_density: float) -> float:
+	return maxf(hardness, 0.0) + clampf(coat, 0.0, 1.0) * maxf(shu_density, 0.0) * maxf(arm_density, 0.0) * SHU_GAIN
+
+
+## How much stress an object takes before it breaks, coated or not.
+static func object_toughness(base_toughness: float, coat: float, shu_density: float) -> float:
+	return base_toughness * (1.0 + SHU_TOUGHNESS * clampf(coat, 0.0, 1.0) * maxf(shu_density, 0.0))
+
+
+## Stress on an object striking a surface of `target_hardness` with `force`
+## (1 = a cross at Ten, strength 1; scales with sqrt(strength) and the blow).
+static func object_stress(target_hardness: float, force: float) -> float:
+	return maxf(target_hardness, 0.0) * maxf(force, 0.0)

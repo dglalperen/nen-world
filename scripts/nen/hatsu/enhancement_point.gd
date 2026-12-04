@@ -1,0 +1,171 @@
+class_name OnePointVisual
+extends Node3D
+## How One Point looks: all the aura pooled in the right fist.
+##
+## While it gathers, wisps stream in to the knuckles from all round the hand
+## and a dense knot of white smoke builds on the fist, churning faster as it
+## fills, with a hot point of light at its heart. A fist that lands the blow
+## bursts it: the knot is gone at once in a flash and a spray of smoke.
+## Follows the fist's rendered position (no physics interpolation), idle when
+## there is nothing to show.
+
+const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
+## Enhancement's warm white, as SurgeVisual.
+const TINT := Color(1.0, 0.94, 0.84)
+const FIST := 1
+
+var player: Player
+## 0..1 gathered (times the strength it shows at), set by the technique.
+var charge := 0.0
+var _shown := 0.0
+var _flash := 0.0
+var _glow: MeshInstance3D
+var _glow_mat: ShaderMaterial
+var _knot: GPUParticles3D
+var _knot_mat: ParticleProcessMaterial
+var _inflow: GPUParticles3D
+var _inflow_mat: ParticleProcessMaterial
+var _light: OmniLight3D
+
+
+func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	top_level = true
+	var visual := player.get_node_or_null("AuraVisual") as AuraVisual
+	var noise: Texture3D = visual.noise if visual else null
+	_glow_mat = ShaderMaterial.new()
+	_glow_mat.shader = GLOW_SHADER
+	_glow_mat.set_shader_parameter("color", TINT)
+	_glow_mat.set_shader_parameter("noise_tex", noise)
+	_glow_mat.set_shader_parameter("core", 0.14)
+	_glow_mat.set_shader_parameter("halo", 0.42)
+	_glow_mat.set_shader_parameter("roil", 0.6)
+	_glow_mat.set_shader_parameter("roil_speed", 3.0)
+	_glow_mat.set_shader_parameter("pull", 0.12)
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE
+	_glow = MeshInstance3D.new()
+	_glow.mesh = quad
+	_glow.material_override = _glow_mat
+	_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_glow)
+	_build_knot()
+	_build_inflow()
+	_light = OmniLight3D.new()
+	_light.light_color = TINT
+	_light.omni_range = 2.2
+	_light.light_energy = 0.0
+	_light.shadow_enabled = false
+	add_child(_light)
+	set_process(false)
+
+
+## Keep processing while there is something to show.
+func wake() -> void:
+	if not is_processing():
+		set_process(true)
+
+
+## A spike of the glow (the fist clenching on).
+func flash(amount: float) -> void:
+	_flash = maxf(_flash, amount)
+	wake()
+
+
+## The blow landed at `at` and carried the whole charge (`strength` 0..1+).
+func discharge(at: Vector3, strength: float) -> void:
+	_shown = 0.0
+	charge = 0.0
+	_flash = 1.0
+	HitEffect.spawn(get_tree().current_scene, at, (at - player.global_position).normalized(),
+		clampf(0.7 + 0.6 * strength, 0.5, 1.4), true)
+	wake()
+
+
+func _process(delta: float) -> void:
+	_flash = maxf(0.0, _flash - delta * 4.0)
+	_shown = lerpf(_shown, charge, 1.0 - exp(-12.0 * delta))
+	var at := player.combat.fist_position(FIST) if player.combat else player.global_position + Vector3.UP * 1.2
+	global_position = at
+	var s := clampf(_shown, 0.0, 1.35)
+	var on := s > 0.01 or _flash > 0.01
+	_glow.visible = on
+	_knot.emitting = s > 0.05
+	_inflow.emitting = s > 0.02 and s < 0.97
+	if on:
+		var t := Time.get_ticks_msec() * 0.001
+		var throb := 1.0 + 0.08 * sin(t * 17.0) * s
+		_glow.scale = Vector3.ONE * (0.18 + 0.26 * s + 0.2 * _flash) * throb
+		_glow_mat.set_shader_parameter("energy", 2.5 + 4.0 * s + 6.0 * _flash)
+		_glow_mat.set_shader_parameter("strength", clampf(s + _flash, 0.0, 1.0))
+		_knot_mat.orbit_velocity_min = 0.6 + 1.4 * s
+		_knot_mat.orbit_velocity_max = 1.0 + 2.0 * s
+		_knot.amount_ratio = clampf(0.25 + 0.75 * s, 0.0, 1.0)
+	_light.light_energy = 0.4 + 1.8 * s + 3.0 * _flash if on else 0.0
+	if not on and not _knot.emitting:
+		set_process(false)
+
+
+## The knot: smoke held in a tight churning ball round the fist (local
+## coordinates, so it rides along with the punch).
+func _build_knot() -> void:
+	_knot_mat = ParticleProcessMaterial.new()
+	_knot_mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	_knot_mat.emission_sphere_radius = 0.07
+	_knot_mat.direction = Vector3.UP
+	_knot_mat.spread = 180.0
+	_knot_mat.initial_velocity_min = 0.02
+	_knot_mat.initial_velocity_max = 0.12
+	_knot_mat.orbit_velocity_min = 0.8
+	_knot_mat.orbit_velocity_max = 1.6
+	_knot_mat.radial_velocity_min = -0.05
+	_knot_mat.radial_velocity_max = 0.05
+	_knot_mat.gravity = Vector3(0, 0.25, 0)
+	_knot_mat.scale_min = 0.6
+	_knot_mat.scale_max = 1.2
+	_knot_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.35, 1.0), Vector2(1, 0.6)])
+	_knot_mat.color = Color(TINT, 0.5)
+	_knot_mat.color_ramp = AuraVisual.fade_ramp()
+	_knot_mat.angle_min = 0.0
+	_knot_mat.angle_max = 360.0
+	_knot = GPUParticles3D.new()
+	_knot.amount = 64
+	_knot.lifetime = 0.5
+	_knot.local_coords = true
+	_knot.process_material = _knot_mat
+	_knot.draw_pass_1 = AuraVisual.particle_quad(0.13, 1.6)
+	_knot.visibility_aabb = AABB(Vector3(-1, -1, -1), Vector3(2, 2, 2))
+	_knot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_knot.emitting = false
+	add_child(_knot)
+
+
+## Wisps drawn in to the knuckles from round the hand while it fills.
+func _build_inflow() -> void:
+	_inflow_mat = ParticleProcessMaterial.new()
+	_inflow_mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
+	_inflow_mat.emission_sphere_radius = 0.38
+	_inflow_mat.direction = Vector3.UP
+	_inflow_mat.spread = 180.0
+	_inflow_mat.initial_velocity_min = 0.0
+	_inflow_mat.initial_velocity_max = 0.05
+	_inflow_mat.radial_velocity_min = -1.1
+	_inflow_mat.radial_velocity_max = -0.7
+	_inflow_mat.orbit_velocity_min = 0.2
+	_inflow_mat.orbit_velocity_max = 0.5
+	_inflow_mat.gravity = Vector3.ZERO
+	_inflow_mat.scale_min = 0.4
+	_inflow_mat.scale_max = 1.0
+	_inflow_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.4, 1.0), Vector2(1, 0.15)])
+	_inflow_mat.color = Color(TINT, 0.55)
+	_inflow_mat.color_ramp = AuraVisual.fade_ramp()
+	_inflow = GPUParticles3D.new()
+	_inflow.amount = 40
+	_inflow.lifetime = 0.38
+	_inflow.local_coords = true
+	_inflow.process_material = _inflow_mat
+	_inflow.draw_pass_1 = AuraVisual.particle_quad(0.06, 1.8)
+	_inflow.visibility_aabb = AABB(Vector3(-1, -1, -1), Vector3(2, 2, 2))
+	_inflow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_inflow.emitting = false
+	add_child(_inflow)

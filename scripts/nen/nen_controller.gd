@@ -12,6 +12,19 @@ extends Node
 ## Other systems request Ryu through `flow.set_ryu(region, amount)` (a strike
 ## pulls aura to the fist, a guard to the forearms) and read `flow.density()`.
 ##
+## Ken, In and Shu each have a key of their own (Ken B, In H, Shu Y) and a
+## modifier form on guard, so a controller needs no extra buttons: each is
+## its base principle done with the guard held.
+## - Ken: guard + Ren (either order). Latched: it holds until Ren is tapped
+##   again, the Ken key, Zetsu, or the endurance runs out (AuraState.ken).
+## - In: guard + Zetsu toggles it instead of closing the nodes (InVeil).
+##   While held, the Hatsu techniques get `concealment` and the shroud and En
+##   are drawn hidden; others read `in_strength` / `visibility_to(gyo)`.
+## - Shu: guard + Ten toggles it instead of releasing Ten. A held object
+##   (HeldObjectHands) is coated while it is on.
+## A modifier form of a technique not yet learned falls through to the plain
+## principle, so nothing changes for someone who doesn't know it.
+##
 ## Hatsu: each Nen category has a basic technique (HatsuTechnique subclasses
 ## in res://scripts/nen/hatsu/). The selected one is used with V / d-pad left.
 ## It starts as the user's own category; keys 1-6 let the sandbox try the
@@ -44,6 +57,13 @@ signal technique_refused(technique: int)
 signal progress_changed(progress: NenProgress)
 ## The nodes just opened (NenProgress.Awakening path).
 signal awakened(path: int)
+## The user's own Hatsu was made, changed or cleared (null).
+signal design_changed(design: HatsuDesign)
+signal ken_changed(on: bool)
+## Ken's endurance ran out and it fell back to Ten.
+signal ken_broke
+signal in_changed(on: bool)
+signal shu_changed(on: bool)
 
 ## Script per category, created the first time the category is selected.
 const HATSU_SCRIPTS := {
@@ -54,6 +74,8 @@ const HATSU_SCRIPTS := {
 	NenType.Type.MANIPULATOR: "res://scripts/nen/hatsu/manipulation.gd",
 	NenType.Type.EMITTER: "res://scripts/nen/hatsu/emission.gd",
 }
+## The technique for a design composed from parts (HatsuParts), whatever its category.
+const COMPOSED_SCRIPT := "res://scripts/nen/hatsu/composed.gd"
 
 @export var stats: NenStats
 @export_group("Ren burst")
@@ -64,6 +86,9 @@ const HATSU_SCRIPTS := {
 
 var aura: AuraState
 var flow: AuraFlow
+## The user's own Hatsu (null until one is sealed). Lives on its category's
+## technique; saved in progress.hatsu_design.
+var design: HatsuDesign
 ## The selected Hatsu (null if its category has no technique yet).
 var hatsu: HatsuTechnique
 var hatsu_category: int = NenType.Type.ENHANCER
@@ -93,6 +118,41 @@ var en_contacts := 0
 var _combat_bound := false
 var _guard_for := 0.0
 
+## In: the hold that hides the aura (see InVeil).
+var veil: InVeil
+## Shu switched on: a held object is coated (HeldObjectHands reads it).
+var shu_on := false
+## AP per second the Shu coat costs right now (set by HeldObjectHands).
+var shu_drain := 0.0
+## 0..1 how fully the held object is coated right now (set by HeldObjectHands).
+var shu_coat := 0.0
+## Ren input is ignored until released (it just started or ended Ken).
+var _ren_latch := false
+var _concealment_sent := 0.0
+var _shu_trained := 0.0
+
+
+## Ken is being held.
+var ken_active: bool:
+	get: return aura.ken and aura.mode == AuraState.Mode.REN
+
+## 0..1 how much In hides right now (0 when In is off).
+var in_strength: float:
+	get: return veil.strength if veil else 0.0
+
+var in_active: bool:
+	get: return veil != null and veil.held
+
+## 0..1 how hidden the En sphere is from someone without Gyo.
+var en_concealment: float:
+	get: return in_strength if flow.en_radius > 0.01 else 0.0
+
+
+## How much of this user's aura and techniques an observer sees whose eyes
+## hold `gyo` (0..1, their Gyo strength times clarity): 1 = plainly.
+func visibility_to(gyo: float) -> float:
+	return InVeil.visibility(in_strength, gyo)
+
 
 func _ready() -> void:
 	_body = get_parent() as CharacterBody3D
@@ -102,6 +162,9 @@ func _ready() -> void:
 	aura.exhausted.connect(func() -> void: _exhaust_debt = 30.0)
 	flow = AuraFlow.new(aura.stats)
 	flow.ko_spent.connect(_on_ko_spent)
+	veil = InVeil.new(aura.stats)
+	aura.ken_changed.connect(func(on: bool) -> void: ken_changed.emit(on))
+	aura.ken_broke.connect(func() -> void: ken_broke.emit())
 	var store := get_node_or_null(^"/root/Progress")
 	if store:
 		store.replaced.connect(set_progress)
@@ -122,7 +185,9 @@ func _physics_process(delta: float) -> void:
 	var can_use := techniques_available
 	flow.step(delta, aura.intensity, can_use)
 	_step_hatsu(delta)
-	aura.technique_drain = flow.drain_per_second() + (hatsu.drain_per_second() if hatsu else 0.0)
+	_step_in(delta, can_use)
+	aura.technique_drain = flow.drain_per_second() + (hatsu.drain_per_second() if hatsu else 0.0) \
+		+ veil.drain_per_second() + (shu_drain if can_use else 0.0)
 	aura.step(delta)
 	aura.strain = move_toward(aura.strain, 0.0, delta * 0.7)
 	_report_training(delta)
@@ -149,6 +214,52 @@ func select_hatsu(category: int) -> void:
 	hatsu_category = category
 	hatsu = _technique(category)
 	hatsu_changed.emit(hatsu)
+
+
+## Makes `new_design` the user's own Hatsu (null clears it): its category's
+## technique takes it, that technique is selected, and progress keeps it.
+func apply_design(new_design: HatsuDesign) -> void:
+	design = new_design
+	progress.hatsu_design = new_design.to_dict() if new_design else {}
+	_hand_out_design()
+	if new_design:
+		select_hatsu(new_design.category)
+	var store := get_node_or_null(^"/root/Progress")
+	if store and store.data == progress:
+		store.save_progress()
+	design_changed.emit(new_design)
+
+
+## Gives the design to its category's technique and takes it from the rest.
+func _hand_out_design() -> void:
+	# A composed design needs the composed technique in its category (and a
+	# classic one the category's own script): swap whichever no longer fits.
+	for category: int in _techniques.keys():
+		var technique: HatsuTechnique = _techniques[category]
+		if (technique.get_script().resource_path == COMPOSED_SCRIPT) == _composed_here(category):
+			continue
+		var was_selected := hatsu == technique
+		if was_selected:
+			if _hatsu_held:
+				technique.release()
+				_hatsu_held = false
+			hatsu = null
+		technique.cancel()
+		technique.queue_free()
+		_techniques.erase(category)
+		if was_selected:
+			hatsu = _technique(category)
+			hatsu_changed.emit(hatsu)
+	for category: int in _techniques:
+		var technique: HatsuTechnique = _techniques[category]
+		technique.design = design if design and design.category == category else null
+		technique.on_design_changed()
+
+
+## True if `category`'s technique should be the composed one (the user's
+## own design is built from parts and lives in this category).
+func _composed_here(category: int) -> bool:
+	return design != null and design.category == category and design.is_composed()
 
 
 ## Changes the user's own type (debug / onboarding) and selects its technique.
@@ -196,16 +307,116 @@ func _step_hatsu(delta: float) -> void:
 func _technique(category: int) -> HatsuTechnique:
 	if _techniques.has(category):
 		return _techniques[category]
-	var path: String = HATSU_SCRIPTS[category]
+	var path: String = COMPOSED_SCRIPT if _composed_here(category) else HATSU_SCRIPTS[category]
 	if not ResourceLoader.exists(path):
 		return null
 	var technique: HatsuTechnique = load(path).new()
 	technique.player = _body as Player
 	technique.nen = self
 	technique.category = category
+	technique.design = design if design and design.category == category else null
+	technique.concealment = _concealment_sent
 	_body.add_child(technique)
 	_techniques[category] = technique
+	if _concealment_sent > 0.0:
+		technique.on_concealment_changed()
 	return technique
+
+
+# --- Ken / In / Shu --------------------------------------------------------------
+
+## Starts or ends Ken from code (tests, AI, trials). Returns true if Ken is
+## held afterwards. Not gated: callers check knows(T.KEN) themselves.
+func set_ken(on: bool) -> bool:
+	if on:
+		return aura.begin_ken()
+	aura.end_ken()
+	return false
+
+
+## Holds or lets go of In from code. Not gated (see set_ken).
+func set_in(on: bool) -> void:
+	if on and not techniques_available:
+		on = false
+	if on == veil.held:
+		return
+	veil.held = on
+	in_changed.emit(on)
+
+
+func set_shu(on: bool) -> void:
+	if on == shu_on:
+		return
+	shu_on = on
+	shu_changed.emit(on)
+
+
+func _step_in(delta: float, can_use: bool) -> void:
+	var was := veil.held
+	var push := aura.ren_power if aura.mode == AuraState.Mode.REN else 0.0
+	if ken_active:
+		push = maxf(push, 0.45)
+	var moving := 0.0
+	if _body:
+		moving = clampf((Vector2(_body.velocity.x, _body.velocity.z).length() - 2.0) / 5.0, 0.0, 1.0)
+	veil.step(delta, can_use, push, moving)
+	if was and not veil.held:
+		in_changed.emit(false)
+	# Hand the concealment to every Hatsu technique when it moves enough.
+	var c := veil.strength
+	if absf(c - _concealment_sent) > 0.01 or (c == 0.0 and _concealment_sent != 0.0):
+		_concealment_sent = c
+		for category: int in _techniques:
+			var technique: HatsuTechnique = _techniques[category]
+			if is_instance_valid(technique):
+				technique.concealment = c
+				technique.on_concealment_changed()
+
+
+## Ken, In and Shu from input. Returns the actions the modifier forms took
+## over this frame (so the plain principles don't also fire).
+func _read_advanced_input() -> Dictionary:
+	var taken := {}
+	var guard := Input.is_action_pressed("guard")
+	var guard_down := Input.is_action_just_pressed("guard")
+	var ren_down := Input.is_action_just_pressed("ren")
+
+	# Ken: its key, or guard and Ren held together (the second one pressed starts it).
+	var ken_key := Input.is_action_just_pressed("ken")
+	var ken_combo := knows(T.KEN) and guard and Input.is_action_pressed("ren") and (ren_down or guard_down)
+	if ken_key and not _allowed(T.KEN):
+		ken_key = false
+	if aura.ken and (ken_key or (ren_down and not guard)):
+		aura.end_ken()
+		_ren_latch = true
+		taken["ren"] = true
+	elif not aura.ken and (ken_key or ken_combo):
+		if aura.begin_ken():
+			_ren_latch = true
+		taken["ren"] = true
+	if aura.ken:
+		taken["ren"] = true
+
+	# In: its key, or guard + Zetsu.
+	var in_key := Input.is_action_just_pressed("in")
+	var in_combo := knows(T.IN) and guard and Input.is_action_just_pressed("zetsu")
+	if in_key and not _allowed(T.IN):
+		in_key = false
+	if in_key or in_combo:
+		set_in(not veil.held and techniques_available)
+		if in_combo:
+			taken["zetsu"] = true
+
+	# Shu: its key, or guard + Ten.
+	var shu_key := Input.is_action_just_pressed("shu")
+	var shu_combo := knows(T.SHU) and guard and Input.is_action_just_pressed("ten_toggle")
+	if shu_key and not _allowed(T.SHU):
+		shu_key = false
+	if shu_key or shu_combo:
+		set_shu(not shu_on)
+		if shu_combo:
+			taken["ten_toggle"] = true
+	return taken
 
 
 ## Aura density of a body region (1 = steady Ten). See AuraFlow.density().
@@ -232,9 +443,10 @@ func _read_input() -> void:
 	# Closed nodes: nothing to control yet.
 	if not progress.awakened:
 		return
-	if Input.is_action_just_pressed("zetsu") and _allowed(T.ZETSU):
+	var taken := _read_advanced_input()
+	if Input.is_action_just_pressed("zetsu") and not taken.has("zetsu") and _allowed(T.ZETSU):
 		aura.set_mode(_open_mode() if aura.mode == AuraState.Mode.ZETSU else AuraState.Mode.ZETSU)
-	if Input.is_action_just_pressed("ten_toggle") and _allowed(T.TEN):
+	if Input.is_action_just_pressed("ten_toggle") and not taken.has("ten_toggle") and _allowed(T.TEN):
 		match aura.mode:
 			AuraState.Mode.TEN: aura.set_mode(AuraState.Mode.LEAK)
 			AuraState.Mode.LEAK: aura.set_mode(AuraState.Mode.TEN)
@@ -262,10 +474,17 @@ func _read_input() -> void:
 	flow.ko_held = Input.is_action_pressed("ko") and knows(T.KO)
 
 	var ren := Input.get_action_strength("ren")
-	if Input.is_action_just_pressed("ren"):
+	if Input.is_action_just_pressed("ren") and not taken.has("ren"):
 		_allowed(T.REN)
 	if not knows(T.REN):
 		ren = 0.0
+	if _ren_latch:
+		# Ren that just started or ended Ken counts once it is let go.
+		if ren <= 0.05:
+			_ren_latch = false
+		ren = 0.0
+	if aura.ken:
+		return
 	if ren > 0.05 and aura.mode != AuraState.Mode.REN:
 		aura.set_mode(AuraState.Mode.REN)
 	if aura.mode == AuraState.Mode.REN:
@@ -314,6 +533,11 @@ func set_progress(data: NenProgress) -> void:
 		progress.quality_grew.disconnect(_on_quality_grew)
 		progress.awakened_changed.disconnect(_on_awakened_changed)
 	progress = data
+	var saved := HatsuDesign.from_dict(data.hatsu_design) if not data.hatsu_design.is_empty() else null
+	if saved != design:
+		design = saved
+		_hand_out_design()
+		design_changed.emit.call_deferred(saved)
 	progress.technique_unlocked.connect(_on_technique_unlocked)
 	progress.proficiency_changed.connect(_on_proficiency_changed)
 	progress.quality_grew.connect(_on_quality_grew)
@@ -338,6 +562,12 @@ func _recompute_stats() -> void:
 func _apply_gates(settle: bool) -> void:
 	var mode := aura.mode
 	flow.ryu_enabled = knows(T.RYU)
+	if not knows(T.KEN):
+		aura.end_ken()
+	if not knows(T.IN):
+		set_in(false)
+	if not knows(T.SHU):
+		set_shu(false)
 	if not knows(T.GYO):
 		flow.gyo = false
 	if not knows(T.EN):
@@ -414,6 +644,8 @@ func _bind_combat() -> void:
 	_combat_bound = true
 	player.combat.struck.connect(_on_struck)
 	player.combat.hurt.connect(_on_hurt)
+	# Throwing a strike pushes aura into the fist: it shows through In.
+	player.combat.strike_started.connect(func(_move: StrikeMove) -> void: veil.disturb(0.3))
 
 
 func _on_ko_spent(charge: float) -> void:
@@ -467,6 +699,10 @@ func _on_hurt(result: DamageModel.Result) -> void:
 	if result == null:
 		return
 	aura.strain = maxf(aura.strain, clampf(0.4 + result.damage / 30.0, 0.0, 1.0))
+	# Every blow Ken takes costs some of its endurance; any blow flares In.
+	if ken_active:
+		aura.ken_time += 0.25 + result.damage * 0.05
+	veil.disturb(0.55)
 	if result.blocked and not progress.sandbox:
 		var ten := maxf(aura.intensity, 0.2)
 		progress.train(T.RYU, Q.CONTROL, clampf((result.defender_density / ten - 1.0) / 2.5, 0.0, 1.0), 1.0)
@@ -477,6 +713,12 @@ func _on_hurt(result: DamageModel.Result) -> void:
 func report_gyo_reading(strength: float, difficulty: float) -> void:
 	_gyo_reading = maxf(_gyo_reading, strength)
 	_gyo_reading_strain = maxf(_gyo_reading_strain, difficulty)
+
+
+## HeldObjectHands: a coated object struck or was thrown. `strength` 0..1 is
+## how hard it was used; the coat holding up under it is the practice.
+func report_shu_use(strength: float) -> void:
+	_shu_trained = maxf(_shu_trained, 0.3 * clampf(strength, 0.0, 1.0))
 
 
 ## EnSense: something new was felt.
@@ -501,7 +743,15 @@ func _report_training(delta: float) -> void:
 	var effort := 0.0
 	_exhaust_debt = maxf(0.0, _exhaust_debt - delta)
 
-	if mode == AuraState.Mode.REN and held:
+	if ken_active and held:
+		# Ken: holding at the limit of endurance trains the reserve and the
+		# output that keeps it up.
+		var hold := 0.4 + 0.6 * aura.ken_fatigue
+		p.train(T.KEN, Q.QUANTITY, hold, delta, false)
+		p.train(-1, Q.OUTPUT, hold * 0.85, delta, false)
+		effort = maxf(effort, hold)
+		_ren_held_for = 0.0
+	elif mode == AuraState.Mode.REN and held:
 		_ren_held_for += delta
 		var push := aura.ren_power
 		p.train(T.REN, Q.OUTPUT, push, delta, false)
@@ -544,6 +794,18 @@ func _report_training(delta: float) -> void:
 		_guard_for = 0.0
 	if held and flow.ko_charge > 0.05:
 		effort = maxf(effort, flow.ko_charge * 0.6)
+	# In: a deep, settled hold trains; hiding something that works trains more.
+	if held and veil.held:
+		var busy := ken_active or flow.en_radius > 0.3 or (hatsu != null and is_instance_valid(hatsu) and hatsu.is_active())
+		var depth := 0.35 + 0.45 * veil.settle + (0.2 if busy else 0.0)
+		p.train(T.IN, Q.CONTROL, depth, delta, false)
+		effort = maxf(effort, depth * 0.8)
+	# Shu: keeping an object coated; using it hard trains more (report_shu_use).
+	if held and shu_coat > 0.05:
+		var coat := 0.4 + 0.3 * shu_coat + _shu_trained
+		p.train(T.SHU, Q.CONTROL, coat, delta, false)
+		effort = maxf(effort, coat * 0.8)
+	_shu_trained = maxf(0.0, _shu_trained - delta * 0.5)
 	if hatsu and is_instance_valid(hatsu) and hatsu.is_active():
 		p.train(T.HATSU, Q.OUTPUT, 0.75, delta, false)
 		effort = maxf(effort, 0.75)
