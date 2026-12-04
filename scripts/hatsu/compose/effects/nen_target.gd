@@ -225,5 +225,8 @@ static func place(node: Node3D, at: Vector3, yaw := NAN) -> void:
 
 
 ## True if the node is something effects can still act on.
-static func alive(node: Node) -> bool:
-	return node != null and is_instance_valid(node) and node.is_inside_tree() and not node.is_queued_for_deletion()
+## Untyped: a freed node (a multiplayer puppet gone with its player) must
+## answer false, not fail the typed-argument check.
+static func alive(node) -> bool:
+	return is_instance_valid(node) and node is Node and (node as Node).is_inside_tree() \
+		and not (node as Node).is_queued_for_deletion()

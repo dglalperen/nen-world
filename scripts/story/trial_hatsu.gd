@@ -135,9 +135,8 @@ func _test_on_dummy() -> void:
 		d.bark("Say its name, all of it. Hold {hatsu} through the chant.", 4.0)
 	var waited := 0.0
 	var nagged := false
-	var tree := d.get_tree()
 	while waited < TEST_PATIENCE:
-		await tree.process_frame
+		await d.next_frame()
 		waited += d.get_process_delta_time()
 		var near := StoryDirector._flat_distance(player.global_position, DUMMY) < 9.0
 		d.ui.prompt("{hatsu}  use it" if near else "")
@@ -154,7 +153,7 @@ func _test_on_dummy() -> void:
 		# Let it play out.
 		var held := 0.0
 		while held < 3.0 and nen.hatsu and nen.hatsu.is_active():
-			await tree.process_frame
+			await d.next_frame()
 			held += d.get_process_delta_time()
 		await d.wait(0.8)
 	print("[story] hatsu test on the dummy: used=%s" % used)

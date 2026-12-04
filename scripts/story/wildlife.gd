@@ -23,6 +23,9 @@ const ALERT_BAND := 1.45
 ## Seconds of moving inside a bird's range before it flies (stopping slows
 ## it to a quarter; leaving lets it calm down).
 const SUSPICION_LIMIT := 0.55
+## Seconds a bird keeps staring at someone who has frozen in the warning band
+## (outside its range) before it goes back to pecking.
+const WATCH_HOLD := 1.1
 
 ## Times the flock was startled.
 var startle_count := 0
@@ -94,7 +97,7 @@ func setup(player: Player) -> void:
 		_birds.append({"root": root, "body": body, "head": head, "wings": wings, "state": "peck",
 			"timer": _rng.randf_range(0.3, 2.0), "hop_from": home, "hop_to": home, "hop_t": 1.0,
 			"alert": 0.0, "fly_from": Vector3.ZERO, "fly_to": Vector3.ZERO, "fly_t": 0.0, "flap": _rng.randf() * 10.0,
-			"peck": 0.0, "suspicion": 0.0})
+			"peck": 0.0, "suspicion": 0.0, "watch": 0.0})
 
 
 func _part(parent: Node3D, mesh: Mesh, at: Vector3, scale_: Vector3, material: Material, rot := Vector3.ZERO) -> MeshInstance3D:
@@ -167,6 +170,7 @@ func _process(delta: float) -> void:
 	if _player == null:
 		return
 	var sense := sense_radius()
+	var moving := _player.planar_velocity.length() > 0.4
 	var any_flew := false
 	var near_calm := false
 	var suspicious := false
@@ -181,7 +185,7 @@ func _process(delta: float) -> void:
 			if d < sense:
 				if bird.suspicion <= 0.0:
 					StorySounds.play_at(&"chirp", root.global_position, -6.0, 1.45)
-				bird.suspicion += delta * (2.2 if _player.planar_velocity.length() > 0.4 else 0.5)
+				bird.suspicion += delta * (2.2 if moving else 0.5)
 				if bird.suspicion > SUSPICION_LIMIT or d < sense * 0.5:
 					_fly(bird, _player.global_position)
 					any_flew = true
@@ -190,7 +194,14 @@ func _process(delta: float) -> void:
 				bird.suspicion = maxf(0.0, bird.suspicion - delta * 0.6)
 			if bird.suspicion > 0.0:
 				suspicious = true
-			var alert_target := 1.0 if d < sense * ALERT_BAND or bird.suspicion > 0.0 else 0.0
+			# The warning band: something moving there (or a bird already
+			# suspicious) makes it look up; someone who freezes there is
+			# stared at a moment, then it settles and pecks again.
+			if bird.suspicion > 0.0 or (d < sense * ALERT_BAND and moving):
+				bird.watch = WATCH_HOLD
+			else:
+				bird.watch = maxf(0.0, bird.watch - delta)
+			var alert_target := 1.0 if bird.watch > 0.0 else 0.0
 			bird.alert = lerpf(bird.alert, alert_target, 1.0 - exp(-8.0 * delta))
 			if d < 1.4 and bird.alert < 0.5:
 				near_calm = true
@@ -281,6 +292,7 @@ func _air_step(bird: Dictionary, delta: float) -> void:
 			if k >= 1.0:
 				bird.state = "peck"
 				bird.alert = 0.0
+				bird.watch = 0.0
 				bird.hop_t = 1.0
 				bird.timer = _rng.randf_range(0.5, 1.5)
 

@@ -60,7 +60,6 @@ func run(director: StoryDirector) -> void:
 	mentor.ren = 0.6
 	d.ui.gauges.mode = StoryGauges.Mode.CLASH
 	d.ui.gauges.caption = "hold %s to push back" % Settings.hint(&"ren")
-	var tree := d.get_tree()
 	var t := 0.0
 	var surge_clock := SURGE_EVERY - 2.0
 	var full_time := 0.0
@@ -74,7 +73,7 @@ func run(director: StoryDirector) -> void:
 	var mercy := false
 	var aura := nen.aura
 	while front < 1.0:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		t += delta
 		# Your Ren, read by the lesson until it's learned.
@@ -195,7 +194,7 @@ func _build_seam() -> void:
 	_seam.mesh = quad
 	_seam.material_override = _seam_material
 	_seam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	d.get_tree().current_scene.add_child(_seam)
+	d.add_prop(_seam)
 
 
 func _update_seam(a: Vector3, b: Vector3) -> void:

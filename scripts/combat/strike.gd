@@ -22,3 +22,15 @@ var collider: Object
 var shape := -1
 ## Caption shown under the damage number ("AURA SHOT"); empty for plain blows.
 var caption := ""
+
+
+## True if `result` (this strike landing) floors the body: a clean hit at least
+## as hard as the move's own knockdown threshold (heavies, Ko), or as
+## `any_move` for anything else (0 = only moves that have one).
+static func floors(strike: Strike, result: DamageModel.Result, any_move := 0.0) -> bool:
+	if result == null or result.blocked or result.damage <= 0.0:
+		return false
+	var need := any_move
+	if strike and strike.move and strike.move.knockdown_damage > 0.0:
+		need = strike.move.knockdown_damage if need <= 0.0 else minf(need, strike.move.knockdown_damage)
+	return need > 0.0 and result.damage >= need

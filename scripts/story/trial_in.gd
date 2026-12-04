@@ -145,7 +145,6 @@ func run(director: StoryDirector) -> void:
 ## One round: back turned while the apprentice hides, then a look. True if
 ## the look missed.
 func _round(round: int) -> bool:
-	var tree := d.get_tree()
 	var mentor := d.mentor
 	var nen := d.nen
 	var player := d.player
@@ -157,7 +156,7 @@ func _round(round: int) -> bool:
 	var hide: float = HIDE_TIMES[round]
 	var t := 0.0
 	while t < hide:
-		await tree.process_frame
+		await d.next_frame()
 		t += d.get_process_delta_time()
 		_read_in()
 		d.ui.gauges.countdown = 1.0 - t / hide
@@ -173,7 +172,7 @@ func _round(round: int) -> bool:
 	_look_reason = ""
 	t = 0.0
 	while t < LOOK_TIME:
-		await tree.process_frame
+		await d.next_frame()
 		t += d.get_process_delta_time()
 		_read_in()
 		var seen := nen.visibility_to(GLANCE_GYO[round])

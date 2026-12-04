@@ -245,6 +245,18 @@ static func _record(id: StringName, where: Variant, db: float, pitch: float, pla
 			"" if played else " (skipped)"])
 
 
+## The play log is for audio runs: an autotest naming an audio suite
+## (--suite=audio_*) or asking for it (--audio-log). Elsewhere it would print a
+## line per sound, every frame of a fight.
+static func verbose_requested() -> bool:
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--audio-log":
+			return true
+		if arg.begins_with("--suite=") and "audio" in arg:
+			return true
+	return false
+
+
 static func _sfx() -> Node:
 	var loop := Engine.get_main_loop() as SceneTree
 	return loop.root.get_node_or_null(^"Sfx") if loop else null

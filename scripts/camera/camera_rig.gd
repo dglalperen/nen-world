@@ -10,8 +10,14 @@ extends Node3D
 ## - Pulled in close, the character itself fades so it never fills the view.
 ## Click the game window to capture the mouse; the
 ## pause menu (Esc) releases it. Supports trauma-based shake (impacts), a
-## sustained rumble and FOV kicks. Sensitivity, inversion, FOV and shake
+## sustained rumble, FOV kicks and a directional punch (the view knocked
+## along a blow, springing back). Sensitivity, inversion, FOV and shake
 ## strength come from the player's Settings.
+##
+## Lock-on (PlayerCombat.lock_target): the view swings round behind the
+## player toward the target, the focus moves toward it and the camera pulls
+## back with the distance between them, so both stay framed. The mouse still
+## nudges it; the pull is soft.
 
 @export var height_offset := 1.5
 @export var mouse_sensitivity := 0.0025
@@ -40,6 +46,18 @@ extends Node3D
 @export var shake_angle := 0.035
 ## Trauma lost per second.
 @export var trauma_decay := 1.6
+## Metres the camera is knocked by a full-strength punch.
+@export var punch_distance := 0.09
+@export_group("Lock-on")
+## How quickly the view swings toward the target (1/s).
+@export var lock_turn := 5.0
+## Yaw offset (rad) so the player stands to one side of the target, not on it.
+@export var lock_side := 0.16
+## Share of the way from the player to the target the focus moves.
+@export var lock_focus_share := 0.32
+## Extra camera distance per metre between the two, and its cap.
+@export var lock_pull_back := 0.35
+@export var lock_max_extra := 3.2
 
 @onready var _yaw_node: Node3D = $Yaw
 @onready var _pitch_node: Node3D = $Yaw/Pitch
@@ -66,6 +84,11 @@ var _faded := {}
 var _occluding := {}
 var _self_meshes: Array[GeometryInstance3D] = []
 var _self_fade := 0.0
+var _punch := Vector2.ZERO
+var _punch_vel := Vector2.ZERO
+var _lock_blend := 0.0
+var _lock_point := Vector3.ZERO
+var _lock_extra := 0.0
 
 
 func _ready() -> void:
@@ -114,10 +137,11 @@ func _process(scaled_delta: float) -> void:
 	pitch -= look.y * sensitivity * delta * (-1.0 if Settings.invert_y else 1.0)
 	pitch = clampf(pitch, deg_to_rad(min_pitch_degrees), deg_to_rad(max_pitch_degrees))
 
+	_update_lock(delta)
 	_yaw_node.rotation.y = yaw
 	_pitch_node.rotation.x = pitch
 	global_position = global_position.lerp(_focus_point(), 1.0 - exp(-follow_sharpness * delta))
-	_arm_length = lerpf(_arm_length, distance, 1.0 - exp(-10.0 * delta))
+	_arm_length = lerpf(_arm_length, distance + _lock_extra * _lock_blend, 1.0 - exp(-10.0 * delta))
 	var length := _arm_length
 	_occluding.clear()
 	if camera.current and is_inside_tree():
@@ -251,6 +275,59 @@ func _update_fades(delta: float) -> void:
 			node.transparency = _self_fade
 
 
+# --- Lock-on ------------------------------------------------------------------
+
+func _lock_target() -> Node3D:
+	var player := _target as Player
+	if player == null or player.combat == null:
+		return null
+	return player.combat.lock_target()
+
+
+## Swings the view toward the locked target and frames the two together.
+func _update_lock(delta: float) -> void:
+	var target := _lock_target()
+	_lock_blend = move_toward(_lock_blend, 1.0 if target else 0.0, delta * 3.0)
+	if target == null:
+		return
+	var from := _target.get_global_transform_interpolated().origin
+	_lock_point = LockOn.point_of(target)
+	var offset := _lock_point - from
+	var flat := Vector2(offset.x, offset.z).length()
+	if flat < 0.4:
+		return
+	var want_yaw := atan2(-offset.x, -offset.z) + lock_side
+	var k := 1.0 - exp(-lock_turn * delta)
+	yaw = lerp_angle(yaw, want_yaw, k)
+	# Look a little down onto the pair; further apart, a little higher.
+	# Chest to chest: a target on higher ground tilts the view up, one below down.
+	var rise := offset.y - LockOn.CHEST
+	var want_pitch := clampf(-0.2 - flat * 0.012 - atan2(rise, maxf(flat, 1.5)) * 0.5, deg_to_rad(-35.0), deg_to_rad(-6.0))
+	pitch = lerpf(pitch, want_pitch, k * 0.5)
+	_lock_extra = clampf((flat - 1.5) * lock_pull_back, 0.0, lock_max_extra)
+
+
+## A lock-on press with nobody to lock onto: re-centre behind the player.
+func nudge_no_target() -> void:
+	var player := _target as Player
+	if player == null:
+		return
+	var forward := player.forward()
+	yaw = atan2(-forward.x, -forward.z)
+
+
+## Knocks the view along `direction` (world) by `amount` 0..1; it springs back.
+func punch(direction: Vector3, amount: float) -> void:
+	if camera == null:
+		return
+	var right := camera.global_basis.x
+	var up := camera.global_basis.y
+	var push := Vector2(direction.dot(right), direction.dot(up) + 0.25)
+	if push.length_squared() < 0.0001:
+		push = Vector2(0.0, -1.0)
+	_punch_vel += push.normalized() * clampf(amount, 0.0, 1.5) * punch_distance * 30.0
+
+
 ## Adds an impact shake; trauma 0..1, felt as trauma squared.
 func add_trauma(amount: float) -> void:
 	_trauma = minf(1.0, _trauma + amount)
@@ -271,6 +348,11 @@ func _update_shake(delta: float) -> void:
 		_shake_noise.get_noise_2d(t, 200.0) * 0.6) * shake_angle * shake
 	_fov_kick = lerpf(_fov_kick, 0.0, 1.0 - exp(-4.0 * delta))
 	camera.fov = Settings.fov + _fov_kick * Settings.camera_shake
+	# Punch: a stiff, damped spring back to centre.
+	_punch_vel += (-420.0 * _punch - 2.0 * sqrt(420.0) * 0.6 * _punch_vel) * delta
+	_punch += _punch_vel * delta
+	camera.h_offset = _punch.x * Settings.camera_shake
+	camera.v_offset = _punch.y * Settings.camera_shake
 
 
 ## Rotation that maps local movement input onto the ground plane, as seen from the camera.
@@ -288,4 +370,9 @@ func snap_to_target() -> void:
 
 
 func _focus_point() -> Vector3:
-	return _target.get_global_transform_interpolated().origin + Vector3.UP * height_offset
+	var own := _target.get_global_transform_interpolated().origin + Vector3.UP * height_offset
+	if _lock_blend <= 0.0:
+		return own
+	var toward := own.lerp(_lock_point, lock_focus_share)
+	toward.y = lerpf(own.y, _lock_point.y + 0.3, lock_focus_share)
+	return own.lerp(toward, _lock_blend * _lock_blend * (3.0 - 2.0 * _lock_blend))

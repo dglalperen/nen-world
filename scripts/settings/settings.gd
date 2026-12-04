@@ -23,7 +23,38 @@ enum WindowMode { WINDOWED, FULLSCREEN, EXCLUSIVE_FULLSCREEN }
 
 const FPS_CAPS: Array[int] = [0, 30, 60, 120, 144, 240]
 const MSAA_LEVELS: Array[int] = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_8X]
-const SHADOW_SIZES: Array[int] = [2048, 4096, 8192]
+## Sun shadow map size per shadow quality (Low, Medium, High, Ultra). The
+## map holds four cascades: at 4096 the nearest is already finer than a
+## pixel at the player's feet, and 8192 mostly costs fill rate.
+const SHADOW_SIZES: Array[int] = [2048, 4096, 4096, 8192]
+## How far the sun's shadows reach (m) and the soft-shadow filter, per shadow quality.
+const SHADOW_DISTANCES: Array[float] = [60.0, 100.0, 140.0, 200.0]
+const SHADOW_FILTERS: Array[int] = [RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW, RenderingServer.SHADOW_QUALITY_SOFT_LOW,
+	RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM]
+
+## Graphics presets. Each sets every graphics option below; changing one by
+## hand makes it Custom. Levels are 0 Low, 1 Medium, 2 High, 3 Ultra.
+enum GraphicsPreset { LOW, MEDIUM, HIGH, ULTRA, CUSTOM }
+const GRAPHICS_PRESET_NAMES := ["Low", "Medium", "High", "Ultra", "Custom"]
+const QUALITY_NAMES := ["Low", "Medium", "High", "Ultra"]
+## Upscaler used below 100% render scale (and FSR 2's own anti-aliasing at 100%).
+enum Upscaler { FSR1, FSR2 }
+const GRAPHICS_PRESETS := [
+	{"render_scale": 0.67, "upscaler": Upscaler.FSR1, "msaa": 0, "shadow_quality": 0, "ssao": false, "ssao_quality": 0, "glow": true,
+		"ssr": false, "vegetation_quality": 0, "aura_quality": 0, "effects_quality": 0, "fog_quality": 0},
+	{"render_scale": 0.85, "upscaler": Upscaler.FSR1, "msaa": 0, "shadow_quality": 1, "ssao": true, "ssao_quality": 0, "glow": true,
+		"ssr": false, "vegetation_quality": 1, "aura_quality": 1, "effects_quality": 1, "fog_quality": 1},
+	{"render_scale": 1.0, "upscaler": Upscaler.FSR1, "msaa": 1, "shadow_quality": 2, "ssao": true, "ssao_quality": 1, "glow": true,
+		"ssr": false, "vegetation_quality": 2, "aura_quality": 2, "effects_quality": 2, "fog_quality": 2},
+	{"render_scale": 1.0, "upscaler": Upscaler.FSR1, "msaa": 2, "shadow_quality": 3, "ssao": true, "ssao_quality": 2, "glow": true,
+		"ssr": true, "vegetation_quality": 3, "aura_quality": 3, "effects_quality": 3, "fog_quality": 3},
+]
+## The options a preset sets (the menu marks the preset Custom when one moves).
+const GRAPHICS_KEYS := ["render_scale", "upscaler", "msaa", "shadow_quality", "ssao", "ssao_quality", "glow", "ssr",
+	"vegetation_quality", "aura_quality", "effects_quality", "fog_quality"]
+## SSAO per quality: [RenderingServer quality, half size].
+const SSAO_LEVELS := [[RenderingServer.ENV_SSAO_QUALITY_LOW, true], [RenderingServer.ENV_SSAO_QUALITY_MEDIUM, true],
+	[RenderingServer.ENV_SSAO_QUALITY_HIGH, false]]
 
 # Camera
 ## Multipliers on the camera rig's base sensitivities.
@@ -44,10 +75,27 @@ var fps_cap := 0
 var render_scale := 1.0
 ## Index into MSAA_LEVELS.
 var msaa := 1
-## Index into SHADOW_SIZES.
+## Index into SHADOW_SIZES (0 Low .. 3 Ultra).
 var shadow_quality := 2
 var ssao := true
 var glow := true
+
+# Graphics quality (see GRAPHICS_PRESETS). Systems read these through
+# `quality_level()` and refresh on `changed`.
+var graphics_preset := GraphicsPreset.HIGH
+var upscaler := Upscaler.FSR1
+## Index into SSAO_LEVELS.
+var ssao_quality := 1
+## Screen-space reflections (the water and wet stone).
+var ssr := false
+## Grass reach and density, trees' detail distance, small plants' shadows.
+var vegetation_quality := 2
+## The aura's flame sheet, shells and wisps.
+var aura_quality := 2
+## Hatsu effects, weather and particles.
+var effects_quality := 2
+## Fog, mist banks and the sky's detail.
+var fog_quality := 2
 
 # World (WorldTime, WorldWeather)
 ## 0 = the day runs, then fixed dawn, noon, dusk, night (WorldTime.PRESET_HOURS).
@@ -59,6 +107,10 @@ var weather := 0
 
 # Interface
 var hud_scale := 1.4
+## Size of everything on screen (menus, dialogue, HUD, hints), on top of the
+## screen's own pixel density: a Retina display draws at twice the pixels, so
+## without this the whole interface came out half size on a MacBook.
+var ui_scale := 1.0
 var glyphs := Glyphs.XBOX
 var show_control_hints := true
 ## The control hints list everything (true) or only what matters right now.
@@ -336,7 +388,8 @@ static func string_to_event(text: String) -> InputEvent:
 const _SAVED := {
 	"camera": ["mouse_sensitivity", "stick_sensitivity", "invert_y", "fov", "camera_shake", "stick_deadzone"],
 	"display": ["window_mode", "vsync", "fps_cap", "render_scale", "msaa", "shadow_quality", "ssao", "glow"],
-	"interface": ["hud_scale", "glyphs", "show_control_hints", "hints_expanded"],
+	"graphics": ["graphics_preset", "upscaler", "ssao_quality", "ssr", "vegetation_quality", "aura_quality", "effects_quality", "fog_quality"],
+	"interface": ["ui_scale", "hud_scale", "glyphs", "show_control_hints", "hints_expanded"],
 	"audio": ["volume_master", "volume_music", "volume_sfx", "volume_ambience", "volume_ui"],
 	"world": ["time_of_day", "day_length", "weather"],
 }
@@ -416,15 +469,135 @@ func _apply_display() -> void:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 		WindowMode.EXCLUSIVE_FULLSCREEN:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+	_apply_ui_scale()
+	_size_first_window()
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if vsync else DisplayServer.VSYNC_DISABLED)
 	Engine.max_fps = FPS_CAPS[clampi(fps_cap, 0, FPS_CAPS.size() - 1)]
+	_apply_rendering()
+
+
+## The window's content scale: the screen's pixel density times ui_scale.
+## With the stretch mode disabled this scales 2D only; 3D keeps rendering at
+## the window's full resolution. Autotests keep 1:1 so their layouts and
+## screenshots stay comparable from machine to machine.
+func _apply_ui_scale() -> void:
 	var root := get_tree().root
-	root.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if render_scale < 0.999 else Viewport.SCALING_3D_MODE_BILINEAR
+	if autotest:
+		root.content_scale_factor = 1.0
+		return
+	var factor := screen_density() * clampf(ui_scale, 0.6, 2.0)
+	if not is_equal_approx(root.content_scale_factor, factor):
+		root.content_scale_factor = factor
+	if root.has_signal(&"dpi_changed") and not root.is_connected(&"dpi_changed", _apply_ui_scale):
+		root.connect(&"dpi_changed", _apply_ui_scale)
+
+
+var _window_sized := false
+
+## The project's window size is in pixels, so on a Retina screen the first
+## window came up at half its intended size on screen. Once, at launch, a
+## window still at the project size grows by the screen's density (kept
+## inside the usable screen area) and is centred.
+func _size_first_window() -> void:
+	if _window_sized or autotest:
+		return
+	_window_sized = true
+	if window_mode != WindowMode.WINDOWED:
+		return
+	var density := screen_density()
+	var base := Vector2i(ProjectSettings.get_setting("display/window/size/viewport_width", 1600),
+		ProjectSettings.get_setting("display/window/size/viewport_height", 900))
+	if density <= 1.0 or DisplayServer.window_get_size() != base:
+		return
+	var screen := DisplayServer.window_get_current_screen()
+	var usable := DisplayServer.screen_get_usable_rect(screen)
+	var fit := minf(1.0, minf(usable.size.x * 0.92 / (base.x * density), usable.size.y * 0.92 / (base.y * density)))
+	var size := Vector2i(Vector2(base) * density * fit)
+	DisplayServer.window_set_size(size)
+	DisplayServer.window_set_position(usable.position + (usable.size - size) / 2)
+
+
+## Pixels per point of the screen the window is on (2 on Retina).
+func screen_density() -> float:
+	var scale := DisplayServer.screen_get_scale(DisplayServer.window_get_current_screen())
+	return clampf(scale, 1.0, 4.0) if scale > 0.0 else 1.0
+
+
+## Resolution, anti-aliasing, shadow maps and the screen-space effects'
+## quality: everything global to the renderer. Runs headless too (tests).
+func _apply_rendering() -> void:
+	var root := get_tree().root
+	if upscaler == Upscaler.FSR2:
+		root.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	else:
+		root.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if render_scale < 0.999 else Viewport.SCALING_3D_MODE_BILINEAR
 	root.scaling_3d_scale = render_scale
-	root.msaa_3d = MSAA_LEVELS[clampi(msaa, 0, MSAA_LEVELS.size() - 1)] as Viewport.MSAA
-	var shadow_size := SHADOW_SIZES[clampi(shadow_quality, 0, SHADOW_SIZES.size() - 1)]
+	# FSR 2 brings its own temporal anti-aliasing; MSAA on top only costs.
+	root.msaa_3d = (MSAA_LEVELS[clampi(msaa, 0, MSAA_LEVELS.size() - 1)] if upscaler != Upscaler.FSR2 else Viewport.MSAA_DISABLED) as Viewport.MSAA
+	var level := clampi(shadow_quality, 0, SHADOW_SIZES.size() - 1)
+	var shadow_size := SHADOW_SIZES[level]
 	RenderingServer.directional_shadow_atlas_set_size(shadow_size, true)
 	root.positional_shadow_atlas_size = shadow_size / 2
+	RenderingServer.directional_soft_shadow_filter_set_quality(SHADOW_FILTERS[level] as RenderingServer.ShadowQuality)
+	RenderingServer.positional_soft_shadow_filter_set_quality(SHADOW_FILTERS[level] as RenderingServer.ShadowQuality)
+	var ao: Array = SSAO_LEVELS[clampi(ssao_quality, 0, SSAO_LEVELS.size() - 1)]
+	RenderingServer.environment_set_ssao_quality(ao[0], ao[1], 0.5, 2, 50.0, 300.0)
+	# Bicubic glow upscaling (smooth bloom round the aura) from Medium up.
+	RenderingServer.environment_glow_set_use_bicubic_upscale(ssao_quality >= 1)
+
+
+# --- Graphics presets ---------------------------------------------------------
+
+## 0 Low .. 3 Ultra for a part of the game: &"vegetation", &"aura",
+## &"effects", &"fog" or &"shadow". Safe to call from anywhere (static);
+## High (2) when there is no Settings node.
+static func quality_level(part: StringName) -> int:
+	return GraphicsQuality.level(part)
+
+
+## Sets every graphics option to `preset` (a GraphicsPreset, or its name)
+## and applies them.
+func apply_preset(preset: Variant) -> void:
+	var index := int(preset) if not preset is String else GRAPHICS_PRESET_NAMES.map(func(n: String) -> String: return n.to_lower()).find(String(preset).to_lower())
+	if index < 0 or index >= GRAPHICS_PRESETS.size():
+		return
+	var values: Dictionary = GRAPHICS_PRESETS[index]
+	for key: String in values:
+		set(key, values[key])
+	graphics_preset = index as GraphicsPreset
+	apply_all()
+	save_settings()
+
+
+## Sets one graphics option by hand: the preset becomes Custom unless the
+## values still match one.
+func set_graphics_option(property: String, value: Variant) -> void:
+	set(property, value)
+	graphics_preset = matching_preset() as GraphicsPreset
+	apply_all()
+
+
+## The preset whose values every graphics option matches, else CUSTOM.
+func matching_preset() -> int:
+	for i in GRAPHICS_PRESETS.size():
+		var values: Dictionary = GRAPHICS_PRESETS[i]
+		var same := true
+		for key: String in values:
+			var mine: Variant = get(key)
+			if typeof(mine) == TYPE_FLOAT or typeof(values[key]) == TYPE_FLOAT:
+				same = absf(float(mine) - float(values[key])) < 0.001
+			else:
+				same = mine == values[key]
+			if not same:
+				break
+		if same:
+			return i
+	return GraphicsPreset.CUSTOM
+
+
+## Preset name for logs and the menu.
+var graphics_preset_name: String:
+	get: return GRAPHICS_PRESET_NAMES[clampi(graphics_preset, 0, GRAPHICS_PRESET_NAMES.size() - 1)]
 
 
 func _apply_deadzone() -> void:
@@ -442,6 +615,11 @@ func _apply_scene(scene: Node) -> void:
 		if environment:
 			environment.ssao_enabled = ssao
 			environment.glow_enabled = glow
+			environment.ssr_enabled = ssr
+	# The sun's shadow reach follows the shadow quality.
+	var sun := scene.get_node_or_null(^"Sun") as DirectionalLight3D
+	if sun:
+		sun.directional_shadow_max_distance = SHADOW_DISTANCES[clampi(shadow_quality, 0, SHADOW_DISTANCES.size() - 1)]
 	for node in get_tree().get_nodes_in_group("hud_scalable"):
 		_scale_hud(node as Control)
 	var panels := scene.get_node_or_null("HUD/Panels") as Control

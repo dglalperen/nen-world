@@ -529,9 +529,10 @@ func _draw(delta: float) -> void:
 		fading = 1.0 - smoothstep(0.3, 1.0, _tail)
 	var opening := smoothstep(0.0, 0.1, _fire_time) if _state == State.FIRE else 1.0
 	var flicker := 0.92 + 0.08 * sin(Time.get_ticks_msec() * 0.047)
-	# In and mist: the ribbons write their own alpha, so fade them here.
+	# In and mist: EcCarrier._fade_tree already fades every mesh under the
+	# carrier (ribbons, beads, the end glow) through instance transparency, so
+	# only the lights take `seen` here (fading the ribbons again doubled it).
 	var seen := visibility()
-	fading *= seen
 	var points := PackedVector3Array()
 	var core_w := PackedFloat32Array()
 	var smoke_w := PackedFloat32Array()
@@ -595,9 +596,9 @@ func _draw(delta: float) -> void:
 		bead.scale = Vector3.ONE * r * lerpf(0.6, 1.5, keep) * (1.0 - 0.6 * u * u)
 	var lit := seen >= 0.35
 	_end_light.global_position = _end + _end_normal * 0.25
-	_end_light.light_energy = (1.2 + 1.6 * _strength) * fading * (1.0 if _end_hit else 0.4)
+	_end_light.light_energy = (1.2 + 1.6 * _strength) * fading * seen * (1.0 if _end_hit else 0.4)
 	_palm_light.global_position = _origin
-	_palm_light.light_energy = 1.8 * fading * opening
+	_palm_light.light_energy = 1.8 * fading * seen * opening
 	_end_light.visible = lit and _end_glow.visible
 	_palm_light.visible = lit
 	_detail_holder.global_transform = Transform3D(Basis.looking_at(_direction, Vector3.UP if absf(_direction.y) < 0.95 else Vector3.RIGHT), _origin.lerp(_end, 0.35))

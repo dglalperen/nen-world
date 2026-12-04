@@ -8,18 +8,15 @@ extends CanvasLayer
 ##   actually reached the eyes, so it builds and fades with the technique.
 ## - A short focusing ripple when Gyo starts.
 ## - Revealing In: every frame Gyo is up, each node in group "in_hidden" gets
-##   `set_gyo_reveal(t)`, t = gyo strength with a falloff over distance (aura in
-##   the eyes is sharpest up close). When Gyo is gone they get one last 0.
+##   `set_gyo_reveal(t)`, t = GyoReading.at(strength, clarity, distance) (aura
+##   in the eyes is sharpest up close; the same reading AuraVisual uses for a
+##   remote player's In). When Gyo is gone they get one last 0.
 ##
 ## Sits on a canvas layer below the HUD so the HUD is never treated.
 
 const SHADER := preload("res://shaders/gyo_vision.gdshader")
 const HIDDEN_GROUP := &"in_hidden"
 
-## Distance (m) up to which hidden aura is fully revealed.
-@export var reveal_near := 26.0
-## Distance (m) beyond which hidden aura stays unseen.
-@export var reveal_far := 42.0
 ## Seconds the focusing ripple takes to cross the screen.
 @export var pulse_time := 0.7
 ## Below this strength the screen pass is switched off entirely.
@@ -86,28 +83,30 @@ func _process(delta: float) -> void:
 		_was_revealing = false
 
 
-## Tells every In-hidden node how much of it the player can see. A novice
-## (clarity < 1) sees it fainter and only closer in. The best reading in view
-## is reported for training: farther and fainter is harder.
+## Tells every In-hidden node how much of it the player can see
+## (GyoReading.at: a novice, clarity < 1, sees it fainter and only closer
+## in). The best reading in view is reported for training: farther and
+## fainter is harder.
 func _reveal_hidden(strength: float, clarity := 1.0) -> void:
 	var eye := _player.global_position + Vector3.UP * 1.6
-	var near := reveal_near * lerpf(0.35, 1.0, clarity)
-	var far := reveal_far * lerpf(0.5, 1.0, clarity)
+	var far := GyoReading.FAR * lerpf(0.5, 1.0, clarity)
 	var camera := get_viewport().get_camera_3d()
 	var best := 0.0
 	var best_difficulty := 0.0
 	for node in get_tree().get_nodes_in_group(HIDDEN_GROUP):
 		if not node.has_method("set_gyo_reveal"):
 			continue
-		var t := strength
-		if t > 0.0 and node is Node3D:
-			var at := (node as Node3D).global_position
-			var distance := eye.distance_to(at)
-			t *= 1.0 - smoothstep(near, far, distance)
-			t *= clarity
-			if t > best and camera and camera.is_position_in_frustum(at):
-				best = t
-				best_difficulty = clampf(distance / far, 0.0, 1.0)
+		var t := 0.0
+		if strength > 0.0:
+			if node is Node3D:
+				var at := (node as Node3D).global_position
+				var distance := eye.distance_to(at)
+				t = GyoReading.at(strength, clarity, distance)
+				if t > best and camera and camera.is_position_in_frustum(at):
+					best = t
+					best_difficulty = clampf(distance / far, 0.0, 1.0)
+			else:
+				t = GyoReading.at(strength, clarity, 0.0)
 		node.set_gyo_reveal(t)
 	if best > 0.0 and _player.nen.has_method("report_gyo_reading"):
 		_player.nen.report_gyo_reading(best, best_difficulty)

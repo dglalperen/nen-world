@@ -291,8 +291,7 @@ func _find_target() -> Node3D:
 			var fx := NenEffects.find(body)
 			if fx and fx.is_marked_by(player):
 				candidates.append(body)
-	var camera := get_viewport().get_camera_3d()
-	var look: Vector3 = -camera.global_basis.z if camera else player.visual.global_basis.z
+	var look := HatsuCarrier.user_look(player)
 	var chest := player.global_position + Vector3.UP * 1.3
 	var best: Node3D = null
 	var best_score := INF
@@ -457,8 +456,11 @@ func _update_threads() -> void:
 			flash = (1.0 - clampf(_t / LET_GO_TIME, 0.0, 1.0)) * (1.0 if _snapped else 0.3)
 	var anchors := _anchors()
 	var strain := clampf(_resist / maxf(_will, 0.01), 0.0, 1.6)
+	# The threads are under the carrier: BtCarrier._fade_tree already fades them
+	# (instance transparency). The shroud sits on the target's body, outside
+	# the carrier, so only it takes the visibility here.
 	var vis := visibility()
-	var shown_strength := (0.6 + 0.4 * minf(potency, 1.2)) * vis
+	var shown_strength := 0.6 + 0.4 * minf(potency, 1.2)
 	var velocity := _prop.linear_velocity if _prop else _steer_shown * STEER_SPEED
 	for i in _threads.size():
 		var view := _threads[i]
@@ -472,8 +474,7 @@ func _update_threads() -> void:
 			end = anchors[i]
 		else:
 			# Nothing taken: the threads lash out along the aim and fall slack.
-			var camera := get_viewport().get_camera_3d()
-			var look: Vector3 = -camera.global_basis.z if camera else player.visual.global_basis.z
+			var look := HatsuCarrier.user_look(player)
 			end = _tips[i] + (look + Vector3.DOWN * 0.25 * float(i % 4)).normalized() * (3.0 + 0.3 * float(i))
 		if strain > 0.3 and _phase == Phase.HOLD:
 			end += Vector3(_rng.randf_range(-1, 1), _rng.randf_range(-1, 1), _rng.randf_range(-1, 1)) * 0.025 * strain
@@ -489,7 +490,7 @@ func _update_threads() -> void:
 			shroud = clampf(_t / LATCH_TIME, 0.0, 1.0)
 		elif _phase == Phase.HOLD:
 			shroud = 0.75 + 0.25 * sin(Time.get_ticks_msec() * 0.006)
-		_shroud_view.set_shroud(shroud * 0.8 * shown_strength, flash)
+		_shroud_view.set_shroud(shroud * 0.8 * shown_strength * vis, flash)
 
 
 func _set_overlay(on: bool) -> void:

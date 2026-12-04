@@ -27,6 +27,12 @@ func _initialize() -> void:
 	_test_sequencer_combo_window_expires()
 	_test_sequencer_ko_when_charged()
 	_test_move_timing()
+	_test_sequencer_light_string_hooks()
+	_test_sequencer_heavy_from_neutral_and_finisher()
+	_test_sequencer_kinds_round_trip()
+	_test_heavies_floor_only_clean_hard_hits()
+	_test_knockdown_curve()
+	_test_takeover_windows()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -127,7 +133,7 @@ func _test_sequencer_alternates() -> void:
 	_check(second == seq.cross, "a press within the combo window throws the cross")
 	_step(seq, second.duration + DT)
 	seq.press()
-	_check(seq.step(DT, 0.0) == seq.jab, "and then the jab again")
+	_check(seq.step(DT, 0.0) == seq.hook, "and then the lead hook")
 
 
 func _test_sequencer_buffers_during_recovery() -> void:
@@ -164,10 +170,98 @@ func _test_sequencer_ko_when_charged() -> void:
 
 
 func _test_move_timing() -> void:
-	for move: StrikeMove in [StrikeMove.jab(), StrikeMove.cross(), StrikeMove.ko()]:
+	for move: StrikeMove in [StrikeMove.jab(), StrikeMove.cross(), StrikeMove.ko(), StrikeMove.hook(),
+			StrikeMove.heavy_straight(), StrikeMove.uppercut()]:
 		var ok := move.active_start > move.windup and move.active_end < move.recover_start and move.duration > move.active_end
 		_check(ok, "strike %d has its live frames inside the extension" % move.kind)
 	_check(StrikeMove.jab().duration < StrikeMove.cross().duration, "the jab is quicker than the cross")
+
+
+func _test_sequencer_light_string_hooks() -> void:
+	var seq := StrikeSequencer.new()
+	var thrown: Array[StrikeMove] = []
+	for i in 4:
+		seq.press()
+		var m := seq.step(DT, 0.0)
+		thrown.append(m)
+		_step(seq, m.duration + DT)
+	_check(thrown == [seq.jab, seq.cross, seq.hook, seq.jab], "lights string jab, cross, hook, then jab again")
+	_check(seq.combo == 3, "four lights in a row count a combo of 3 (%d)" % seq.combo)
+
+
+func _test_sequencer_heavy_from_neutral_and_finisher() -> void:
+	var seq := StrikeSequencer.new()
+	seq.press(true)
+	var first := seq.step(DT, 0.0)
+	_check(first == seq.heavy, "a heavy press from neutral throws the power straight")
+	_check(first.heavy and first.windup > seq.jab.windup * 2.5, "with a long, readable wind-up")
+	_step(seq, first.duration + StrikeSequencer.COMBO_WINDOW + 0.1)
+	seq.press()
+	var jab := seq.step(DT, 0.0)
+	_step(seq, jab.active_end)
+	seq.press(true) # Buffered mid-jab.
+	var next: StrikeMove = null
+	var waited := 0.0
+	while next == null and waited < 1.0:
+		next = seq.step(DT, 0.0)
+		waited += DT
+	_check(next == seq.uppercut, "a heavy after a light finishes the string with the uppercut")
+	_step(seq, next.duration + DT)
+	seq.press(true)
+	_check(seq.step(DT, 0.0) == seq.heavy, "a heavy after a heavy is the straight again")
+	seq.cancel()
+	seq.press(true)
+	_check(seq.step(DT, 0.9) == seq.ko, "a charged fist still throws Ko on the heavy button")
+
+
+func _test_sequencer_kinds_round_trip() -> void:
+	var seq := StrikeSequencer.new()
+	var ok := true
+	for kind in StrikeMove.Kind.size():
+		var m := seq.move_of_kind(kind)
+		ok = ok and m != null and m.kind == kind
+	_check(ok, "every strike kind maps back to its move (multiplayer puppets)")
+	_check(seq.move_of_kind(99) == null, "an unknown kind maps to nothing")
+
+
+func _test_heavies_floor_only_clean_hard_hits() -> void:
+	var strike := Strike.new()
+	strike.move = StrikeMove.heavy_straight()
+	var hard := DamageModel.resolve(15.0, 2.5, 1.0)
+	_check(Strike.floors(strike, hard), "a clean heavy floors (%.1f dmg)" % hard.damage)
+	var blocked := DamageModel.resolve(15.0, 2.5, 1.0, 1.0, true)
+	_check(not Strike.floors(strike, blocked), "a heavy into the guard doesn't")
+	var soft := DamageModel.resolve(15.0, 1.0, 6.0)
+	_check(not Strike.floors(strike, soft), "nor one soaked by a Ryu-reinforced body (%.1f dmg)" % soft.damage)
+	strike.move = StrikeMove.jab()
+	_check(not Strike.floors(strike, hard), "a light never floors on its own threshold")
+	_check(Strike.floors(strike, DamageModel.resolve(30.0, 2.0, 1.0), 22.0), "but anything past the body's limit does")
+
+
+func _test_knockdown_curve() -> void:
+	var hh := 100.0
+	var standing: Array = ReactionPoses.sample_knockdown(0.0, 0.0, hh)
+	var lying: Array = ReactionPoses.sample_knockdown(1.0, 0.0, hh)
+	var up: Array = ReactionPoses.sample_knockdown(1.0, 1.0, hh)
+	_check(is_equal_approx(standing[0], 0.0) and is_equal_approx(standing[1], hh), "the fall starts upright at standing height")
+	_check(lying[0] < -75.0 and lying[1] < 20.0, "and ends on the back, hips near the ground (%.0f°, %.0f cm)" % [lying[0], lying[1]])
+	_check(is_equal_approx(up[0], 0.0) and is_equal_approx(up[1], hh), "getting up ends upright again")
+	var prev := hh + 1.0
+	var monotone := true
+	for i in 11:
+		var h: float = ReactionPoses.sample_knockdown(i / 10.0, 0.0, hh)[1]
+		monotone = monotone and h <= prev + 0.01
+		prev = h
+	_check(monotone, "the hips only go down during the fall")
+	var seat: Array = ReactionPoses.sample_knockdown(1.0, 0.32, hh)
+	_check(seat[0] > lying[0] + 40.0 and seat[1] < 25.0, "getting up sits up first (%.0f°)" % seat[0])
+
+
+func _test_takeover_windows() -> void:
+	_check(ReactionPoses.takeover(0.0, 0.0, 0.0) == 0.0, "nothing owns the body at rest")
+	_check(ReactionPoses.takeover(0.5, 0.0, 0.0) > 0.99, "mid-roll owns it")
+	_check(ReactionPoses.takeover(0.0, 1.0, 0.3) > 0.99, "lying and sitting up own it")
+	_check(ReactionPoses.takeover(0.0, 1.0, 1.0) < 0.01, "back on the feet hands it back")
 
 
 func _step(seq: StrikeSequencer, seconds: float) -> void:

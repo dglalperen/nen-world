@@ -127,7 +127,13 @@ static func has_master_limiter() -> bool:
 ## 0 = normal time, 1 = deep in Foresight.
 static func set_foresight(depth: float) -> void:
 	depth = clampf(depth, 0.0, 1.0)
-	if is_equal_approx(depth, _depth):
+	# Below the point where the effects switch off it is off, exactly: the
+	# ease-out's last steps are tiny, and is_equal_approx (a 1e-5 floor)
+	# would otherwise keep a last 3e-6 forever and the buses never read as
+	# released.
+	if depth <= 0.002:
+		depth = 0.0
+	if depth == _depth or (depth > 0.0 and is_equal_approx(depth, _depth)):
 		return
 	_depth = depth
 	var on := depth > 0.002

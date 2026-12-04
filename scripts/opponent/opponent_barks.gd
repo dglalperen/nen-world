@@ -39,6 +39,8 @@ const LINES := {
 
 ## The lines it draws from (Tsumugi's LINES; a wanderer brings its own).
 var lines: Dictionary = LINES
+## Raised over something else shown at head height (the bow-in prompt), metres.
+var lift := 0.0
 var _label: Label3D
 var _call: Label3D
 var _age := 99.0
@@ -58,6 +60,11 @@ func _ready() -> void:
 	_rng.randomize()
 	_label = _make_label(30, 0.0021)
 	_call = _make_label(40, 0.0026)
+	# The 「」 round a called move name are CJK glyphs: the default font has none.
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray(UiStyle.KANJI_FONTS)
+	font.font_weight = 600
+	_call.font = font
 	_call.modulate = Color(1.0, 0.97, 0.88, 0.0)
 	_call.outline_modulate = Color(0.05, 0.04, 0.03, 0.0)
 
@@ -119,7 +126,7 @@ func say(key: StringName, force := false) -> String:
 func call_name(move_name: String, u: float) -> void:
 	if _call == null:
 		return
-	if u < 0.0:
+	if u < 0.0 or move_name.is_empty():
 		if _call_age > 90.0:
 			return
 		_call_u = -1.0
@@ -141,7 +148,7 @@ func _process(delta: float) -> void:
 		var a := smoothstep(0.0, 0.15, _age) * (1.0 - smoothstep(HOLD, HOLD + FADE, _age))
 		_label.modulate.a = a
 		_label.outline_modulate.a = a * 0.85
-		_label.position.y = HEIGHT + 0.06 * smoothstep(0.0, 0.4, _age) + (0.2 if _call.visible else 0.0)
+		_label.position.y = HEIGHT + lift + 0.06 * smoothstep(0.0, 0.4, _age) + (0.2 if _call.visible else 0.0)
 		if _age > HOLD + FADE:
 			_label.visible = false
 	if _call and _call.visible:
@@ -150,7 +157,7 @@ func _process(delta: float) -> void:
 			var a := smoothstep(0.0, 0.1, _call_age)
 			_call.modulate.a = a
 			_call.outline_modulate.a = a * 0.9
-			_call.position.y = HEIGHT - 0.1
+			_call.position.y = HEIGHT + lift - 0.1
 		else:
 			# Spoken: it lingers a beat, then goes.
 			_call.modulate.a = move_toward(_call.modulate.a, 0.0, delta * 2.5)

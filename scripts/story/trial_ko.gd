@@ -52,7 +52,7 @@ func run(director: StoryDirector) -> void:
 	d.show_aura_hud(true)
 	stone = BreakingSlab.new()
 	stone.name = "KoStone"
-	d.get_tree().current_scene.add_child(stone)
+	d.add_prop(stone)
 	stone.global_transform = Transform3D(Basis(Vector3.UP, STONE_YAW), STONE_AT)
 	stone.struck.connect(_on_stone)
 	if d.resumed():
@@ -90,10 +90,9 @@ func run(director: StoryDirector) -> void:
 	d.unlock_player()
 	d.lesson_input = true
 	d.ui.prompt("hold {ko} to gather Ko  ·  {attack} to strike")
-	var tree := d.get_tree()
 	var rested := 0
 	while not broken:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		_read_ko()
 		_drive_partner(delta)
@@ -203,7 +202,7 @@ func _rest(times: int) -> void:
 	var player := d.player
 	var waited := 0.0
 	while player.combat.health < player.combat.max_health * 0.95 and waited < 2.5:
-		await d.get_tree().process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		waited += delta
 		player.combat.health = minf(player.combat.max_health, player.combat.health + player.combat.max_health * 0.4 * delta)

@@ -13,6 +13,15 @@ extends RefCounted
 ## Gaps: past the newest snapshot the body carries on along its velocity for
 ## at most `max_extrapolate_ms`, then holds. A strike keeps playing on its own
 ## timeline (it started at a known moment), whatever the gap.
+##
+## Jitter buffer (`adaptive`): the delay follows the link. Each arrival's
+## lateness against the quickest transit (capped: a hitch isn't jitter)
+## feeds a peak that decays over a couple of seconds, and
+## the snapshots' spacing (30 Hz near, fewer a second for far players) an
+## average interval; the delay aims for 1.6 intervals plus that peak, inside
+## [min_delay_ms, max_delay_ms]. It grows quickly (a worse link shows at once
+## as stutter) and shrinks slowly (60 and 15 ms per second: playback runs at
+## most 6 % slow or 1.5 % fast while it moves).
 
 ## How far behind the sender playback runs (ms).
 var delay_ms := 100.0
@@ -28,6 +37,20 @@ const MAX_SNAPSHOTS := 64
 ## Playback never speeds up or slows down by more than this share while it
 ## follows a new offset estimate (a smooth slew instead of a hop).
 var max_slew := 0.08
+
+## The delay adapts to the link (see the header); false keeps `delay_ms`.
+var adaptive := true
+var min_delay_ms := 50.0
+var max_delay_ms := 300.0
+## What the adaptive delay aims for now (ms).
+var target_delay_ms := 100.0
+## Average spacing of the snapshots on the sender's clock (ms), and the
+## decaying peak of how late they came (ms), for the jitter buffer and logs.
+var interval_ms := 33.3
+var jitter_ms := 0.0
+## Snapshots that arrived later than the playback point (shown too late to
+## be interpolated: the delay was too short).
+var late_count := 0
 ## An estimate further off than this (ms) is jumped to at once.
 var snap_ms := 250.0
 
@@ -77,6 +100,17 @@ func push(snapshot: NetSnapshot, local_ms: float) -> bool:
 		_offset = lerpf(_offset, sample, 0.15)
 	else:
 		_offset = lerpf(_offset, sample, 0.02)
+	if not _snapshots.is_empty():
+		var gap: float = snapshot.time_ms - _snapshots.back().time_ms
+		if gap > 0.0 and gap < 1000.0:
+			interval_ms = lerpf(interval_ms, gap, 0.08)
+	# A hitch (a slow frame, a load) is not jitter: capped, and the peak
+	# decays within a couple of seconds.
+	var lateness := clampf(sample - _offset, 0.0, 200.0)
+	jitter_ms = maxf(lateness, jitter_ms * 0.985)
+	target_delay_ms = clampf(interval_ms * 1.6 + jitter_ms + 8.0, min_delay_ms, max_delay_ms)
+	if _applied_ready and snapshot.time_ms < local_ms - _applied - delay_ms:
+		late_count += 1
 	_snapshots.append(snapshot)
 	var cutoff := snapshot.time_ms - keep_ms
 	while _snapshots.size() > MAX_SNAPSHOTS or (_snapshots.size() > 2 and _snapshots[1].time_ms < cutoff):
@@ -93,6 +127,9 @@ func render_time(local_ms: float) -> float:
 	else:
 		var elapsed := maxf(0.0, local_ms - _last_local)
 		_applied = move_toward(_applied, _offset, elapsed * max_slew)
+		if adaptive and _last_local > 0.0:
+			var rate := 0.06 if target_delay_ms > delay_ms else 0.015
+			delay_ms = move_toward(delay_ms, target_delay_ms, elapsed * rate)
 	_last_local = maxf(_last_local, local_ms)
 	return local_ms - _applied - delay_ms
 

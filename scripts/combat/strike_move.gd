@@ -5,8 +5,12 @@ extends Resource
 ##
 ## Timeline: windup (anticipation) -> extend (the snap, hits land here) ->
 ## hold (follow-through, still live for the first half) -> recover (back to guard).
+##
+## Lights (jab, cross, lead hook) string together; heavies (a planted power
+## straight from neutral, a rising uppercut as a string's finisher) wind up
+## longer, hit harder and can put a body on the floor (`knockdown`).
 
-enum Kind { JAB, CROSS, KO }
+enum Kind { JAB, CROSS, KO, HOOK, HEAVY, UPPERCUT }
 
 @export var kind := Kind.JAB
 ## Which fist throws it: 0 = left, 1 = right.
@@ -30,6 +34,11 @@ enum Kind { JAB, CROSS, KO }
 @export var fov_kick := 1.2
 ## Freeze on contact (s) for a normal hit; scaled up by how hard it landed.
 @export var hit_stop := 0.05
+## A clean (unblocked) hit of at least this much damage floors the target
+## (0 = never). Ko floors on a real charge regardless (see PlayerCombat).
+@export var knockdown_damage := 0.0
+## Heavy strikes (the heavy button) rather than lights.
+@export var heavy := false
 
 
 var duration: float:
@@ -81,6 +90,67 @@ static func cross() -> StrikeMove:
 	return m
 
 
+## Light #3: the lead hook, a short arc that turns the whole body over.
+static func hook() -> StrikeMove:
+	var m := StrikeMove.new()
+	m.kind = Kind.HOOK
+	m.side = 0
+	m.windup = 0.11
+	m.extend = 0.095
+	m.hold = 0.06
+	m.recover = 0.24
+	m.damage = 9.0
+	m.impulse = 30.0
+	m.lunge_speed = 1.4
+	m.ryu = 0.5
+	m.trauma = 0.22
+	m.fov_kick = 1.6
+	m.hit_stop = 0.06
+	return m
+
+
+## Heavy from neutral: a planted power straight with a long, readable load.
+static func heavy_straight() -> StrikeMove:
+	var m := StrikeMove.new()
+	m.kind = Kind.HEAVY
+	m.side = 1
+	m.heavy = true
+	m.windup = 0.24
+	m.extend = 0.1
+	m.hold = 0.1
+	m.recover = 0.34
+	m.damage = 15.0
+	m.impulse = 62.0
+	m.lunge_speed = 2.6
+	m.ryu = 0.55
+	m.trauma = 0.36
+	m.fov_kick = 3.0
+	m.hit_stop = 0.085
+	m.knockdown_damage = 13.0
+	return m
+
+
+## Heavy as a string's finisher: a rising rear uppercut out of the last light.
+static func uppercut() -> StrikeMove:
+	var m := StrikeMove.new()
+	m.kind = Kind.UPPERCUT
+	m.side = 1
+	m.heavy = true
+	m.windup = 0.17
+	m.extend = 0.1
+	m.hold = 0.1
+	m.recover = 0.36
+	m.damage = 14.0
+	m.impulse = 58.0
+	m.lunge_speed = 1.6
+	m.ryu = 0.55
+	m.trauma = 0.34
+	m.fov_kick = 2.6
+	m.hit_stop = 0.085
+	m.knockdown_damage = 11.0
+	return m
+
+
 static func ko() -> StrikeMove:
 	var m := StrikeMove.new()
 	m.kind = Kind.KO
@@ -96,4 +166,6 @@ static func ko() -> StrikeMove:
 	m.trauma = 0.6
 	m.fov_kick = 7.0
 	m.hit_stop = 0.09
+	m.heavy = true
+	m.knockdown_damage = 12.0
 	return m

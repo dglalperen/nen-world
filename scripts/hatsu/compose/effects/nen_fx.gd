@@ -315,19 +315,44 @@ static func ribbon(mesh: ImmediateMesh, points: PackedVector3Array, eye: Vector3
 			side = tangent.cross(Vector3.RIGHT)
 		var w := widths[k] if k < widths.size() else width
 		sides[k] = side.normalized() * w
+	# Two triangles per segment (corners 0 1 2, 0 2 3), written out flat: no
+	# arrays built per segment (this runs for every strand of every visual).
+	var uv2 := Vector2(flow, seed)
 	for k in count - 1:
 		var s0 := float(k) / (count - 1)
 		var s1 := float(k + 1) / (count - 1)
-		var a0 := alpha * (alphas[k] if k < alphas.size() else 1.0)
-		var a1 := alpha * (alphas[k + 1] if k + 1 < alphas.size() else 1.0)
-		var quad := [points[k] - sides[k], points[k] + sides[k], points[k + 1] + sides[k + 1], points[k + 1] - sides[k + 1]]
-		var uvs := [Vector2(0, s0), Vector2(1, s0), Vector2(1, s1), Vector2(0, s1)]
-		var al := [a0, a0, a1, a1]
-		for i: int in [0, 1, 2, 0, 2, 3]:
-			mesh.surface_set_color(Color(1, 1, 1, al[i]))
-			mesh.surface_set_uv(uvs[i])
-			mesh.surface_set_uv2(Vector2(flow, seed))
-			mesh.surface_add_vertex(quad[i])
+		var c0 := Color(1, 1, 1, alpha * (alphas[k] if k < alphas.size() else 1.0))
+		var c1 := Color(1, 1, 1, alpha * (alphas[k + 1] if k + 1 < alphas.size() else 1.0))
+		var q0 := points[k] - sides[k]
+		var q1 := points[k] + sides[k]
+		var q2 := points[k + 1] + sides[k + 1]
+		var q3 := points[k + 1] - sides[k + 1]
+		var u0 := Vector2(0, s0)
+		var u2 := Vector2(1, s1)
+		mesh.surface_set_color(c0)
+		mesh.surface_set_uv(u0)
+		mesh.surface_set_uv2(uv2)
+		mesh.surface_add_vertex(q0)
+		mesh.surface_set_color(c0)
+		mesh.surface_set_uv(Vector2(1, s0))
+		mesh.surface_set_uv2(uv2)
+		mesh.surface_add_vertex(q1)
+		mesh.surface_set_color(c1)
+		mesh.surface_set_uv(u2)
+		mesh.surface_set_uv2(uv2)
+		mesh.surface_add_vertex(q2)
+		mesh.surface_set_color(c0)
+		mesh.surface_set_uv(u0)
+		mesh.surface_set_uv2(uv2)
+		mesh.surface_add_vertex(q0)
+		mesh.surface_set_color(c1)
+		mesh.surface_set_uv(u2)
+		mesh.surface_set_uv2(uv2)
+		mesh.surface_add_vertex(q2)
+		mesh.surface_set_color(c1)
+		mesh.surface_set_uv(Vector2(0, s1))
+		mesh.surface_set_uv2(uv2)
+		mesh.surface_add_vertex(q3)
 
 
 ## Position of the active camera (or a point far above if there is none).
@@ -335,6 +360,11 @@ static func eye(node: Node) -> Vector3:
 	var viewport := node.get_viewport() if node and node.is_inside_tree() else null
 	var camera := viewport.get_camera_3d() if viewport else null
 	return camera.global_position if camera else Vector3(0, 50, 0)
+
+
+## Share of particles Hatsu effects spawn at the effects quality (Settings).
+static func effects_share() -> float:
+	return [0.4, 0.7, 1.0, 1.0][GraphicsQuality.level(&"effects")]
 
 
 ## Soft particle wisps (the aura's smoke). Not named before it is added
@@ -391,7 +421,8 @@ static func wisps(parent: Node, tint: Color, options := {}) -> GPUParticles3D:
 	quad.size = Vector2.ONE * quad_size
 	quad.material = mat
 	var particles := GPUParticles3D.new()
-	particles.amount = options.get("amount", 16)
+	# Effects quality (Settings): Low and Medium draw fewer of them.
+	particles.amount = maxi(2, roundi(int(options.get("amount", 16)) * effects_share()))
 	particles.lifetime = options.get("lifetime", 1.0)
 	particles.local_coords = options.get("local", false)
 	particles.process_material = process

@@ -82,6 +82,9 @@ var _encounter_pick := 0
 ## The Hatsu spread is showing (round 3: JournalHatsuPage, move mastery).
 ## ← → turn training -> Hatsu (if there is a composed one) -> encountered.
 var _hatsu_spread := false
+## The Graduation spread is showing (round 4: GraduationJournalPage), once
+## the capstone chapter has begun; it comes after Encountered.
+var _graduation_spread := false
 
 
 func _ready() -> void:
@@ -133,6 +136,7 @@ func _input(event: InputEvent) -> void:
 ## Turns to the Encountered spread (or back to the training journal).
 func show_encounters(on: bool) -> void:
 	_encounters = on
+	_graduation_spread = false
 	_hatsu_spread = false
 	_encounter_pick = 0
 	_ink_in = 0.0
@@ -141,7 +145,16 @@ func show_encounters(on: bool) -> void:
 ## Turns to the Hatsu spread (JournalHatsuPage), or back.
 func show_hatsu(on: bool) -> void:
 	_encounters = false
+	_graduation_spread = false
 	_hatsu_spread = on and JournalHatsuPage.available(_nen())
+	_ink_in = 0.0
+
+
+## Turns to the Graduation spread (GraduationJournalPage), or back.
+func show_graduation(on: bool) -> void:
+	_encounters = false
+	_hatsu_spread = false
+	_graduation_spread = on and GraduationJournalPage.available(self)
 	_ink_in = 0.0
 
 
@@ -151,9 +164,15 @@ func _turn_spread(step: int) -> void:
 	if JournalHatsuPage.available(_nen()):
 		spreads.append(&"hatsu")
 	spreads.append(&"encountered")
+	if GraduationJournalPage.available(self):
+		spreads.append(&"graduation")
 	var now := &"encountered" if _encounters else (&"hatsu" if _hatsu_spread else &"training")
+	if _graduation_spread:
+		now = &"graduation"
 	var next := spreads[posmod(spreads.find(now) + step, spreads.size())]
-	if next == &"encountered":
+	if next == &"graduation":
+		show_graduation(true)
+	elif next == &"encountered":
 		show_encounters(true)
 	elif next == &"hatsu":
 		show_hatsu(true)
@@ -274,6 +293,9 @@ func _draw_pages() -> void:
 	if nen == null:
 		return
 	var progress := nen.progress
+	if _graduation_spread:
+		GraduationJournalPage.draw(self)
+		return
 	if _encounters:
 		_encounter_pick = mini(_encounter_pick, maxi(0, WandererLog.shared().entries.size() - 1))
 		WandererJournalPage.draw(self, _encounter_pick)

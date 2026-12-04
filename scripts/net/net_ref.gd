@@ -8,3 +8,7 @@ const NONE := 0
 const PLAYER := 1
 const DUMMY := 2
 const PROP := 3
+## The host's sparring partners: Tsumugi by index (NetPartners), wanderers
+## by WANDERER_BASE + their net id.
+const PARTNER := 4
+const WANDERER_BASE := 100

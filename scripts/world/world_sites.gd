@@ -215,6 +215,14 @@ static var _mask: ImageTexture
 static func mask_texture() -> ImageTexture:
 	if _mask:
 		return _mask
+	# The same every launch: kept in GenCache (keyed by this script).
+	var baked := GenCache.get_or_make("site_mask", PackedStringArray(["res://scripts/world/world_sites.gd",
+			"res://scripts/world/world_layout.gd"]), func() -> Dictionary: return {"image": GenCache.pack_image(_bake_mask())})
+	_mask = ImageTexture.create_from_image(GenCache.unpack_image(baked.image))
+	return _mask
+
+
+static func _bake_mask() -> Image:
 	var n := MASK_SIZE
 	var cell := MASK_RECT.size.x / n
 	var rows: Array = []
@@ -237,6 +245,4 @@ static func mask_texture() -> ImageTexture:
 	var data := PackedByteArray()
 	for j in n:
 		data.append_array(rows[j])
-	var image := Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, data)
-	_mask = ImageTexture.create_from_image(image)
-	return _mask
+	return Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, data)

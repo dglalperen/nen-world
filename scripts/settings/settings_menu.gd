@@ -28,7 +28,8 @@ const CATALOG := [
 		["move_right", "Move right"], ["jump", "Jump"], ["sprint", "Sprint"], ["walk", "Walk"]]],
 	["Camera", [
 		["look_up", "Look up"], ["look_down", "Look down"], ["look_left", "Look left"], ["look_right", "Look right"]]],
-	["Combat", [["attack", "Strike"], ["guard", "Guard (hold)"]]],
+	["Combat", [["attack", "Strike"], ["heavy_attack", "Heavy strike (also guard + strike)"], ["guard", "Guard (hold)"],
+		["dodge", "Aura step / air dash (also guard + jump)"], ["lock_on", "Lock on / let go"]]],
 	["Nen", [
 		["ren", "Ren (hold)"], ["zetsu", "Zetsu"], ["ten_toggle", "Hold / release Ten"], ["gyo", "Gyo"],
 		["en", "En (hold)"], ["ko", "Ko (hold)"], ["ken", "Ken (also guard + Ren)"],
@@ -45,7 +46,7 @@ const PAGE_HELP := [
 	"Each action has two slots per device. Pick one with the mouse or the controller, then press the new input. A rebound action shows in light blue; Reset puts it back.",
 	"Point at a setting (or move to it with the controller) to see what it does.",
 	"Point at a setting (or move to it with the controller) to see what it does.",
-	"If the frame rate drops, lower Render scale or Shadow quality first, then turn off Ambient occlusion.",
+	"If the frame rate drops, pick a lower Quality preset, or lower Render scale first, then Anti-aliasing and Ambient occlusion.",
 	"Point at a setting (or move to it with the controller) to see what it does.",
 	"Host a valley for friends, or join one with the host's address.",
 ]
@@ -104,12 +105,21 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## Shrinks the panel to fit a window smaller than it (a small window, or a
+## large Interface size), never grows it.
+func _fit() -> float:
+	var room := get_viewport().get_visible_rect().size
+	return clampf(minf(room.x * 0.96 / PANEL_SIZE.x, room.y * 0.94 / PANEL_SIZE.y), 0.4, 1.0)
+
+
 func _process(delta: float) -> void:
+	if not visible and not _open:
+		return
 	_fade = move_toward(_fade, 1.0 if _open else 0.0, delta * 6.0)
 	var eased := 1.0 - pow(1.0 - _fade, 3.0)
 	_backdrop_material.set_shader_parameter("fade", eased)
 	_root.modulate.a = eased
-	_panel.scale = Vector2.ONE * lerpf(0.97, 1.0, eased)
+	_panel.scale = Vector2.ONE * lerpf(0.97, 1.0, eased) * _fit()
 	if not _open and _fade <= 0.0 and visible:
 		_set_visible(false)
 	if _capture_wait > 0.0:
@@ -362,12 +372,29 @@ func _build_display_page() -> Control:
 	for cap in Settings.FPS_CAPS:
 		caps.append("Unlimited" if cap == 0 else "%d fps" % cap)
 	_option_row(list, "Frame rate limit", "fps_cap", caps, "Caps the frame rate to save power and heat.")
-	_slider_row(list, "Render scale (FSR below 100%)", "render_scale", 0.5, 1.0, 0.05, "%d%%", 100.0,
-		"Draws the world at a lower resolution and upscales it (FSR). The biggest speed-up; the HUD stays sharp.")
-	_option_row(list, "Anti-aliasing (MSAA)", "msaa", ["Off", "2×", "4×", "8×"], "Smooths jagged edges. Higher costs more.")
-	_option_row(list, "Shadow quality", "shadow_quality", ["Low", "Medium", "High"], "Sharpness of the sun's shadows.")
-	_check_row(list, "Ambient occlusion", "ssao", "Soft contact shadows in corners and under things. Costly on older hardware.")
-	_check_row(list, "Glow", "glow", "Bloom around bright light and the aura.")
+	# Graphics quality: a preset, or each option by hand (then it reads Custom).
+	list.add_child(_group_header("Graphics"))
+	_preset_row(list)
+	_graphics_slider_row(list, "Render scale", "render_scale", 0.5, 1.0, 0.05, "%d%%", 100.0,
+		"Draws the world at a lower resolution and upscales it. The biggest speed-up; the HUD stays sharp.")
+	_graphics_option_row(list, "Upscaler", "upscaler", ["FSR 1 (sharp)", "FSR 2 (temporal)"],
+		"FSR 1 sharpens a lower render scale frame by frame. FSR 2 rebuilds detail over several frames and smooths edges itself (MSAA is then off); fast motion can smear a little.")
+	_graphics_option_row(list, "Anti-aliasing (MSAA)", "msaa", ["Off", "2×", "4×", "8×"], "Smooths jagged edges. Higher costs more.")
+	_graphics_option_row(list, "Shadow quality", "shadow_quality", Settings.QUALITY_NAMES,
+		"Sharpness of the sun's shadows and how far they reach.")
+	_graphics_check_row(list, "Ambient occlusion", "ssao", "Soft contact shadows in corners and under things. Costly on older hardware.")
+	_graphics_option_row(list, "Ambient occlusion quality", "ssao_quality", ["Low", "Medium", "High"],
+		"More samples: smoother, steadier contact shadows. Medium and up also smooth the glow.")
+	_graphics_check_row(list, "Glow", "glow", "Bloom around bright light and the aura.")
+	_graphics_check_row(list, "Screen-space reflections", "ssr", "The sky and lanterns mirrored in wet stone and puddles.")
+	_graphics_option_row(list, "Vegetation", "vegetation_quality", Settings.QUALITY_NAMES,
+		"How far the grass reaches and how thick it grows, and how far trees keep their full detail and shadows.")
+	_graphics_option_row(list, "Aura detail", "aura_quality", Settings.QUALITY_NAMES,
+		"Layers of the aura's shroud and the detail of its flame. Lower helps most when many Nen users fight close to the camera.")
+	_graphics_option_row(list, "Effects", "effects_quality", Settings.QUALITY_NAMES,
+		"Particles in Hatsu, dust, rain and spray.")
+	_graphics_option_row(list, "Fog and mist", "fog_quality", Settings.QUALITY_NAMES,
+		"Banks of morning mist, the haze in the distance and the stars' detail.")
 	# The valley's day and weather (WorldTime, WorldWeather).
 	list.add_child(_group_header("World"))
 	_option_row(list, "Time of day", "time_of_day", ["Cycle", "Fixed dawn", "Fixed noon", "Fixed dusk", "Fixed night"],
@@ -382,8 +409,10 @@ func _build_display_page() -> Control:
 func _build_interface_page() -> Control:
 	var page := _settings_page("Interface", "The HUD and how inputs are named.")
 	var list: VBoxContainer = page.get_meta("list")
+	_slider_row(list, "Interface size", "ui_scale", 0.75, 1.6, 0.05, "%d%%", 100.0,
+		"Size of all text and menus: settings, dialogue, hints and the HUD. Already matched to your screen's pixel density at 100%.", false)
 	_slider_row(list, "HUD scale", "hud_scale", 1.0, 1.8, 0.05, "%d%%", 100.0,
-		"Size of the aura, technique and type panels. On small screens they shrink to fit anyway.")
+		"Size of the aura, technique and type panels, on top of the interface size. On small screens they shrink to fit anyway.")
 	_option_row(list, "Controller button names", "glyphs", ["Xbox", "PlayStation", "Nintendo"],
 		"How buttons are named in hints and dialogue when you play with a controller.")
 	_check_row(list, "Show control hints", "show_control_hints",
@@ -395,7 +424,7 @@ func _build_interface_page() -> Control:
 
 ## Multiplayer: host or join a free-training valley (Net autoload).
 func _build_multiplayer_page() -> Control:
-	var page := _settings_page("Multiplayer", "Train in the same valley with up to three friends, over LAN or the internet.")
+	var page := _settings_page("Multiplayer", "Train in the same valley with friends (up to eight, the host sets the cap). Games on your network are listed; join any other by address.")
 	var list: VBoxContainer = page.get_meta("list")
 	_net_panel = NetPanel.new()
 	_net_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -680,7 +709,7 @@ func _row(list: VBoxContainer, label_text: String) -> HBoxContainer:
 
 ## `display_scale` multiplies the value for its readout (0.85 -> "85%").
 func _slider_row(list: VBoxContainer, label_text: String, property: String, low: float, high: float,
-		step: float, format: String, display_scale := 1.0, help := "") -> void:
+		step: float, format: String, display_scale := 1.0, help := "", live := true) -> void:
 	var row := _row(list, label_text)
 	var slider := HSlider.new()
 	slider.min_value = low
@@ -697,10 +726,20 @@ func _slider_row(list: VBoxContainer, label_text: String, property: String, low:
 		var shown := value * display_scale
 		readout.text = format % (roundi(shown) if format.contains("%d") else shown)
 	show.call(slider.value)
+	# A slider that resizes the menu itself applies on release: applied live,
+	# the slider would slide out from under the mouse while it is dragged.
+	var dragging := [false]
+	slider.drag_started.connect(func() -> void: dragging[0] = true)
+	slider.drag_ended.connect(func(_changed: bool) -> void:
+		dragging[0] = false
+		if not live and not is_equal_approx(float(Settings.get(property)), slider.value):
+			Settings.set(property, slider.value)
+			Settings.apply_all())
 	slider.value_changed.connect(func(value: float) -> void:
 		show.call(value)
-		Settings.set(property, value)
-		Settings.apply_all())
+		if live or not dragging[0]:
+			Settings.set(property, value)
+			Settings.apply_all())
 	row.add_child(slider)
 	row.add_child(readout)
 	_watch(slider, row.get_parent(), help)
@@ -731,6 +770,80 @@ func _option_row(list: VBoxContainer, label_text: String, property: String, opti
 		Settings.apply_all())
 	row.add_child(picker)
 	_watch(picker, row.get_parent(), help)
+
+
+## The graphics preset: picking one sets every graphics option; moving an
+## option by hand turns it to Custom.
+func _preset_row(list: VBoxContainer) -> void:
+	var row := _row(list, "Quality preset")
+	var picker := OptionButton.new()
+	picker.custom_minimum_size = Vector2(240, 34)
+	for option: String in Settings.GRAPHICS_PRESET_NAMES:
+		picker.add_item(option)
+	picker.selected = int(Settings.graphics_preset)
+	picker.item_selected.connect(func(index: int) -> void:
+		if index < Settings.GraphicsPreset.CUSTOM:
+			Settings.apply_preset(index)
+		else:
+			picker.select(Settings.matching_preset()))
+	Settings.changed.connect(func() -> void: picker.select(int(Settings.graphics_preset)))
+	row.add_child(picker)
+	_watch(picker, row.get_parent(), "Low suits integrated graphics; High is the look the valley was made for; Ultra adds reach, sharper shadows and reflections. Change any option below to make your own.")
+
+
+func _graphics_option_row(list: VBoxContainer, label_text: String, property: String, options: Array, help := "") -> void:
+	var row := _row(list, label_text)
+	var picker := OptionButton.new()
+	picker.custom_minimum_size = Vector2(240, 34)
+	for option: String in options:
+		picker.add_item(option)
+	picker.selected = int(Settings.get(property))
+	picker.item_selected.connect(func(index: int) -> void: Settings.set_graphics_option(property, index))
+	Settings.changed.connect(func() -> void:
+		if picker.selected != int(Settings.get(property)):
+			picker.select(int(Settings.get(property))))
+	row.add_child(picker)
+	_watch(picker, row.get_parent(), help)
+
+
+func _graphics_check_row(list: VBoxContainer, label_text: String, property: String, help := "") -> void:
+	var row := _row(list, label_text)
+	var check := CheckButton.new()
+	check.button_pressed = Settings.get(property)
+	check.toggled.connect(func(on: bool) -> void: Settings.set_graphics_option(property, on))
+	row.add_child(check)
+	_watch(check, row.get_parent(), help)
+	Settings.changed.connect(func() -> void: check.set_pressed_no_signal(bool(Settings.get(property))))
+
+
+func _graphics_slider_row(list: VBoxContainer, label_text: String, property: String, low: float, high: float,
+		step: float, format: String, display_scale := 1.0, help := "") -> void:
+	var row := _row(list, label_text)
+	var slider := HSlider.new()
+	slider.min_value = low
+	slider.max_value = high
+	slider.step = step
+	slider.custom_minimum_size = Vector2(300, 24)
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider.value = Settings.get(property)
+	var readout := Label.new()
+	readout.custom_minimum_size = Vector2(70, 0)
+	readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	readout.add_theme_color_override("font_color", COLOR_AURA)
+	var show := func(value: float) -> void:
+		readout.text = format % (roundi(value * display_scale) if format.contains("%d") else value * display_scale)
+	show.call(slider.value)
+	slider.value_changed.connect(func(value: float) -> void:
+		show.call(value)
+		Settings.set_graphics_option(property, value))
+	Settings.changed.connect(func() -> void:
+		var value := float(Settings.get(property))
+		if not is_equal_approx(slider.value, value):
+			slider.set_value_no_signal(value)
+			show.call(value))
+	row.add_child(slider)
+	row.add_child(readout)
+	_watch(slider, row.get_parent(), help)
 
 
 func _nav_button(text: String) -> Button:

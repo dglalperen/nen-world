@@ -13,6 +13,10 @@ extends Node
 ##   DIVINATION  the glass decides the type the play leaned to (Temperament)
 ##   GYO         read numbers written in hidden aura
 ##   TRIALS      free; the mentor offers what can be learned next
+##   GRADUATION  every technique learned and a Hatsu sealed: a night by the
+##               meditation stone, then Oboro fights you for real
+##               (StoryChapterGraduation). Win or lose, back to TRIALS: the
+##               valley stays open (a graduate wears Oboro's cord).
 ##
 ## Outside autotest a StartScreen comes first. In autotest nothing happens
 ## unless a suite calls begin_apprenticeship().
@@ -20,8 +24,10 @@ extends Node
 signal beat_started(beat: int)
 signal finished_onboarding
 
-enum Beat { NONE, ARRIVE, MEET, AWAKEN, SEE, ZETSU, REN, DIVINATION, GYO, TRIALS }
-const BEAT_NAMES := ["none", "arrive", "meet", "awaken", "see", "zetsu", "ren", "divination", "gyo", "trials"]
+signal story_stopped
+
+enum Beat { NONE, ARRIVE, MEET, AWAKEN, SEE, ZETSU, REN, DIVINATION, GYO, TRIALS, GRADUATION }
+const BEAT_NAMES := ["none", "arrive", "meet", "awaken", "see", "zetsu", "ren", "divination", "gyo", "trials", "graduation"]
 const SAVE_PATH := "user://story.cfg"
 const T := NenProgress.Technique
 
@@ -74,6 +80,7 @@ var _camera_saved := {}
 var _camera_sharpness := 2.5
 var _rumble := 0.0
 var _bark_left := 0.0
+var _bark_line := -1
 var _resumed := false
 var _run_id := 0
 # Temperament watching.
@@ -89,6 +96,12 @@ var _press_times: Array[float] = []
 var _was_hanging := false
 var _type_known := false
 var _story_type := -1
+## The graduation chapter (StoryChapterGraduation): asked for (the trials
+## loop hands over to it), and what is kept of it between runs.
+var graduation_requested := false
+var chapter := GraduationRecord.new()
+## Things a beat put into the scene (add_prop): freed if the story stops.
+var _props: Array[Node] = []
 
 
 func _ready() -> void:
@@ -110,6 +123,10 @@ func _find_nodes() -> void:
 	player.jumped.connect(func() -> void: if _watch: temperament.jumped())
 	if Progress.autotest:
 		return
+	# A graduate wears Oboro's cord, in the story and out of it.
+	chapter = GraduationRecord.load_saved()
+	if chapter.graduated:
+		GraduationCord.attach(player)
 	var start := StartScreen.new()
 	start.name = "StartScreen"
 	start.director = self
@@ -124,6 +141,9 @@ func begin_apprenticeship() -> void:
 	temperament = Temperament.new()
 	_story_type = -1
 	_type_known = false
+	chapter = GraduationRecord.new()
+	graduation_requested = false
+	GraduationCord.detach(player)
 	_enter_story()
 	_run(Beat.ARRIVE)
 
@@ -138,6 +158,7 @@ func continue_story() -> void:
 		_story_type = file.get_value("story", "nen_type", -1)
 		_type_known = file.get_value("story", "type_known", false)
 		awakening_path = file.get_value("story", "path", NenProgress.Awakening.SLOW)
+		chapter = GraduationRecord.from_dict(file.get_value("story", "chapter", {}))
 	else:
 		from = _beat_from_progress()
 	if Progress.data.awakening != NenProgress.Awakening.NONE:
@@ -157,6 +178,16 @@ func start_free_training() -> void:
 	var was_running := active
 	active = false
 	_run_id += 1
+	graduation_requested = false
+	if was_running:
+		story_stopped.emit()
+	_free_props()
+	if has_meta("lesson"):
+		remove_meta("lesson")
+	# A drill or a story bout left running stops with the story.
+	for partner in get_tree().get_nodes_in_group(&"sparring_partner"):
+		if partner is SparringPartner and (partner as SparringPartner).drilling:
+			(partner as SparringPartner).end_drill()
 	if mentor:
 		if was_running:
 			# A beat may still be mid-way through a frame loop that touches the
@@ -199,9 +230,8 @@ func _enter_story() -> void:
 		mentor = StoryMentor.new()
 		mentor.name = "Mentor"
 		get_tree().current_scene.add_child(mentor)
-		var arm := player.camera_rig.get_node_or_null(^"Yaw/Pitch/SpringArm3D") as SpringArm3D
-		if arm:
-			arm.add_excluded_object(mentor.get_rid())
+		# (No SpringArm exclusion needed: the rig resolves its own occlusion,
+		# with the arm's mask at 0, and fades people in the way.)
 	mentor.look_target = player
 	if not _overlay_added:
 		player.animator.pose.add_overlay(_player_overlay)
@@ -226,7 +256,8 @@ func _beat_from_progress() -> int:
 
 func _run(from: int) -> void:
 	var id := _run_id
-	for b in range(from, Beat.TRIALS + 1):
+	var b := from
+	while b != Beat.NONE:
 		if id != _run_id or not active:
 			return
 		beat = b as Beat
@@ -244,7 +275,22 @@ func _run(from: int) -> void:
 			Beat.DIVINATION: await _beat_divination()
 			Beat.GYO: await StoryTrialGyo.new().run(self)
 			Beat.TRIALS: await _beat_trials()
+			Beat.GRADUATION: await StoryChapterGraduation.new().run(self)
 		_resumed = false
+		b = _next_beat(b)
+
+
+## The beat after `b`: the apprenticeship in order up to the trials; the
+## trials hand over to the graduation when it is asked for, and it hands
+## back to them (the valley stays open). NONE ends the run.
+func _next_beat(b: int) -> int:
+	if b < Beat.TRIALS:
+		return b + 1
+	if b == Beat.TRIALS:
+		return Beat.GRADUATION if graduation_requested else Beat.NONE
+	if b == Beat.GRADUATION:
+		return Beat.TRIALS
+	return Beat.NONE
 
 
 ## The day moves with the apprenticeship: morning at the gate, noon for the
@@ -274,6 +320,7 @@ func save_story() -> void:
 	file.set_value("story", "nen_type", _story_type)
 	file.set_value("story", "type_known", _type_known)
 	file.set_value("story", "path", awakening_path)
+	file.set_value("story", "chapter", chapter.to_dict())
 	file.save(SAVE_PATH)
 	Progress.save_progress()
 
@@ -426,7 +473,7 @@ func _ren_demonstration(seen := false) -> void:
 		mentor.ren = k
 		mentor.aura.intensity = lerpf(1.0, 1.6, k)
 		_rumble = 0.12 * k
-		await get_tree().process_frame
+		await next_frame()
 	# Release.
 	mentor.ren = 1.0
 	mentor.aura.intensity = 3.5
@@ -563,15 +610,18 @@ func _beat_trials() -> void:
 	free_player()
 	_show_hud(true, true)
 	station.story_locked = false
+	graduation_requested = false
 	if resumed():
 		mentor.place(GYO_MENTOR, 0.0)
+	elif chapter.attempts > 0:
+		pass # Back from the graduation bout: the chapter has said its piece.
 	else:
 		await say("That's the foundation. Everything else, one thing at a time. Come and ask me when you think you're ready for more.")
 		await say("Between trials, the valley teaches too. The stone by the pond for breath. The falls up the stream for Ten. The boulders past the dojo for Ren. The candles at the shrine for a fine hand.")
 	finished_onboarding.emit()
-	ui.objective = "Ask Oboro for your next trial"
+	ui.objective = _trials_objective()
 	var id := _run_id
-	var gone := func() -> bool: return not active or id != _run_id or mentor == null
+	var gone := func() -> bool: return not active or id != _run_id or mentor == null or graduation_requested
 	while not gone.call():
 		ui.marker = mentor.global_position + Vector3.UP * 2.2
 		await until(func() -> bool: return gone.call() or _flat_distance(player.global_position, mentor.global_position) < 2.6, 1e9)
@@ -585,7 +635,24 @@ func _beat_trials() -> void:
 			return
 		if _flat_distance(player.global_position, mentor.global_position) <= 3.2:
 			await _offer_trials()
+			ui.objective = _trials_objective()
+		if graduation_requested:
+			ui.marker = null
+			return
 		await wait(0.5)
+
+
+## Every technique learned (a Hatsu sealed among them): ready for the graduation.
+static func ready_to_graduate(progress: NenProgress) -> bool:
+	return GraduationRecord.ready(progress)
+
+
+func _trials_objective() -> String:
+	if chapter.graduated:
+		return "Ask Oboro anything · the valley is yours"
+	if ready_to_graduate(Progress.data):
+		return "Ask Oboro if you're ready" if chapter.attempts == 0 else "Ask Oboro for the bout again"
+	return "Ask Oboro for your next trial"
 
 
 func _offer_trials() -> void:
@@ -596,11 +663,22 @@ func _offer_trials() -> void:
 		[T.RYU, "Ryu: move your guard where the blow lands"], [T.KO, "Ko: everything in one fist"],
 		[T.HATSU, "Hatsu: an ability of your own"]]
 	var labels: Array = []
+	# Everything learned: the graduation (or, once it is won, a bout for its own sake).
+	var ready := ready_to_graduate(Progress.data)
+	if ready:
+		labels.append(StoryChapterGraduation.menu_label(chapter))
 	for offer: Array in offers:
 		var learned := Progress.data.is_unlocked(offer[0])
 		labels.append(("✓ " if learned else "") + String(offer[1]))
 	labels.append("Nothing for now.")
 	var pick := await ask("Well? What do you want to try?", labels)
+	if ready:
+		if pick == 0:
+			if await StoryChapterGraduation.answer_ready(self):
+				graduation_requested = true
+			mentor.gesture("behind")
+			return
+		pick -= 1
 	if pick >= offers.size():
 		await say("Then go and practise. Ten while you walk. Zetsu while you sleep.")
 		mentor.gesture("behind")
@@ -622,40 +700,32 @@ func _offer_trials() -> void:
 
 
 ## Trials live in res://scripts/story/trial_<technique>.gd (trial_ken.gd,
-## trial_en.gd, trial_ryu.gd, trial_ko.gd, trial_hatsu.gd): a RefCounted with
-## `func run(director: StoryDirector) -> void` that teaches, tests, and on a
-## pass unlocks the technique (Progress.data.unlock) before returning. A
-## trial that isn't written yet gets the mentor's promise instead.
-const TRIAL_PROMISES := {
-	T.KEN: "Ken: Ren held for as long as you can stand it, so a blow from anywhere meets a wall. (This trial is still being prepared.)",
-	T.SHU: "Shu: Ten for an object. A stick that cuts like a blade, a stone that doesn't shatter. (This trial is still being prepared.)",
-	T.IN: "In: Zetsu for your techniques. What you make can't be seen, unless someone looks with Gyo. (This trial is still being prepared.)",
-	T.EN: "En: stretch your Ten into a sphere and feel what's inside it. (This trial is still being prepared.)",
-	T.HATSU: "Hatsu: an ability that is yours alone. Sit with what you are first. (This trial is still being prepared.)",
-}
-
-
+## trial_en.gd, trial_ryu.gd, trial_ko.gd, trial_hatsu.gd, ...): a RefCounted
+## with `func run(director: StoryDirector) -> void` that teaches, tests, and
+## on a pass unlocks the technique (Progress.data.unlock) before returning.
+## The last one passed opens the graduation.
 func _run_trial(technique: int) -> void:
 	var path := "res://scripts/story/trial_%s.gd" % NenProgress.TECHNIQUE_NAMES[technique].to_lower()
-	if ResourceLoader.exists(path):
-		await load(path).new().run(self)
-		# The finished trial no longer leads; tests look for the next one.
-		if has_meta("lesson"):
-			remove_meta("lesson")
-	else:
-		await say(TRIAL_PROMISES[technique])
+	await load(path).new().run(self)
+	# The finished trial no longer leads; tests look for the next one.
+	if has_meta("lesson"):
+		remove_meta("lesson")
+	if ready_to_graduate(Progress.data) and chapter.attempts == 0 and not chapter.graduated:
+		await StoryChapterGraduation.after_last_trial(self)
+		graduation_requested = true
 
 
 # --- Dialogue -----------------------------------------------------------------------
 
 ## A line from the mentor; returns when the player advances it.
 func say(text: String, speaker := StoryMentor.NAME, kanji := StoryMentor.KANJI) -> void:
+	var id := _run_id
 	# A bark still on its timer would hide this line when it runs out.
 	_bark_left = 0.0
 	ui.dialogue.auto_advance = autoplay
 	ui.dialogue.show_line(speaker, kanji, text)
 	var result: Array = await ui.dialogue.advanced
-	await _halt_if_stopped()
+	await _halt_if_stopped(id)
 	temperament.dialogue(result[0], result[1])
 	ui.dialogue.hide_box()
 
@@ -663,6 +733,7 @@ func say(text: String, speaker := StoryMentor.NAME, kanji := StoryMentor.KANJI) 
 ## A question with answers; returns the index picked. Holds the player still
 ## while choosing (the move keys pick).
 func ask(text: String, options: Array) -> int:
+	var id := _run_id
 	_bark_left = 0.0
 	ui.dialogue.auto_advance = autoplay
 	ui.dialogue.auto_choice = scripted_choices.pop_front() if not scripted_choices.is_empty() else 0
@@ -671,6 +742,7 @@ func ask(text: String, options: Array) -> int:
 	lock_player()
 	ui.dialogue.show_choices(options)
 	var index: int = await ui.dialogue.chosen
+	await _halt_if_stopped(id)
 	ui.dialogue.hide_box()
 	unlock_player()
 	return index
@@ -683,6 +755,7 @@ func bark(text: String, seconds := 3.2) -> void:
 	ui.dialogue.auto_advance = -1.0
 	ui.dialogue.show_line(StoryMentor.NAME, StoryMentor.KANJI, text)
 	_bark_left = seconds
+	_bark_line = ui.dialogue.line_serial
 
 
 ## A wanderer's bout ended (scripts/wanderers/wanderer.gd). `info`: name,
@@ -690,7 +763,7 @@ func bark(text: String, seconds := 3.2) -> void:
 ## they gave the bout, "stopped" = the player was spent, "time"), type,
 ## ability. Oboro remarks on it when near and nothing else is being said.
 func on_wanderer_bout(info: Dictionary) -> void:
-	if mentor == null or player == null or _locked > 0 or has_meta("lesson") or ui == null:
+	if not active or mentor == null or not mentor.visible or player == null or _locked > 0 or has_meta("lesson") or ui == null:
 		return
 	if ui.dialogue.showing or _flat_distance(mentor.global_position, player.global_position) > 40.0:
 		return
@@ -855,6 +928,24 @@ func _update_camera(delta: float) -> void:
 
 # --- World ---------------------------------------------------------------------------
 
+## Puts `node` into the scene for the beat running now; if the story stops
+## first (free training) it is freed with it. Returns `node`.
+func add_prop(node: Node) -> Node:
+	get_tree().current_scene.add_child(node)
+	for i in range(_props.size() - 1, -1, -1):
+		if not is_instance_valid(_props[i]):
+			_props.remove_at(i)
+	_props.append(node)
+	return node
+
+
+func _free_props() -> void:
+	for node in _props:
+		if is_instance_valid(node):
+			node.queue_free()
+	_props.clear()
+
+
 ## Flattens the grass outward from `at` (the vegetation's Ren burst).
 func grass_burst(at: Vector3, strength: float) -> void:
 	var vegetation := get_tree().current_scene.get_node_or_null(^"Vegetation")
@@ -909,7 +1000,9 @@ func _process(delta: float) -> void:
 		player.camera_rig.add_trauma(maxf(0.0, sqrt(_rumble) - trauma))
 	if _bark_left > 0.0:
 		_bark_left -= delta
-		if _bark_left <= 0.0:
+		# Only take down our own remark: someone else (a wanderer) may have
+		# spoken into the shared box since.
+		if _bark_left <= 0.0 and ui.dialogue.line_serial == _bark_line:
 			ui.dialogue.hide_box()
 	if _hud and active:
 		# Cinematics and the focused exercises (their own gauges) hide the HUD.
@@ -984,16 +1077,30 @@ func _end_journey() -> void:
 # --- Helpers -----------------------------------------------------------------------------
 
 func wait(seconds: float) -> void:
+	var id := _run_id
 	await get_tree().create_timer(seconds * pace).timeout
-	await _halt_if_stopped()
+	await _halt_if_stopped(id)
+
+
+## The next rendered frame, for a beat's (or a lesson's) own per-frame loop:
+## a story stopped or restarted meanwhile parks the loop here instead of
+## letting it carry on into the next run.
+func next_frame() -> void:
+	var id := _run_id
+	await get_tree().process_frame
+	await _halt_if_stopped(id)
 
 
 ## A story that was stopped (free training) never resumes: its coroutines park
 ## here at their next wait instead of carrying on with a scene that's gone.
+## The same once a new run has begun since `id` (the run the coroutine
+## belongs to): the dialogue's signals and the timers are shared, and a line
+## of the new run would otherwise wake a stale beat inside it (a stopped
+## beat's say() resuming mid-trial, taking the player and the box over).
 signal _never
 
-func _halt_if_stopped() -> void:
-	if not active:
+func _halt_if_stopped(id := -1) -> void:
+	if not active or (id >= 0 and id != _run_id):
 		await _never
 
 
@@ -1011,11 +1118,12 @@ var _held_actions := {}
 
 ## Waits until `condition` is true (or `timeout` seconds pass).
 func until(condition: Callable, timeout: float) -> void:
+	var id := _run_id
 	var waited := 0.0
 	while not condition.call() and waited < timeout:
 		await get_tree().process_frame
 		waited += get_process_delta_time()
-		if not active:
+		if not active or id != _run_id:
 			await _never
 
 

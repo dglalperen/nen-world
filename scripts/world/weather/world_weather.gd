@@ -43,6 +43,8 @@ var wind := 1.0
 ## 0..1 a gust passing now.
 var gust := 0.0
 var driving := true
+## Multiplayer: a client's weather follows the host's (Net, net_follow).
+var net_following := false
 var _base_wind := 1.0
 var _next_change := 0.0
 var _gust_t := -1.0
@@ -100,12 +102,39 @@ func _ready() -> void:
 
 func _apply_settings() -> void:
 	var settings := get_node_or_null(^"/root/Settings")
+	if net_following:
+		return
 	var mode := int(settings.get(&"weather")) if settings else 0
 	changing = mode == 0
 	if not changing:
 		set_state((mode - 1) as State)
 	elif _next_change <= 0.0:
 		_next_change = _rng.randf_range(150.0, 300.0)
+
+
+## Multiplayer (Net): the host's state and [cloud, rain, mist, wetness].
+## The state is taken over (and eased toward here as on the host); values
+## far off are set, near ones nudged. Gusts stay this machine's own.
+func net_follow(next: int, values: Array) -> void:
+	net_following = true
+	changing = false
+	if next >= 0 and next < State.size() and next != state:
+		set_state(next as State)
+	if values.size() >= 4:
+		var live := [cloud, rain, mist, wetness]
+		for i in 4:
+			var v := clampf(float(values[i]), 0.0, 1.0)
+			live[i] = v if absf(v - float(live[i])) > 0.2 else lerpf(float(live[i]), v, 0.5)
+		cloud = live[0]
+		rain = live[1]
+		mist = live[2]
+		wetness = live[3]
+
+
+func net_follow_end() -> void:
+	if net_following:
+		net_following = false
+		_apply_settings()
 
 
 ## Turns toward `next` (eased; `instant` snaps every value there).

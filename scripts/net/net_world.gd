@@ -43,12 +43,18 @@ var forwarding := 0
 var forward_shown := false
 ## Bytes of the last world message, and counters.
 var last_size := 0
+## Size of the last `_wanderers` packet (logs).
+var wanderers_size := 0
+var _wanderers_sent: Variant = null
+var _wanderers_count := -1
 var sent := 0
 var received := 0
 var dummy_hits_sent := 0
 var dummy_hits_resolved := 0
 var prop_pushes_sent := 0
 
+## Tsumugi and the wanderers' bouts (host-only partners, seen by all).
+var partners := NetPartners.new()
 var dummies: Array[TrainingDummy] = []
 var props: Array[RigidBody3D] = []
 var _scene: Node
@@ -123,8 +129,10 @@ func ensure() -> void:
 			var listener := _on_host_dummy_hit.bind(dummy)
 			dummy.hit_taken.connect(listener)
 			_hit_listeners[dummy] = listener
+	partners.collect(scene)
 	if Net.verbose:
-		print("[net] world: %d dummies, %d props (%s)" % [dummies.size(), props.size(), "host" if Net.is_host else "client"])
+		print("[net] world: %d dummies, %d props, %d partners (%s)" % [dummies.size(), props.size(),
+			partners.tsumugis.size(), "host" if Net.is_host else "client"])
 
 
 static func _under_player(node: Node) -> bool:
@@ -138,6 +146,7 @@ static func _under_player(node: Node) -> bool:
 
 ## Hands everything back (session over).
 func _release() -> void:
+	partners.release()
 	var spawner := _wanderer_spawner() if Net.is_inside_tree() else null
 	if spawner and spawner.has_method(&"net_clear"):
 		spawner.call(&"net_clear")
@@ -184,6 +193,7 @@ func prop(index: int) -> RigidBody3D:
 
 func tick(delta: float) -> void:
 	ensure()
+	partners.tick(delta)
 	if Net.is_host:
 		_clock += delta
 		_refresh += delta
@@ -191,6 +201,7 @@ func tick(delta: float) -> void:
 			_clock = 0.0
 			_send_state(_refresh >= REFRESH)
 			_send_wanderers()
+			partners.send()
 			if _refresh >= REFRESH:
 				_refresh = 0.0
 	else:
@@ -230,15 +241,35 @@ func _send_wanderers() -> void:
 	var spawner := _wanderer_spawner()
 	if spawner == null:
 		return
-	Net._wanderers.rpc(var_to_bytes(spawner.call(&"net_list")))
+	# [net id, seed, archetype, packed state] each; the whole list (a wanderer
+	# missing from it is gone), sent when anything in it changed or every
+	# NetPartners.RESEND s.
+	var list: Array = spawner.call(&"net_list")
+	var packed := PackedByteArray()
+	for entry: Array in list:
+		entry[3] = NetPartners.pack(entry[3])
+		packed.append_array(PackedByteArray([int(entry[0]) & 0xFF]))
+		packed.append_array(entry[3])
+	var now := Time.get_ticks_msec() / 1000.0
+	if not NetPartners.changed(_wanderers_sent, packed, now, 1) and list.size() == _wanderers_count:
+		return
+	_wanderers_sent = [packed, now]
+	_wanderers_count = list.size()
+	var bytes := var_to_bytes(list)
+	wanderers_size = bytes.size()
+	Net._wanderers.rpc(bytes)
 
 
 ## `_wanderers` (client): the host's wanderers, shown as puppets.
 func on_wanderers(bytes: PackedByteArray) -> void:
 	var spawner := _wanderer_spawner()
 	var list: Variant = bytes_to_var(bytes)
-	if spawner and list is Array:
-		spawner.call(&"net_apply", list)
+	if spawner == null or not (list is Array):
+		return
+	for entry: Variant in list:
+		if entry is Array and (entry as Array).size() >= 4 and entry[3] is PackedByteArray:
+			entry[3] = NetPartners.unpack(entry[3])
+	spawner.call(&"net_apply", list)
 
 
 func _wanderer_spawner() -> Node:

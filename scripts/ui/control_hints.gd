@@ -148,7 +148,10 @@ func _compact_items() -> Array:
 		return _with_toggle(items)
 	if _fight_nearby():
 		items.append([s.hint(&"attack"), "strike"])
+		items.append([s.hint(&"heavy_attack"), "heavy"])
 		items.append([_guard_hint(), "guard"])
+		items.append([s.hint(&"dodge"), "step"])
+		items.append([s.hint(&"lock_on"), "lock on"])
 		if _knows(T.KO):
 			items.append(["hold " + s.hint(&"ko"), "Ko"])
 		if _knows(T.KEN):
@@ -217,7 +220,8 @@ func _full_list() -> Array:
 	if _knows(T.SHU): nen.append([_combo(&"shu", &"ten_toggle"), "Shu"])
 	if not nen.is_empty():
 		groups.append(["NEN", nen])
-	var fight: Array = [[s.hint(&"attack"), "strike"], [_guard_hint(), "guard"]]
+	var fight: Array = [[s.hint(&"attack"), "strike"], [s.hint(&"heavy_attack"), "heavy strike"],
+		[_guard_hint(), "guard"], [s.hint(&"dodge"), "aura step (in the air: dash)"], [s.hint(&"lock_on"), "lock on"]]
 	if _knows(T.SHU):
 		fight.append([s.hint(&"interact"), "pick up / set down"])
 		fight.append([_combo(&"throw", &"attack"), "throw"])

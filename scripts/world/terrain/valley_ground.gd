@@ -94,16 +94,33 @@ func _build_valley_floor() -> void:
 	add_child(body)
 
 
+## The foothill collider's heights, a row per worker task (the same values as
+## sampling them one by one).
+static func _bake_foothill_heights() -> PackedFloat32Array:
+	var size := COLLISION_HALF * 2 + 1
+	WorldLayout.height_at(WorldLayout.VALLEY_RADIUS + 1.0, 0.0)
+	var rows: Array = []
+	rows.resize(size)
+	var task := WorkerThreadPool.add_group_task(func(j: int) -> void:
+		var row := PackedFloat32Array()
+		row.resize(size)
+		var z := float(j - COLLISION_HALF)
+		for i in size:
+			row[i] = WorldLayout.height_at(float(i - COLLISION_HALF), z)
+		rows[j] = row, size)
+	WorkerThreadPool.wait_for_group_task_completion(task)
+	var data := PackedFloat32Array()
+	for j in size:
+		data.append_array(rows[j])
+	return data
+
+
 ## Height map collider over the foothills, sampled on the same 1 m grid as
 ## the nearest render chunks.
 func _build_foothill_collision() -> void:
 	var size := COLLISION_HALF * 2 + 1
-	var data := PackedFloat32Array()
-	data.resize(size * size)
-	for j in size:
-		var z := float(j - COLLISION_HALF)
-		for i in size:
-			data[j * size + i] = WorldLayout.height_at(float(i - COLLISION_HALF), z)
+	var data: PackedFloat32Array = GenCache.get_or_make("foothill_heights", _CACHE_SOURCES,
+		func() -> Dictionary: return {"heights": _bake_foothill_heights()}).heights
 	var shape := HeightMapShape3D.new()
 	shape.map_width = size
 	shape.map_depth = size
@@ -173,6 +190,18 @@ func _make_material() -> ShaderMaterial:
 ## The land's heights as a float texture over the whole terrain square (one
 ## texel per HEIGHT_MAP_CELL metres), sampled on worker threads.
 func _height_map() -> ImageTexture:
+	# The same every launch: kept in GenCache (keyed by the scripts it reads).
+	var baked := GenCache.get_or_make("ground_height_map", _CACHE_SOURCES,
+		func() -> Dictionary: return {"image": GenCache.pack_image(_bake_height_map())})
+	return ImageTexture.create_from_image(GenCache.unpack_image(baked.image))
+
+
+## Scripts the ground's generated data depends on (GenCache keys).
+static var _CACHE_SOURCES := PackedStringArray(["res://scripts/world/terrain/valley_ground.gd",
+	"res://scripts/world/world_layout.gd", "res://scripts/world/terrain/terrain_mesher.gd"])
+
+
+static func _bake_height_map() -> Image:
 	var n := HEIGHT_MAP_SIZE
 	var cell := Mesher.ROOT_HALF * 2.0 / n
 	var heights := PackedFloat32Array()
@@ -192,12 +221,17 @@ func _height_map() -> ImageTexture:
 		var row: PackedFloat32Array = rows[j]
 		for i in n:
 			heights[j * n + i] = row[i]
-	var image := Image.create_from_data(n, n, false, Image.FORMAT_RF, heights.to_byte_array())
-	return ImageTexture.create_from_image(image)
+	return Image.create_from_data(n, n, false, Image.FORMAT_RF, heights.to_byte_array())
 
 
 ## Tileable fractal noise for large-scale variation in the ground material.
 static func _macro_noise() -> ImageTexture:
+	var baked := GenCache.get_or_make("ground_macro_noise", PackedStringArray(["res://scripts/world/terrain/valley_ground.gd"]),
+		func() -> Dictionary: return {"image": GenCache.pack_image(_bake_macro_noise())})
+	return ImageTexture.create_from_image(GenCache.unpack_image(baked.image))
+
+
+static func _bake_macro_noise() -> Image:
 	var noise := FastNoiseLite.new()
 	noise.seed = 4242
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -207,4 +241,4 @@ static func _macro_noise() -> ImageTexture:
 	var image := noise.get_seamless_image(512, 512)
 	image.convert(Image.FORMAT_L8)
 	image.generate_mipmaps()
-	return ImageTexture.create_from_image(image)
+	return image

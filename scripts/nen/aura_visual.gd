@@ -108,6 +108,13 @@ var _region_tip := PackedFloat32Array()
 var _sent_root := PackedFloat32Array()
 var _sent_tip := PackedFloat32Array()
 var _shell_materials: Array[ShaderMaterial] = []
+## The shell instances and their layer index (0 .. SHELL_LAYERS - 1).
+var _shells: Array[MeshInstance3D] = []
+var _shell_layer := PackedInt32Array()
+## Settings' aura detail (0 Low .. 3 Ultra): how many shell layers draw and
+## how many wisps peel off.
+var _quality := -1
+var _wisp_scale := 1.0
 var _wisp_material: ParticleProcessMaterial
 var _wisps: Array[GPUParticles3D] = []
 var _wisp_bones: PackedInt32Array = []
@@ -159,6 +166,10 @@ func _ready() -> void:
 	_build_wisps()
 	_build_light()
 	_build_burst_effects()
+	_apply_quality()
+	var settings := get_node_or_null(^"/root/Settings")
+	if settings:
+		settings.changed.connect(_apply_quality)
 	nen.ren_burst.connect(_on_ren_burst)
 	nen.stats_changed.connect(_on_stats_changed)
 	nen.awakened.connect(_on_awakened)
@@ -238,7 +249,7 @@ func _process(delta: float) -> void:
 			var share := minf(presence_of(bone_density(_wisp_bones[i])), 1.3)
 			wisp.emitting = shown * share > 0.08 and in_visibility > 0.2
 			var amount := 0.7 if leaking else 0.08 + output * 0.92 + _unsteady * 0.45
-			wisp.amount_ratio = clampf(amount * share * pow(in_visibility, 1.5), 0.0, 1.0)
+			wisp.amount_ratio = clampf(amount * share * pow(in_visibility, 1.5) * _wisp_scale, 0.0, 1.0)
 			wisp.global_position = bone_position(_wisp_bones[i])
 
 	# A concentrated fist or foot spews dense, churning aura.
@@ -554,7 +565,24 @@ func _build_shells(model: Node) -> void:
 			source.get_parent().add_child(shell)
 			shell.skeleton = shell.get_path_to(skeleton)
 			_shell_materials.append(material)
+			_shells.append(shell)
+			_shell_layer.append(i)
 	_upload_regions()
+
+
+## Aura detail (Settings): High and Ultra draw every shell layer; Medium
+## three, Low two (spread over the same depth, so the shroud keeps its
+## reach and only loses some of its depth), with fewer wisps.
+func _apply_quality() -> void:
+	var level := GraphicsQuality.level(&"aura")
+	if level == _quality:
+		return
+	_quality = level
+	_wisp_scale = GraphicsQuality.aura_wisp_share(level)
+	for k in _shells.size():
+		var slot := GraphicsQuality.aura_shell_slot(_shell_layer[k], SHELL_LAYERS, level)
+		_shells[k].visible = slot >= 0.0
+		_shell_materials[k].set_shader_parameter("layer", maxf(slot, 0.0))
 
 
 func _build_flame() -> void:
@@ -728,6 +756,12 @@ func _build_burst_effects() -> void:
 ## `wisp` 1: a lick of aura smoke (drawn out upward, frayed); 0: a round
 ## soft puff, for dust (see aura_wisp.gdshader).
 static func particle_quad(size: float, energy: float, wisp := 1.0) -> QuadMesh:
+	# (Perf) Never changed once made, so the same one is handed out again:
+	# bursts and hits make these by the dozen. The cache is bounded.
+	var key := Vector3(size, energy, wisp)
+	var cached: QuadMesh = _shared.get(key)
+	if cached:
+		return cached
 	var material := ShaderMaterial.new()
 	material.shader = WISP_SHADER
 	material.set_shader_parameter("energy", energy)
@@ -735,7 +769,19 @@ static func particle_quad(size: float, energy: float, wisp := 1.0) -> QuadMesh:
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * size
 	quad.material = material
+	_share(key, quad)
 	return quad
+
+
+## Read-only resources handed out more than once (particle_quad, the ramps,
+## curve_texture): key -> resource, at most SHARED_MAX of them.
+static var _shared := {}
+const SHARED_MAX := 512
+
+
+static func _share(key: Variant, resource: Resource) -> void:
+	if _shared.size() < SHARED_MAX:
+		_shared[key] = resource
 
 
 ## Long soft streak for a lick of aura (aura_lick.gdshader); needs a process
@@ -805,6 +851,8 @@ static func focus_process_material() -> ParticleProcessMaterial:
 
 ## A lick's life: eases in, holds briefly, thins away slowly.
 static func lick_ramp() -> GradientTexture1D:
+	if _shared.has(&"lick_ramp"):
+		return _shared[&"lick_ramp"]
 	var gradient := Gradient.new()
 	gradient.set_color(0, Color(1, 1, 1, 0))
 	gradient.set_color(1, Color(1, 1, 1, 0))
@@ -812,11 +860,14 @@ static func lick_ramp() -> GradientTexture1D:
 	gradient.add_point(0.55, Color(1, 1, 1, 0.55))
 	var texture := GradientTexture1D.new()
 	texture.gradient = gradient
+	_share(&"lick_ramp", texture)
 	return texture
 
 
 ## Fade in quickly, hold, fade out: the usual life of a puff of aura.
 static func fade_ramp() -> GradientTexture1D:
+	if _shared.has(&"fade_ramp"):
+		return _shared[&"fade_ramp"]
 	var gradient := Gradient.new()
 	gradient.set_color(0, Color(1, 1, 1, 0))
 	gradient.set_color(1, Color(1, 1, 1, 0))
@@ -824,15 +875,20 @@ static func fade_ramp() -> GradientTexture1D:
 	gradient.add_point(0.6, Color(1, 1, 1, 0.6))
 	var texture := GradientTexture1D.new()
 	texture.gradient = gradient
+	_share(&"fade_ramp", texture)
 	return texture
 
 
 static func curve_texture(points: Array) -> CurveTexture:
+	var key := var_to_bytes(points)
+	if _shared.has(key):
+		return _shared[key]
 	var curve := Curve.new()
 	for p: Vector2 in points:
 		curve.add_point(p)
 	var texture := CurveTexture.new()
 	texture.curve = curve
+	_share(key, texture)
 	return texture
 
 

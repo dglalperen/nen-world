@@ -57,6 +57,27 @@ func setup(model: Node3D) -> void:
 	_build_wisps()
 	_build_light()
 	_build_burst()
+	_apply_quality()
+	var settings := get_node_or_null(^"/root/Settings")
+	if settings and settings.has_signal(&"changed"):
+		settings.connect(&"changed", _apply_quality)
+
+
+## Aura detail (GraphicsQuality): which shell layers draw, at which depth,
+## and the wisps' share. Re-applied when the settings change.
+var _shell_slots := PackedFloat32Array()
+var _wisp_share := 1.0
+
+
+func _apply_quality() -> void:
+	var level := GraphicsQuality.level(&"aura")
+	_shell_slots.resize(_shells.size())
+	for k in _shells.size():
+		var slot := GraphicsQuality.aura_shell_slot(k % SHELL_LAYERS, SHELL_LAYERS, level)
+		_shell_slots[k] = slot
+		if slot >= 0.0:
+			_shell_materials[k].set_shader_parameter("layer", slot)
+	_wisp_share = GraphicsQuality.aura_wisp_share(level)
 
 
 ## The pressure wave of a Ren burst at `strength` 0..1.
@@ -83,7 +104,7 @@ func _process(delta: float) -> void:
 	var shown := _shown + _boost
 	var visible_aura := _sight_shown > 0.01
 	for i in _shells.size():
-		_shells[i].visible = visible_aura
+		_shells[i].visible = visible_aura and (i >= _shell_slots.size() or _shell_slots[i] >= 0.0)
 	if visible_aura:
 		for material in _shell_materials:
 			material.set_shader_parameter("intensity", shown)
@@ -102,7 +123,7 @@ func _process(delta: float) -> void:
 	for i in _wisps.size():
 		var wisp := _wisps[i]
 		wisp.emitting = visible_aura and shown > 0.08
-		wisp.amount_ratio = clampf(0.08 + output * 0.92, 0.0, 1.0)
+		wisp.amount_ratio = clampf(0.08 + output * 0.92, 0.0, 1.0) * _wisp_share
 		wisp.global_position = _bone_position(_wisp_bones[i])
 	_light.light_energy = maxf(0.0, shown - 0.8) * 0.7 * _sight_shown
 	_light.global_position = _bone_position(_wisp_bones[1])

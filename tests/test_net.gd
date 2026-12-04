@@ -239,6 +239,7 @@ func _test_clock_offset() -> void:
 	_check(absf(lost.offset_ms - 320.0) <= lost.delay_ms * 0.5, "a sender clock jump is followed to within jitter range in ~15 snapshots (%.0f)" % lost.offset_ms)
 	# Playback slews to a new estimate instead of hopping.
 	var slew := SnapshotBuffer.new()
+	slew.adaptive = false # The offset's own slew, without the jitter buffer moving too.
 	slew.push(_moving(1000.0, 0.0), 1020.0)
 	var r0 := slew.render_time(2000.0)
 	slew.push(_moving(1033.0, 0.0), 1033.0) # 40 ms quicker transit: estimate drops ~20 ms

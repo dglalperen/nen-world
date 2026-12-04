@@ -11,6 +11,13 @@ extends SkeletonModifier3D
 ## rotation is applied around the bone's current (already posed) orientation.
 ## Arms in the combat poses are placed with a two-bone IK (shoulder, elbow,
 ## wrist) that keeps the elbow a true hinge and rolls the forearm for the fist.
+##
+## Movement and reaction layers (ReactionPoses): landing compression, the
+## aura step (dodge) and the air dash, the forward roll off a hard landing,
+## being knocked down and getting up, sprint form, the lead into a turn and
+## the flinch of a blow. Arm goals in front of the body are pushed out by the
+## dressed girth (CharacterDresser.appearance_scale) so a wide build's
+## forearms clear its chest.
 
 const PREFIX := "mixamorig_"
 const FINGERS := ["Index", "Middle", "Ring", "Pinky"]
@@ -46,6 +53,35 @@ var strike_move: StrikeMove = null
 var strike_time := 0.0
 var strike_aim := 4.0
 
+## Movement and reactions. All 0..1 so a multiplayer snapshot can carry them
+## (see NET_KEYS); the player sets them every frame, a puppet copies them.
+## Landing compression (already a spring on the player's side).
+var land := 0.0
+## Aura step: weight, and its direction relative to facing as a fraction of
+## a turn (0 = forward, 0.25 = to the left, 0.5 = back, 0.75 = right).
+var dodge := 0.0
+var dodge_dir := 0.5
+## Air dash tuck.
+var air_dash := 0.0
+## Forward roll progress (0 and 1 = not rolling).
+var roll := 0.0
+## Knockdown: `fall` 0 standing -> 1 lying on the back; `rise` 0 -> 1 back up.
+var fall := 0.0
+var rise := 0.0
+## Sprint form (deeper lean, driven arms).
+var sprint := 0.0
+## Not synced (local feel only): turn lead (-1..1, + = turning left) and the
+## flinch springs (degrees: pitch, roll, yaw) with the head snap.
+var turn := 0.0
+## Head and chest turned toward something off to the side (deg, + = left),
+## e.g. a locked-on target while running past it.
+var look_yaw := 0.0
+var flinch := Vector3.ZERO
+var head_snap := 0.0
+## Dressed girth (CharacterDresser.appearance_scale), refreshed now and then.
+var girth := 1.0
+const NET_KEYS := ["land", "dodge", "dodge_dir", "air_dash", "roll", "fall", "rise", "sprint"]
+
 ## Knuckle positions (skeleton space, after all layers) of the left and right
 ## fist, recorded each update. Skeleton3D only exposes the posed result while
 ## the modifiers run, so hit detection reads it from here.
@@ -71,6 +107,11 @@ var _overlay_crouch := 0.0
 var _frame: CombatPose.Frame
 var _hip_offset := Vector3.ZERO
 var _crouch := 0.0
+## Hips joint height above the soles in the rest pose (skeleton units, cm).
+var _hips_height := 100.0
+var _girth_check := 0.0
+## Weight of the full-body reactions (roll, knockdown) that own the arms.
+var _body_takeover := 0.0
 
 
 func _validate_bone_names() -> void:
@@ -84,14 +125,20 @@ func _process_modification_with_delta(delta: float) -> void:
 	if _bones.is_empty():
 		_cache_bones(skeleton)
 	_time += delta
+	_girth_check -= delta
+	if _girth_check <= 0.0:
+		_girth_check = 1.0
+		girth = CharacterDresser.appearance_scale(skeleton)
 	_smooth_weights(delta)
 	_ops.clear()
+	_overlay_crouch = 0.0
+	_body_takeover = ReactionPoses.takeover(roll, fall, rise)
 	_frame = _combat_frame()
 	_layer_breathing(delta)
 	_layer_stances()
 	_layer_combat_body(_frame.body)
 	_layer_tremble(_frame.body.tremble)
-	_overlay_crouch = 0.0
+	_layer_motion()
 	for overlay in _overlays:
 		if overlay.is_valid():
 			overlay.call(self, delta)
@@ -123,7 +170,7 @@ func _smooth_weights(delta: float) -> void:
 func _combat_frame() -> CombatPose.Frame:
 	# Hanging owns the arms: a guard or strike that is still fading out must
 	# not pull the hands off the ledge.
-	var free_arms: float = 1.0 - clampf(_weights.hang, 0.0, 1.0)
+	var free_arms: float = (1.0 - clampf(_weights.hang, 0.0, 1.0)) * (1.0 - _body_takeover)
 	var f := CombatPose.stance(_weights.fight * free_arms, _weights.guard * free_arms, _weights.ko * free_arms,
 		_weights.ko_charge * free_arms, _weights.en, _weights.en_open, _weights.gyo)
 	if strike_move != null:
@@ -234,6 +281,22 @@ func _layer_combat_body(body: CombatPose.Body) -> void:
 	_hip_offset = body.shift
 
 
+## Movement and reaction layers (see the fields): ReactionPoses writes them
+## through the overlay API, so the sparring partner can share them.
+func _layer_motion() -> void:
+	var still: float = _weights.stationary
+	ReactionPoses.landing(self, land, still)
+	ReactionPoses.sprint_form(self, sprint)
+	ReactionPoses.turn_lead(self, turn * still)
+	ReactionPoses.look(self, look_yaw * (1.0 - _body_takeover))
+	ReactionPoses.step(self, dodge, dodge_dir * TAU)
+	ReactionPoses.air_dash(self, air_dash)
+	ReactionPoses.roll(self, roll)
+	ReactionPoses.knockdown(self, fall, rise)
+	if absf(flinch.x) + absf(flinch.y) + absf(flinch.z) + absf(head_snap) > 0.05:
+		OpponentPoses.flinch(self, flinch.x, flinch.y, flinch.z, head_snap)
+
+
 func _layer_overlay_crouch() -> void:
 	if _overlay_crouch <= 0.0:
 		return
@@ -294,7 +357,7 @@ func _solve_arm(skeleton: Skeleton3D, side: int, goal: CombatPose.Arm) -> void:
 	var l1 := shoulder.distance_to(elbow_now)
 	var l2 := elbow_now.distance_to(skeleton.get_bone_global_pose(hand).origin)
 
-	var offset := goal.offset * mirror
+	var offset := _girth_clear(goal.offset) * mirror
 	var tr: float = _frame.body.tremble
 	if tr > 0.001:
 		offset += Vector3(sin(_time * 43.0 + side), sin(_time * 57.0 + 2.0 * side), sin(_time * 39.0)) * 0.9 * tr
@@ -325,6 +388,17 @@ func _solve_arm(skeleton: Skeleton3D, side: int, goal: CombatPose.Arm) -> void:
 	var hand_local := Quaternion(Vector3.RIGHT, deg_to_rad(goal.pron * (1.0 - FOREARM_ROLL_SHARE))) \
 		* Quaternion(Vector3.BACK, deg_to_rad(goal.wrist * sgn))
 	skeleton.set_bone_pose_rotation(hand, skeleton.get_bone_pose_rotation(hand).slerp(hand_local, w).normalized())
+
+
+## A wide build (girth above 1) needs its hands further out and forward to
+## clear the chest: goals in front of the torso are pushed by the extra bulk.
+## Mirrored frame (cm): +x outward, +z forward.
+func _girth_clear(offset: Vector3) -> Vector3:
+	var extra := clampf(girth - 1.0, -0.1, 0.4)
+	if absf(extra) < 0.005:
+		return offset
+	var in_front := clampf(offset.z / 18.0, 0.0, 1.0) * clampf((offset.y + 40.0) / 25.0, 0.0, 1.0)
+	return offset + Vector3(16.0, 2.0, 20.0) * extra * in_front
 
 
 ## Blends `bone` toward a skeleton-space rotation by weight `w`.
@@ -382,6 +456,27 @@ func add_crouch(degrees: float) -> void:
 	_overlay_crouch += maxf(0.0, degrees)
 
 
+## For overlays: moves the hips joint by `cm` (skeleton space: +x left, +y up,
+## +z forward), on top of the stance's own shift. Requests add up.
+func add_hip_shift(cm: Vector3) -> void:
+	_hip_offset += cm
+
+
+## For overlays: bends one leg without lowering the hips (add_crouch lowers
+## them to keep the feet planted; a body lying or rolling has no planted feet).
+## Thigh forward by `thigh` degrees, the knee folds by `knee`, the foot by `foot`.
+func add_leg_bend(side: int, thigh: float, knee: float, foot: float) -> void:
+	var prefix := "Left" if side == 0 else "Right"
+	_add(prefix + "UpLeg", Vector3.RIGHT, -thigh)
+	_add(prefix + "Leg", Vector3.RIGHT, knee)
+	_add(prefix + "Foot", Vector3.RIGHT, foot)
+
+
+## Height of the hips joint above the soles when standing (skeleton units).
+var hips_height: float:
+	get: return _hips_height
+
+
 ## For overlays: rotates a bone ("Spine1", "LeftArm", ... without the mixamorig_
 ## prefix) by `degrees` around a skeleton-space axis (+X = character's left,
 ## +Y up, +Z forward), on top of everything layered so far this frame.
@@ -420,3 +515,9 @@ func _cache_bones(skeleton: Skeleton3D) -> void:
 	var ankle: int = _bones.get("LeftFoot", -1)
 	if knee >= 0 and ankle >= 0:
 		_leg_length = skeleton.get_bone_rest(knee).origin.length() + skeleton.get_bone_rest(ankle).origin.length()
+	var hips: int = _bones.get("Hips", -1)
+	var toe: int = _bones.get("LeftToe_End", _bones.get("LeftToeBase", -1))
+	if hips >= 0:
+		var hip_y := skeleton.get_bone_global_rest(hips).origin.y
+		var sole_y := skeleton.get_bone_global_rest(toe).origin.y if toe >= 0 else 0.0
+		_hips_height = maxf(hip_y - minf(sole_y, 0.0), 40.0)

@@ -18,7 +18,7 @@ func run(t) -> void:
 	# Host from the panel: the title closes into free training, then Net hosts.
 	var panel := start.find_children("*", "NetPanel", true, false)[0] as NetPanel
 	panel._host_port.text = "24712"
-	panel._name.text = "Gon"
+	panel._name.text = "Haru"
 	panel._on_host()
 	await t.wait(1.6)
 	t.log_line("after host: state=%d sandbox=%s roster=%s start_screen=%s" % [Net.state, Progress.data.sandbox,
@@ -42,7 +42,7 @@ func run(t) -> void:
 	menu._show_page(menu.PAGES.find("Multiplayer"))
 	await t.wait(0.4)
 	await t.shot("n05_menu_gated")
-	t.log_line("gated host refused: %s" % (Net.host(24712, "Gon") != OK))
+	t.log_line("gated host refused: %s" % (Net.host(24712, "Haru") != OK))
 	menu.close()
 	Progress.start_free_training()
 	await t.wait(0.5)

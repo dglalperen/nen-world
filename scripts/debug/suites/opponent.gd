@@ -274,7 +274,9 @@ func _yield() -> void:
 	t.press_once("attack")
 	await t.wait(0.25)
 	t.press_once("attack")
-	await t.wait_until(func() -> bool: return partner.phase == SparringPartner.Phase.YIELDING, 2.0)
+	# A blow hard enough floors her first: she yields once she's back up.
+	var floor_time := SparringPartner.DOWN_FALL + SparringPartner.DOWN_LIE + SparringPartner.DOWN_RISE
+	await t.wait_until(func() -> bool: return partner.phase == SparringPartner.Phase.YIELDING, 2.0 + floor_time)
 	_check("it yields at low health", partner.phase == SparringPartner.Phase.YIELDING, "health %.0f" % partner.health)
 	await t.wait(0.7)
 	await t.shot("op40_yield_banner")

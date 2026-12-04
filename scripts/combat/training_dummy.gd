@@ -1159,28 +1159,44 @@ func _draw_spring() -> void:
 		points.append(center + Vector3(0, PIVOT_Y, 0) + Basis(q) * Vector3(cos(phi), 0, sin(phi)) * COIL_R)
 	_spring_mesh.clear_surfaces()
 	_spring_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	var rings: Array[PackedVector3Array] = []
-	var normals: Array[PackedVector3Array] = []
+	# (Perf: rings flattened to ring * SIDES + side, and each quad's six corners
+	# written out directly: no arrays built per corner. Same triangles.)
+	var cos_a: Array[float] = []
+	var sin_a: Array[float] = []
+	for k in SIDES:
+		var a := TAU * k / SIDES
+		cos_a.append(cos(a))
+		sin_a.append(sin(a))
+	var rings := PackedVector3Array()
+	rings.resize(count * SIDES)
+	var normals := PackedVector3Array()
+	normals.resize(count * SIDES)
 	for i in count:
 		var tangent := (points[mini(i + 1, count - 1)] - points[maxi(i - 1, 0)]).normalized()
 		var radial := (points[i] - centers[i]).normalized()
 		var n := (radial - tangent * radial.dot(tangent)).normalized()
 		var b := tangent.cross(n)
-		var ring := PackedVector3Array()
-		var ring_n := PackedVector3Array()
 		for k in SIDES:
-			var a := TAU * k / SIDES
-			var dir := n * cos(a) + b * sin(a)
-			ring.append(points[i] + dir * WIRE_R)
-			ring_n.append(dir)
-		rings.append(ring)
-		normals.append(ring_n)
+			var dir := n * cos_a[k] + b * sin_a[k]
+			rings[i * SIDES + k] = points[i] + dir * WIRE_R
+			normals[i * SIDES + k] = dir
 	for i in count - 1:
+		var r0 := i * SIDES
+		var r1 := r0 + SIDES
 		for k in SIDES:
 			var k2 := (k + 1) % SIDES
-			for idx: Array in [[i, k], [i + 1, k], [i + 1, k2], [i, k], [i + 1, k2], [i, k2]]:
-				_spring_mesh.surface_set_normal(normals[idx[0]][idx[1]])
-				_spring_mesh.surface_add_vertex(rings[idx[0]][idx[1]])
+			_spring_mesh.surface_set_normal(normals[r0 + k])
+			_spring_mesh.surface_add_vertex(rings[r0 + k])
+			_spring_mesh.surface_set_normal(normals[r1 + k])
+			_spring_mesh.surface_add_vertex(rings[r1 + k])
+			_spring_mesh.surface_set_normal(normals[r1 + k2])
+			_spring_mesh.surface_add_vertex(rings[r1 + k2])
+			_spring_mesh.surface_set_normal(normals[r0 + k])
+			_spring_mesh.surface_add_vertex(rings[r0 + k])
+			_spring_mesh.surface_set_normal(normals[r1 + k2])
+			_spring_mesh.surface_add_vertex(rings[r1 + k2])
+			_spring_mesh.surface_set_normal(normals[r0 + k2])
+			_spring_mesh.surface_add_vertex(rings[r0 + k2])
 	_spring_mesh.surface_end()
 
 

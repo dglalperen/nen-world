@@ -583,6 +583,20 @@ func _physics_process(delta: float) -> void:
 	_time += delta
 	_step_nen(delta)
 	var fx := NenEffects.find(self)
+	if _down_t >= 0.0:
+		_step_down(delta)
+	else:
+		_step_phase(delta)
+	_step_held(fx, delta)
+	# Slowed: tells and blows come slower too, not only the feet.
+	_step_act(delta * (lerpf(1.0, fx.speed_scale(), 0.6) if fx and fx.can_act() else 1.0))
+	hatsu.tick(delta)
+	_move_body(delta)
+	_step_body(delta)
+	_update_prompt()
+
+
+func _step_phase(delta: float) -> void:
 	match phase:
 		Phase.WAITING:
 			_step_waiting(delta)
@@ -596,13 +610,6 @@ func _physics_process(delta: float) -> void:
 			pass # Its own steps (see _yield).
 		_:
 			_wish = Vector3.ZERO
-	_step_held(fx, delta)
-	# Slowed: tells and blows come slower too, not only the feet.
-	_step_act(delta * (lerpf(1.0, fx.speed_scale(), 0.6) if fx and fx.can_act() else 1.0))
-	hatsu.tick(delta)
-	_move_body(delta)
-	_step_body(delta)
-	_update_prompt()
 
 
 ## While Nen holds it (stunned, fully bound, taken over): no blows, no
@@ -899,6 +906,8 @@ func _move_body(delta: float) -> void:
 	var accel := 9.0 if fighting else 6.0
 	if act == Act.STAGGER or act == Act.SLIP:
 		accel = 5.0
+	if _down_t >= 0.0:
+		accel = 6.0 if _down_t > DOWN_FALL else 3.5 # A slide on the back.
 	var wish := _wish
 	var fx := NenEffects.find(self)
 	if fx:
@@ -945,7 +954,7 @@ func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
 			_strike = _jab_move()
 		Move.HEAVY:
 			_limb = R.RIGHT_ARM
-			_strike = _heavy_move()
+			_strike = _heavy_move(_ko)
 		Move.KICK:
 			_limb = R.RIGHT_LEG
 			_strike = null
@@ -978,7 +987,10 @@ func _jab_move() -> StrikeMove:
 	return m
 
 
-func _heavy_move() -> StrikeMove:
+## The heavy's timing (built on the Ko's). Only a charged one (`ko`) keeps
+## the Ko's knockdown; a plain heavy floors the player only as hard as any
+## blow would (PlayerCombat.knockdown_damage), or every clean one would.
+func _heavy_move(ko := false) -> StrikeMove:
 	var m := StrikeMove.ko()
 	m.windup = 0.1
 	m.extend = 0.12
@@ -987,6 +999,8 @@ func _heavy_move() -> StrikeMove:
 	m.lunge_speed = 2.4
 	m.damage = DAMAGE[Move.HEAVY]
 	m.impulse = IMPULSE[Move.HEAVY]
+	if not ko:
+		m.knockdown_damage = 0.0
 	return m
 
 
@@ -1040,6 +1054,71 @@ func _step_act(delta: float) -> void:
 
 
 var _stagger_time := 0.3
+
+# --- Knockdown (shared look: ReactionPoses via ProceduralPose.fall / rise) ----------
+
+## Falling, lying and getting up (s).
+const DOWN_FALL := 0.55
+const DOWN_LIE := 1.1
+const DOWN_RISE := 0.85
+## Seconds since a knockdown (-1 = on her feet).
+var _down_t := -1.0
+var _down_thud := false
+var _down_dust := 0.0
+
+var is_floored: bool:
+	get: return _down_t >= 0.0
+
+
+## Floored by a heavy blow: everything stops, she falls away from it, slides,
+## lies a moment and gets up into her stance.
+func _knock_down(push: Vector3) -> void:
+	if _down_t >= 0.0:
+		return
+	if act == Act.STRIKE and _move == Move.KICK:
+		_plant_kick()
+	_cancel_move()
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = DOWN_FALL + DOWN_LIE + DOWN_RISE
+	_down_t = 0.0
+	_down_thud = false
+	var flat := Vector3(push.x, 0.0, push.z).limit_length(5.0)
+	if flat.length_squared() > 0.01:
+		facing = atan2(-flat.x, -flat.z)
+		visual.rotation.y = facing
+	velocity = Vector3(flat.x, velocity.y, flat.z)
+
+
+func _step_down(delta: float) -> void:
+	_down_t += delta
+	_wish = Vector3.ZERO
+	var fall := clampf(_down_t / DOWN_FALL, 0.0, 1.0)
+	if fall >= 0.72 and not _down_thud:
+		_down_thud = true
+		FeelFx.dust(get_tree().current_scene, global_position - visual.global_basis.z * 0.6, velocity, 1.0)
+		Sfx.play_at(FOLEY + "body/thump", global_position, &"Body", -4.0)
+	var slide := Vector3(velocity.x, 0.0, velocity.z)
+	_down_dust -= delta
+	if slide.length() > 2.0 and _down_dust <= 0.0 and fall > 0.4:
+		_down_dust = 0.08
+		FeelFx.dust(get_tree().current_scene, global_position, slide, clampf(slide.length() / 8.0, 0.2, 0.6))
+	if _down_t >= DOWN_FALL + DOWN_LIE + DOWN_RISE:
+		_down_t = -1.0
+		act = Act.NONE
+		_act_time = 0.0
+		_release_ryu()
+		if in_bout and phase == Phase.FIGHTING and health <= profile.max_health * profile.yield_at:
+			_yield()
+
+
+## [fall, rise] of the knockdown right now, for the pose.
+func _down_pose() -> Vector2:
+	if _down_t < 0.0:
+		return Vector2.ZERO
+	var fall := clampf(_down_t / DOWN_FALL, 0.0, 1.0)
+	var rise := clampf((_down_t - DOWN_FALL - DOWN_LIE) / DOWN_RISE, 0.0, 1.0)
+	return Vector2(fall, rise)
 
 
 func _commit() -> void:
@@ -1702,6 +1781,8 @@ func make_card(outcome: String) -> Dictionary:
 ## Resolves a blow against the region it touched, the same rule as the player:
 ## a raised guard facing the blow catches head and body shots on the forearm.
 func take_strike(strike: Strike) -> DamageModel.Result:
+	if _down_t >= DOWN_FALL * 0.6:
+		return DamageModel.Result.new() # Down: nobody hits a body on the floor here.
 	var region := region_at(strike.point)
 	var blocked := false
 	var forward := visual.global_basis.z
@@ -1718,9 +1799,10 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	if phase != Phase.YIELDING:
 		health = maxf(0.0, health - result.damage)
 	# Cocoon lying in wait answers the blow.
+	var riposte := false
 	if hatsu and phase == Phase.FIGHTING:
 		var attacker := strike.attacker as Node3D if strike.attacker is Node3D else opponent
-		hatsu.on_struck(attacker)
+		riposte = hatsu.on_struck(attacker)
 	if result.damage > 9.0 and phase == Phase.FIGHTING:
 		barks.say(&"hit_hard")
 	_regen_wait = 3.0
@@ -1730,8 +1812,13 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 		extra = "KO"
 	DamageNumber.spawn(get_tree().current_scene, strike.point, result, extra)
 	_react(strike, result)
+	# A blow that springs her Riposte doesn't floor her: she was braced for
+	# it, and the pool blooms round her feet with the striker still in it
+	# (floored, she'd slide off and carry it away from them).
+	if not riposte and Strike.floors(strike, result, 24.0) and (phase == Phase.FIGHTING or phase == Phase.DRILL or phase == Phase.WAITING):
+		_knock_down(strike.direction * maxf(strike.impulse / BODY_MASS, 3.5))
 	hit_taken.emit(result)
-	if in_bout and phase == Phase.FIGHTING and health <= profile.max_health * profile.yield_at:
+	if in_bout and phase == Phase.FIGHTING and health <= profile.max_health * profile.yield_at and _down_t < 0.0:
 		_yield()
 	return result
 
@@ -1784,6 +1871,8 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 			_hip_push.y -= 2.5 * force
 	var push := strike.direction * strike.impulse / BODY_MASS
 	velocity += Vector3(push.x, 0.0, push.z) * (0.6 if result.blocked else 1.0)
+	if push.length() > 1.6 and is_inside_tree():
+		FeelFx.dust(get_tree().current_scene, global_position, push, clampf(push.length() / 6.0, 0.2, 0.6))
 	footwork.urgency = 1.8
 	if not result.blocked and result.damage > 7.0 and act != Act.STAGGER:
 		if act == Act.STRIKE and _move == Move.KICK:
@@ -1954,6 +2043,19 @@ func _step_body(delta: float) -> void:
 	shift += Vector3(0, 0, -4.0 * _coil) + Vector3(2.5, 0, 2.0) * _w.tell_kick
 	_hip_push = _hip_push.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * delta))
 	legs.hip_shift = shift + _hip_push
+	# Floored: the reaction layers own the body; feet and stance let go.
+	var down := _down_pose()
+	pose.fall = down.x
+	pose.rise = down.y
+	if down.x > 0.0:
+		var keep := 1.0 - ReactionPoses.takeover(0.0, down.x, down.y)
+		legs.weights[0] *= keep
+		legs.weights[1] *= keep
+		legs.hip_shift *= keep
+		pose.fight *= keep
+		pose.guard *= keep
+		pose.strike_move = null
+		pose.ko = 0.0
 
 	# Flinch springs (degrees).
 	var k := 260.0
@@ -2122,6 +2224,9 @@ func _update_prompt() -> void:
 		_prompt.visible = show
 		if show:
 			_prompt.text = _prompt_text()
+	# A parting line still showing goes up over the prompt, not through it.
+	if barks:
+		barks.lift = 0.26 if show else 0.0
 
 
 func _prompt_text() -> String:

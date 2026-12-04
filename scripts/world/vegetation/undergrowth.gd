@@ -106,4 +106,16 @@ func _batch(mesh: Mesh, xforms: Array, material: Material, range_end: float, sha
 	node.visibility_range_end_margin = 4.0
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	node.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	node.set_meta(&"range", range_end)
 	add_child(node)
+
+
+## Vegetation quality (Settings, 0 Low .. 3 Ultra): how far the ferns and
+## deadwood reach. High is as built.
+func apply_quality(level: int) -> void:
+	var reach: float = [0.6, 0.8, 1.0, 1.3][clampi(level, 0, 3)]
+	for node in get_children():
+		if node is GeometryInstance3D:
+			if not node.has_meta(&"range"):
+				node.set_meta(&"range", (node as GeometryInstance3D).visibility_range_end)
+			(node as GeometryInstance3D).visibility_range_end = float(node.get_meta(&"range")) * reach

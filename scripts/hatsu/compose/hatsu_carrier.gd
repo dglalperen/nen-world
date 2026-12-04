@@ -84,6 +84,65 @@ func on_concealment_changed() -> void:
 	pass
 
 
+# --- Aim of another user (net, AI) ------------------------------------------------
+
+## Meta on a user holding its aim override (see set_aim_override).
+const AIM_META := &"hatsu_aim_override"
+
+
+## Gives `user` its own aim for every carrier it drives: `aim` is a
+## Callable(from: Vector3) -> Vector3 returning a unit direction from `from`
+## (a remote player's synced yaw and pitch, an AI's target). Carriers use it
+## instead of the local camera (EmissionHands.aim_from / face_aim,
+## EcCarrier.aim_ray, the puppet's look). An empty Callable clears it. It
+## wins over the duck-typed hatsu_aim() / hatsu_aim_ray() of a partner.
+static func set_aim_override(user: Node, aim: Callable) -> void:
+	if user == null:
+		return
+	if aim.is_valid():
+		user.set_meta(AIM_META, aim)
+	elif user.has_meta(AIM_META):
+		user.remove_meta(AIM_META)
+
+
+## `user`'s aim override (an invalid Callable if none).
+static func aim_override(user: Object) -> Callable:
+	if user and user.has_meta(AIM_META):
+		var aim: Variant = user.get_meta(AIM_META)
+		if aim is Callable and (aim as Callable).is_valid():
+			return aim
+	return Callable()
+
+
+## Where `user` aims from `from` when it isn't the local camera's to say:
+## its override, else its own hatsu_aim(); Vector3.ZERO if neither (then the
+## caller uses the camera).
+static func user_aim(user: Node, from: Vector3) -> Vector3:
+	var aim := aim_override(user)
+	if aim.is_valid():
+		var d: Variant = aim.call(from)
+		if d is Vector3 and (d as Vector3).length_squared() > 1e-6:
+			return (d as Vector3).normalized()
+	if user and user.has_method(&"hatsu_aim"):
+		return user.call(&"hatsu_aim", from)
+	return Vector3.ZERO
+
+
+## Which way `user` looks (unit): its own aim from the chest if it has one,
+## else the local camera, else its body's forward.
+static func user_look(user: Node3D) -> Vector3:
+	if user == null:
+		return Vector3.FORWARD
+	var own := user_aim(user, user.global_position + Vector3.UP * 1.4)
+	if own != Vector3.ZERO:
+		return own
+	var camera := user.get_viewport().get_camera_3d() if user.is_inside_tree() else null
+	if camera:
+		return -camera.global_basis.z
+	var body: Variant = user.get(&"visual")
+	return (body as Node3D).global_basis.z if body is Node3D else user.global_basis.z
+
+
 ## The user's PlayerCombat (null for a user without one, such as the
 ## sparring partner). Carriers that only need it for feel (hit stop) go
 ## through this rather than player.combat.

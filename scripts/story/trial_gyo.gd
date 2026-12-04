@@ -44,7 +44,6 @@ func run(director: StoryDirector) -> void:
 	await d.say("Aura can be hidden. It's called In — a thinned-out Zetsu for your aura alone. Most people walk past half the world because of it.")
 	await d.say("Gather some aura in your eyes and you'll see it. That's Gyo: {gyo}. Press it again to let go.")
 	await d.say("I'll write a number in the air. Read it. Quickly — I'm not patient, and neither is hidden aura.")
-	var tree := d.get_tree()
 	var passed := false
 	var attempt := 0
 	while not passed:
@@ -56,7 +55,7 @@ func run(director: StoryDirector) -> void:
 		d.ui.gauges.rounds_ok.clear()
 		for round in SHOW_TIMES.size():
 			var value := _pick_number(round, attempt)
-			await _write(value, SHOW_TIMES[round], tree)
+			await _write(value, SHOW_TIMES[round])
 			var options := _options(value)
 			var answer := await d.ask("What did I write?", options)
 			var ok: bool = options[answer] == str(value)
@@ -114,14 +113,14 @@ func _options(value: int) -> Array:
 
 ## The mentor writes `value` with a fingertip of hidden aura, and it hangs in
 ## the air for `seconds`.
-func _write(value: int, seconds: float, tree: SceneTree) -> void:
+func _write(value: int, seconds: float) -> void:
 	var mentor := d.mentor
 	var nen := d.nen
 	mentor.gesture("write")
 	d.ui.prompt("" if nen.flow.gyo else "{gyo} Gyo — aura into your eyes")
 	var t := 0.0
 	while t < 1.5:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		t += delta
 		_read_gyo()
@@ -145,13 +144,13 @@ func _write(value: int, seconds: float, tree: SceneTree) -> void:
 		var mentor_x := camera.unproject_position(mentor.global_position + Vector3.UP * 1.4).x
 		var player_x := camera.unproject_position(d.player.global_position + Vector3.UP * 1.4).x
 		at += side.normalized() * (0.8 if mentor_x >= player_x else -0.8)
-	d.get_tree().current_scene.add_child(digit)
+	d.add_prop(digit)
 	digit.global_position = at
 	digit.global_basis = Basis.looking_at(-to_player.normalized(), Vector3.UP)
 	showing = str(value)
 	t = 0.0
 	while t < seconds:
-		await tree.process_frame
+		await d.next_frame()
 		t += d.get_process_delta_time()
 		_read_gyo()
 		d.ui.gauges.countdown = 1.0 - t / seconds

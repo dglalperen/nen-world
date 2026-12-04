@@ -80,9 +80,6 @@ var _reading: WandererReading
 var _life_rng := RandomNumberGenerator.new()
 var _gyo_noticed := false
 var _dialogue_owned: CanvasLayer
-var _net_pos := Vector3.INF
-var _net_yaw := 0.0
-var _net_state := PackedFloat32Array()
 ## The training spot they are using or walking to (TrainingSpot), and how.
 var _spot: Node
 var _spot_yaw := 0.0
@@ -755,47 +752,31 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 
 # --- Multiplayer ---------------------------------------------------------------------
 
-## What a client needs to show them: position, facing, pose weights, aura.
+## What a client needs to show them (NetPartners.state_of: position,
+## facing, pose goals, aura, the act in progress so their bouts show), plus
+## their life and the training spot they hold.
 func net_state() -> PackedFloat32Array:
-	var p := global_position
-	return PackedFloat32Array([p.x, p.y, p.z, facing, phase, life,
-		_goal.post, _goal.seiza, _goal.fight, _goal.guard, _goal.bow,
-		aura.mode, aura.intensity, health / maxf(profile.max_health, 1.0), act, _tell_u])
+	var state := NetPartners.state_of(self)
+	state[5] = life
+	state[20] = TrainingSpots.KINDS.find(_spot.kind) if is_instance_valid(_spot) and _spot is TrainingSpot else -1
+	return state
 
 
 func net_apply(state: PackedFloat32Array) -> void:
 	if state.size() < 16:
 		return
-	_net_state = state
-	var at := Vector3(state[0], state[1], state[2])
-	if _net_pos == Vector3.INF or at.distance_to(global_position) > 4.0:
-		place(at, state[3])
-	_net_pos = at
-	_net_yaw = state[3]
+	NetPartners.apply_state(self, state)
+	life = int(state[5]) as Life
+	# The spot they hold on the host is held here too (the player's prompt).
+	var kind := int(state[20]) if state.size() >= NetPartners.STATE_SIZE else -1
+	var spot: TrainingSpot = TrainingSpots.get_spot(TrainingSpots.KINDS[kind]) if kind >= 0 and kind < TrainingSpots.KINDS.size() else null
+	if spot != _spot:
+		_release_spot()
+		if spot and spot.occupy(self):
+			_spot = spot
 
 
 func _puppet_step(delta: float) -> void:
 	_time += delta
-	if _net_state.size() < 16:
-		return
-	var before := global_position
-	if _net_pos != Vector3.INF:
-		global_position = global_position.lerp(_net_pos, 1.0 - exp(-10.0 * delta))
-	var v := (global_position - before) / maxf(delta, 1e-4)
-	velocity = Vector3(v.x, 0.0, v.z)
-	facing = lerp_angle(facing, _net_yaw, 1.0 - exp(-10.0 * delta))
-	visual.rotation.y = facing
-	phase = int(_net_state[4]) as Phase
-	life = int(_net_state[5]) as Life
-	_set_goal({"post": _net_state[6], "seiza": _net_state[7], "fight": _net_state[8], "guard": _net_state[9],
-		"bow": _net_state[10], "ik": _net_state[8]})
-	var mode := int(_net_state[11])
-	if mode != aura.mode:
-		aura.force_mode(mode as AuraState.Mode)
-	health = _net_state[13] * profile.max_health
-	aura.step(delta)
-	aura_view.intensity = aura.intensity
-	aura_view.gyo_reveal = gyo_seen
-	aura_view.sight = _sight()
-	_step_body(delta)
+	NetPartners.drive(self, delta)
 	_step_observe(delta)

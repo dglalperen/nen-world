@@ -11,17 +11,24 @@ extends RefCounted
 ## mode, intensity, Ren power, Ken (and how spent), exhaustion, reserve, the
 ## Ryu shares of every region (Gyo's eyes included), En radius, Ko charge,
 ## In strength. And where the player aims (the camera's centre ray), which a
-## puppet's Hatsu carriers fly, sweep and open toward (format 2).
+## puppet's Hatsu carriers fly, sweep and open toward (format 2). The
+## movement poses (ProceduralPose.NET_KEYS: landing, dodge and its
+## direction, air dash, roll, knockdown fall and rise, sprint) and every
+## strike kind, hook, heavy and uppercut included (format 3).
 ##
 ## Pure data (no scene types, so it tests headless): RemotePlayer.capture
 ## reads one from a Player, `encode` / `decode` pack it, `blend` blends two
 ## (SnapshotBuffer), and RemotePlayer writes one into a puppet.
 
 ## Bumped whenever the layout below changes (decode refuses other formats).
-const FORMAT := 2
-const SIZE := 84
+const FORMAT := 3
+const SIZE := 92
 const POSE_KEYS := ["ren", "tremble", "zetsu", "exhausted", "hang", "stationary",
-	"fight", "guard", "ko", "ko_charge", "en", "en_open", "gyo"]
+	"fight", "guard", "ko", "ko_charge", "en", "en_open", "gyo",
+	# ProceduralPose.NET_KEYS (the movement poses, all 0..1):
+	"land", "dodge", "dodge_dir", "air_dash", "roll", "fall", "rise", "sprint"]
+## How many POSE_KEYS come before the movement poses (their own delta group).
+const BASE_POSE_KEYS := 13
 const REGIONS := 7
 
 const F_FLOOR := 1
@@ -38,6 +45,29 @@ const F_AVAILABLE := 1 << 11
 
 ## Strike kind on the wire: 0 = none, else StrikeMove.Kind + 1.
 const NO_STRIKE := -1
+
+# --- On the wire (protocol 3) ----------------------------------------------------------
+# A snapshot travels as a raw packet (SceneMultiplayer.send_bytes), not an
+# RPC: [kind, sender slot, key id, ...]. Every KEY_EVERY-th one is a key
+# (reliable, the whole encode() body); the others are deltas against the
+# latest key (unreliable): a 16-bit mask of the groups below whose bytes
+# differ from the key's, then the always-sent part (seq, time, position) and
+# the changed groups. Compared on the quantized bytes, so a delta decodes to
+# exactly what a full snapshot would. Deltas need only their key, never the
+# delta before them: a lost one costs nothing, and keys are never lost.
+
+const PACKET_KEY := 1
+const PACKET_DELTA := 2
+const KEY_EVERY := 10
+const HEADER := 3
+## Bytes of encode() always in a delta: seq, time, position.
+const ALWAYS_FROM := 1
+const ALWAYS_TO := 12
+## [first, last] byte of each optional group in encode()'s layout: velocity,
+## facing + lean, model offset, flags + mode, aura scalars, Ryu shares,
+## Gyo / En / Ko / In / health, strike, pose, movement poses, aim.
+const GROUPS := [[13, 18], [19, 22], [23, 28], [29, 31], [32, 39], [40, 53], [54, 60], [61, 64], [65, 77], [78, 85],
+	[86, 91]]
 
 var seq := 0
 ## Sender clock (Time.get_ticks_msec) when this was taken.
@@ -167,13 +197,83 @@ static func decode(bytes: PackedByteArray) -> NetSnapshot:
 	s.in_strength = b.get_u8() / 255.0
 	s.health = b.get_u8() / 255.0
 	var kind := b.get_u8()
-	s.strike_kind = NO_STRIKE if kind == 0 or kind > 3 else kind - 1
+	s.strike_kind = NO_STRIKE if kind == 0 or kind > StrikeMove.Kind.size() else kind - 1
 	s.strike_time = b.get_u16() / 1000.0
 	s.strike_aim = float(b.get_8())
 	for i in POSE_KEYS.size():
 		s.pose[i] = b.get_u8() / 255.0
 	s.aim = s.position + Vector3(b.get_16(), b.get_16(), b.get_16()) / 100.0
 	return s
+
+
+## A key packet: the whole body.
+static func pack_key(body: PackedByteArray, slot: int, key_id: int) -> PackedByteArray:
+	var out := PackedByteArray([PACKET_KEY, slot & 0xFF, key_id & 0xFF])
+	out.append_array(body)
+	return out
+
+
+## A delta packet of `body` against `key` (both encode() bodies).
+static func pack_delta(body: PackedByteArray, key: PackedByteArray, slot: int, key_id: int) -> PackedByteArray:
+	var mask := 0
+	var parts := PackedByteArray()
+	for g in GROUPS.size():
+		var from: int = GROUPS[g][0]
+		var to: int = GROUPS[g][1] + 1
+		if body.slice(from, to) != key.slice(from, to):
+			mask |= 1 << g
+			parts.append_array(body.slice(from, to))
+	var out := PackedByteArray([PACKET_DELTA, slot & 0xFF, key_id & 0xFF, mask & 0xFF, (mask >> 8) & 0xFF])
+	out.append_array(body.slice(ALWAYS_FROM, ALWAYS_TO + 1))
+	out.append_array(parts)
+	return out
+
+
+## The position in an encode() body, without decoding the rest.
+static func position_of(body: PackedByteArray) -> Vector3:
+	if body.size() < 13:
+		return Vector3.ZERO
+	return Vector3(body.decode_s16(7), body.decode_s16(9), body.decode_s16(11)) / 100.0
+
+
+## The sender slot of a snapshot packet (-1 if it isn't one).
+static func packet_slot(packet: PackedByteArray) -> int:
+	if packet.size() < HEADER or (packet[0] != PACKET_KEY and packet[0] != PACKET_DELTA):
+		return -1
+	return packet[1]
+
+
+## The encode() body a packet carries: a key's own, or a delta laid over its
+## key from `keys` (key id -> body). Empty if the packet is malformed or its
+## key hasn't arrived.
+static func unpack(packet: PackedByteArray, keys: Dictionary) -> PackedByteArray:
+	if packet.size() < HEADER:
+		return PackedByteArray()
+	if packet[0] == PACKET_KEY:
+		var body := packet.slice(HEADER)
+		return body if body.size() == SIZE and body[0] == FORMAT else PackedByteArray()
+	if packet[0] != PACKET_DELTA or packet.size() < HEADER + 2 + ALWAYS_TO:
+		return PackedByteArray()
+	var key: Variant = keys.get(packet[2])
+	if not (key is PackedByteArray) or (key as PackedByteArray).size() != SIZE:
+		return PackedByteArray()
+	var body: PackedByteArray = (key as PackedByteArray).duplicate()
+	var mask := packet[3] | (packet[4] << 8)
+	var at := HEADER + 2
+	for i in range(ALWAYS_FROM, ALWAYS_TO + 1):
+		body[i] = packet[at]
+		at += 1
+	for g in GROUPS.size():
+		if mask & (1 << g) == 0:
+			continue
+		var from: int = GROUPS[g][0]
+		var to: int = GROUPS[g][1]
+		if at + (to - from) >= packet.size():
+			return PackedByteArray()
+		for i in range(from, to + 1):
+			body[i] = packet[at]
+			at += 1
+	return body if at == packet.size() else PackedByteArray()
 
 
 ## Blend of `a` (t = 0) and `b` (t = 1). Smooth quantities are interpolated,
@@ -204,6 +304,9 @@ static func blend(a: NetSnapshot, b: NetSnapshot, t: float) -> NetSnapshot:
 	s.strike_aim = lerpf(a.strike_aim, b.strike_aim, t)
 	for i in POSE_KEYS.size():
 		s.pose[i] = lerpf(a.pose[i], b.pose[i], t)
+	# The dodge's direction is a fraction of a turn: the short way round.
+	var dir := POSE_KEYS.find("dodge_dir")
+	s.pose[dir] = fposmod(lerp_angle(a.pose[dir] * TAU, b.pose[dir] * TAU, t) / TAU, 1.0)
 	s.aim = a.aim.lerp(b.aim, t)
 	return s
 

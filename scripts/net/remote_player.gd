@@ -21,10 +21,16 @@ extends Node
 ## Reliable, time-stamped moments sent alongside the snapshots (Net._event).
 ## HATSU: [kind (NetHatsu.KINDS), category, move, amount, target kind, id].
 ## YIELD: [1 = sinks down, 0 = stood up] (NetYield).
-enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD }
+## SPOT: [TrainingSpots.KINDS index, -1 = none]: the training spot they use.
+## EMOTE: [NetEmote.Kind].
+enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD, SPOT, EMOTE }
 
 const PLAYER_SCENE := preload("res://scenes/player/player.tscn")
 const NAMEPLATE_HEIGHT := 2.12
+## Name tags fade out beyond this distance from the camera (m).
+const NAMEPLATE_RANGE := 45.0
+## A chat line stays over the head this long (s).
+const BUBBLE_TIME := 6.0
 
 var peer_id := 0
 var display_name := ""
@@ -56,6 +62,17 @@ var _aim_camera: Camera3D
 ## A classic technique's input is held on the owner's side.
 var _hatsu_held := false
 var _yield: NetYield
+var _bubble: Label3D
+var _bubble_left := 0.0
+## The training spot they use here (occupied by this driver), its pose.
+var spot: TrainingSpot
+var _spot_w := 0.0
+var _spot_t := 0.0
+var _spot_layer := Callable()
+## What the ease-out of a correction still owes the drawn body (m): after
+## extrapolating, the real path takes over smoothly instead of with a hop.
+var _correction := Vector3.ZERO
+var _expected := Vector3.INF
 
 
 ## Builds a puppet for `peer_id` under `parent` and returns its driver.
@@ -183,6 +200,21 @@ func _settle_puppet() -> void:
 	_nameplate.position = Vector3.UP * NAMEPLATE_HEIGHT
 	_nameplate.fixed_size = false
 	player.add_child(_nameplate)
+	_bubble = Label3D.new()
+	_bubble.name = "ChatBubble"
+	_bubble.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_bubble.font_size = 36
+	_bubble.outline_size = 10
+	_bubble.pixel_size = 0.0023
+	_bubble.width = 520.0
+	_bubble.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bubble.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	_bubble.modulate = Color(1.0, 0.97, 0.86, 0.0)
+	_bubble.outline_modulate = Color(0.02, 0.03, 0.05, 0.75)
+	_bubble.visible = false
+	player.add_child(_bubble)
+	_spot_layer = _spot_overlay
+	player.animator.pose.add_overlay(_spot_layer)
 	_aim_camera = Camera3D.new()
 	_aim_camera.name = "AimCamera"
 	_aim_camera.top_level = true
@@ -194,6 +226,45 @@ func set_display_name(text: String) -> void:
 	display_name = text
 	if _nameplate:
 		_nameplate.text = text
+
+
+## A chat line over their head for a few seconds.
+func say(text: String) -> void:
+	if _bubble == null:
+		return
+	_bubble.text = text
+	_bubble.visible = true
+	_bubble_left = BUBBLE_TIME
+
+
+## The training spot they use (TrainingSpots.KINDS index, -1 none): held
+## here too (so our prompt says it's taken), and its pose shown on them.
+func set_spot(kind: int) -> void:
+	var next: TrainingSpot = null
+	if kind >= 0 and kind < TrainingSpots.KINDS.size():
+		next = TrainingSpots.get_spot(TrainingSpots.KINDS[kind])
+	if next == spot:
+		return
+	if spot and is_instance_valid(spot):
+		spot.release(self)
+	spot = null
+	if next and next.occupy(self):
+		spot = next
+		_spot_t = 0.0
+
+
+## The spot's training pose on the puppet (its body drop already rides in
+## the snapshot's model offset).
+func _spot_overlay(pose: ProceduralPose, delta: float) -> void:
+	var on := spot != null and is_instance_valid(spot)
+	_spot_w = move_toward(_spot_w, 1.0 if on else 0.0, delta * 1.5)
+	_spot_t += delta
+	if _spot_w > 0.001 and on:
+		spot.visitor_pose(pose, _spot_w, _spot_t)
+
+
+func _exit_tree() -> void:
+	set_spot(-1)
 
 
 func push_snapshot(bytes: PackedByteArray) -> void:
@@ -222,6 +293,8 @@ func apply_profile(profile: Dictionary) -> void:
 	player.nen.stats_changed.emit()
 	if profile.has("name"):
 		set_display_name(str(profile.name))
+	if profile.has("spot"):
+		set_spot(int(profile.spot))
 	_apply_hatsu_profile(profile)
 	# The owner's Appearance (CharacterDresser), when their side sends one.
 	if profile.get("look") is Dictionary:
@@ -354,7 +427,7 @@ func _apply(s: NetSnapshot, delta: float) -> void:
 	player.visual.rotation.y = s.facing
 	player.lean_pivot.rotation.x = s.lean.x
 	player.lean_pivot.rotation.z = s.lean.y
-	player.visual.position = s.visual_offset
+	player.visual.position = s.visual_offset + _correction
 	player.ledge.state = s.ledge as LedgeClimber.State
 
 	var combat := player.combat
@@ -384,10 +457,28 @@ func _apply(s: NetSnapshot, delta: float) -> void:
 	_update_nameplate(s)
 
 
+## Where the body was heading by its last velocity vs where the snapshot
+## puts it: a small miss (the end of an extrapolation, a late correction)
+## is eased out over ~0.12 s on the drawn model; the body itself (what blows
+## find) is always exactly where the snapshot says.
+func _smooth_correction(s: NetSnapshot) -> void:
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	_correction = _correction.lerp(Vector3.ZERO, 1.0 - exp(-dt / 0.12))
+	if _expected != Vector3.INF and buffer.last_extrapolated_ms == 0.0:
+		var miss := _expected - s.position
+		if miss.length() > 0.03 and miss.length() < buffer.teleport_distance * 0.5:
+			# The puppet's root never turns (the model does): a world offset.
+			_correction += miss
+	_expected = s.position + s.velocity * dt
+	if _correction.length() > 1.0:
+		_correction = Vector3.ZERO
+
+
 ## Moves the body to the snapshot. A tiny move_and_slide toward (or away from)
 ## the floor keeps is_on_floor() true to the owner's, which footsteps, the
 ## Ren ground dust and the strike step-in read; then the exact spot is restored.
 func _place_body(s: NetSnapshot) -> void:
+	_smooth_correction(s)
 	player.global_position = s.position
 	player.velocity = Vector3(0.0, -0.6 if s.on_floor else 0.6, 0.0)
 	player.move_and_slide()
@@ -448,20 +539,28 @@ func _landing_sounds(s: NetSnapshot) -> void:
 
 
 func _update_nameplate(s: NetSnapshot) -> void:
-	# Zetsu hides a presence: the name fades with it.
+	# Zetsu hides a presence: the name fades with it; so does distance.
 	var hidden := s.mode == AuraState.Mode.ZETSU and not s.exhausted
 	var alpha := 0.3 if hidden else 0.92
+	var viewport := get_viewport()
+	var camera := viewport.get_camera_3d() if viewport else null
+	if camera:
+		var far := camera.global_position.distance_to(s.position)
+		alpha *= clampf((NAMEPLATE_RANGE - far) / 10.0, 0.0, 1.0)
 	_nameplate.modulate.a = lerpf(_nameplate.modulate.a, alpha, 0.1)
-	_nameplate.position = Vector3.UP * (NAMEPLATE_HEIGHT + s.visual_offset.y)
+	_nameplate.visible = _nameplate.modulate.a > 0.02
+	var top := NAMEPLATE_HEIGHT + s.visual_offset.y
+	_nameplate.position = Vector3.UP * top
+	if _bubble and _bubble.visible:
+		_bubble_left -= 1.0 / Engine.physics_ticks_per_second
+		_bubble.position = Vector3.UP * (top + 0.22)
+		_bubble.modulate.a = clampf(_bubble_left / 0.6, 0.0, 1.0) * clampf((BUBBLE_TIME - _bubble_left) / 0.15, 0.0, 1.0)
+		if _bubble_left <= 0.0:
+			_bubble.visible = false
 
 
 func _move_for(kind: int) -> StrikeMove:
-	var seq := player.combat.seq
-	match kind:
-		StrikeMove.Kind.JAB: return seq.jab
-		StrikeMove.Kind.CROSS: return seq.cross
-		StrikeMove.Kind.KO: return seq.ko
-	return null
+	return player.combat.seq.move_of_kind(kind)
 
 
 func _fire_events(render_ms: float) -> void:
@@ -495,6 +594,10 @@ func _fire(kind: int, data: Array) -> void:
 			nen.ken_broke.emit()
 		Event.HATSU:
 			_fire_hatsu(data)
+		Event.SPOT:
+			set_spot(int(data[0]) if data.size() > 0 else -1)
+		Event.EMOTE:
+			NetEmote.play(player, int(data[0]) if data.size() > 0 else 0)
 		Event.YIELD:
 			var down := data.size() > 0 and int(data[0]) == 1
 			if down and not (_yield and is_instance_valid(_yield)):

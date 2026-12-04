@@ -49,6 +49,7 @@ var _foliage_materials := {}
 var _impostor_materials := {}
 ## The baked broadleaf leaf spray (once ready).
 var leaf_texture: ImageTexture
+var _quality := 2
 
 
 func build() -> void:
@@ -278,6 +279,7 @@ func _batch() -> void:
 			node.visibility_range_end_margin = LOD_MARGIN if lod < 2 else 0.0
 			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			node.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+			node.set_meta(&"lod", lod)
 			add_child(node)
 			if lod == 0 and _shadow_meshes.has(key[2]):
 				# Solid stand-ins cast every near tree's shadow.
@@ -293,7 +295,27 @@ func _batch() -> void:
 				caster.visibility_range_end_margin = LOD_MARGIN
 				caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 				caster.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+				caster.set_meta(&"lod", -1)
 				add_child(caster)
+	apply_quality(_quality)
+
+
+## Vegetation quality (Settings, 0 Low .. 3 Ultra): how far trees keep their
+## full and middle detail, and how far they cast shadows. High is as built.
+func apply_quality(level: int) -> void:
+	_quality = level
+	var reach: float = [0.6, 0.8, 1.0, 1.3][clampi(level, 0, 3)]
+	var shadow: float = [0.5, 0.75, 1.0, 1.4][clampi(level, 0, 3)]
+	for node in get_children():
+		if not node is MultiMeshInstance3D or not node.has_meta(&"lod"):
+			continue
+		var lod: int = node.get_meta(&"lod")
+		var mmi := node as MultiMeshInstance3D
+		if lod < 0:
+			mmi.visibility_range_end = SHADOW_RANGE * shadow
+		else:
+			mmi.visibility_range_begin = LOD_RANGES[lod] * reach
+			mmi.visibility_range_end = LOD_RANGES[lod + 1] * reach
 
 
 ## Bakes the broadleaf leaf spray, then renders each species once from the

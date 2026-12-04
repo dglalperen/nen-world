@@ -563,13 +563,13 @@ func _shape(delta: float) -> void:
 		var widths := PackedFloat32Array()
 		var alphas := PackedFloat32Array()
 		var steps := mini(count, 30)
-		var seen := visibility()
+		# (In and mist fade the glow through instance transparency, EcCarrier._fade_tree.)
 		for k in steps + 1:
 			var idx := int(float(k) / steps * count)
 			pts.append(_points[idx])
 			widths.append(0.06 + 0.04 * _tension)
 			var on := 1.0 if float(idx) >= float(gone) else 0.0
-			alphas.append(on * (0.35 + 0.4 * _tension + 0.6 * _twang) * (1.0 - dissolve) * seen)
+			alphas.append(on * (0.35 + 0.4 * _tension + 0.6 * _twang) * (1.0 - dissolve))
 		EcRibbon.strip(_glow.mesh, _glow_mat, pts, widths, alphas, camera.global_position, EcRibbon.Layout.ALONG_Y,
 			Vector2(1.0 + 4.0 * _haul, _twang))
 	if _state == State.SLACK:

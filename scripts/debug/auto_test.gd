@@ -11,6 +11,8 @@ extends Node
 const ALL_SUITES := ["movement", "ledge", "aura"]
 
 var _out_dir := ""
+## When this autoload was made (before the main scene loads): perf_cpu's startup.
+var _init_usec := Time.get_ticks_usec()
 var _suites: Array = ALL_SUITES
 var player: Player
 
@@ -24,6 +26,8 @@ func _ready() -> void:
 	if _out_dir.is_empty():
 		return
 	DirAccess.make_dir_recursive_absolute(_out_dir)
+	if "perf_cpu" in _suites:
+		load("res://scripts/debug/suites/perf_cpu.gd").boot_watch(self, _init_usec)
 	_run.call_deferred()
 
 

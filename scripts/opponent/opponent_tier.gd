@@ -99,7 +99,12 @@ static func progress_for(level: int) -> NenProgress:
 
 
 static func profile(level: int) -> Profile:
-	var p := progress_for(level)
+	return profile_from(progress_for(level), level)
+
+
+## The habits that follow from any body of training `p` (a mentor's, say),
+## fighting with the sense of tier `level` (combinations, Hatsu, holds).
+static func profile_from(p: NenProgress, level: int) -> Profile:
 	var out := Profile.new()
 	out.level = clampi(level, 0, Level.ADEPT)
 	out.progress = p

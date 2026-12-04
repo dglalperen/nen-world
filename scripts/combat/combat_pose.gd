@@ -231,6 +231,44 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 			ext_arm = Arm.new(Vector3(-14, aim, 54), Vector3(0.5, -1, -0.1), 85.0, 1.0)
 			off_start = FIGHT_LEAD
 			off_ext = Arm.new(Vector3(-9, 10, 18), Vector3(0.4, -1, 0.1), 15.0, 1.0)
+		StrikeMove.Kind.HOOK:
+			# Lead hook: the left shoulder loads back a touch, then the hips and
+			# torso turn over and the bent arm arcs in level, elbow out.
+			start_body = FIGHT_BODY
+			wind_body = FIGHT_BODY.plus({"twist": 7.0, "crouch": 4.0, "side": 3.0, "shift": Vector3(-0.5, -0.5, -1)})
+			ext_body = FIGHT_BODY.plus({"twist": -34.0, "hip_yaw": -12.0, "lean": 5.0, "side": 3.0, "crouch": 3.0,
+				"shift": Vector3(-1.5, 0, 3), "pro_l": 14.0, "up_l": 7.0, "neck": 2.0})
+			start_arm = FIGHT_LEAD
+			wind_arm = Arm.new(FIGHT_LEAD.offset + Vector3(6, -1, -7), Vector3(1, -0.4, -0.4), 10.0, 1.0)
+			ext_arm = Arm.new(Vector3(-24, aim + 1.0, 36), Vector3(1, 0.15, -0.25), 15.0, 1.0)
+			off_start = FIGHT_REAR
+			off_ext = Arm.new(Vector3(-9, 10, 17), FIGHT_REAR.pole, 20.0, 1.0)
+		StrikeMove.Kind.HEAVY:
+			# Power straight: a long load over the rear leg (rear shoulder drawn
+			# back, knees sunk), then everything turns over behind the fist.
+			start_body = FIGHT_BODY
+			wind_body = FIGHT_BODY.plus({"twist": -24.0, "hip_yaw": -9.0, "crouch": 8.0, "lean": -2.0, "side": 3.0,
+				"shift": Vector3(-1, -1, -4), "pro_r": -10.0, "up_r": -2.0, "neck": 3.0})
+			ext_body = FIGHT_BODY.plus({"twist": 48.0, "hip_yaw": 18.0, "lean": 12.0, "side": -6.0, "crouch": 6.0,
+				"stride": 4.0, "shift": Vector3(3, -1, 9), "pro_r": 22.0, "up_r": 6.0, "neck": 3.0})
+			start_arm = FIGHT_REAR
+			wind_arm = Arm.new(FIGHT_REAR.offset + Vector3(4, -4, -11), Vector3(0.6, -1, -0.5), 10.0, 1.0)
+			ext_arm = Arm.new(Vector3(-13, aim + 1.0, 56), Vector3(0.5, -1, -0.1), 88.0, 1.0)
+			off_start = FIGHT_LEAD
+			off_ext = Arm.new(Vector3(-10, 11, 15), Vector3(0.4, -1, 0.1), 15.0, 1.0)
+		StrikeMove.Kind.UPPERCUT:
+			# Rear uppercut: dip and drop the right shoulder, then drive up off the
+			# legs, the fist rising close in front, palm turned in.
+			start_body = FIGHT_BODY
+			wind_body = FIGHT_BODY.plus({"twist": -14.0, "hip_yaw": -5.0, "crouch": 10.0, "lean": 5.0, "side": 5.0,
+				"shift": Vector3(0, -2, -1), "pro_r": -4.0, "up_r": -5.0})
+			ext_body = FIGHT_BODY.plus({"twist": 30.0, "hip_yaw": 12.0, "lean": -3.0, "side": -4.0, "crouch": -5.0,
+				"shift": Vector3(1, 2, 4), "pro_r": 12.0, "up_r": 9.0, "neck": -2.0})
+			start_arm = FIGHT_REAR
+			wind_arm = Arm.new(Vector3(-3, -27, 13), Vector3(0.3, -1, -0.2), -70.0, 1.0)
+			ext_arm = Arm.new(Vector3(-15, aim + 7.0, 35), Vector3(0.25, -1, 0.5), -80.0, 1.0)
+			off_start = FIGHT_LEAD
+			off_ext = Arm.new(Vector3(-9, 11, 17), Vector3(0.4, -1, 0.1), 15.0, 1.0)
 		_:
 			start_body = ko_coil_body(ko_charge)
 			wind_body = start_body.plus({"twist": -6.0, "crouch": 4.0, "shift": Vector3(0, -1, -1.5)})

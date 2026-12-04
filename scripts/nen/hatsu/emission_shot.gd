@@ -59,6 +59,15 @@ var phase := Phase.HELD
 var charge := 0.0
 var power := 1.0
 var shooter: Node3D
+## Bodies the ball passes through and never sets off or strikes, besides the
+## shooter (a host's other players, a watcher kept out of a bout). Set any
+## time; a shooter with `hatsu_exclude_rids() -> Array[RID]` adds its own at
+## creation (AuraShot.create).
+var exclude: Array[RID] = []:
+	set(value):
+		exclude = value
+		if _query:
+			_query.exclude = _excluded()
 ## Distance flown so far (m).
 var travelled := 0.0
 
@@ -139,6 +148,11 @@ static func create(parent: Node, player: Node3D, power_: float) -> AuraShot:
 	var shot := AuraShot.new()
 	shot.shooter = player
 	shot.power = power_
+	if player and player.has_method(&"hatsu_exclude_rids"):
+		var extra: Array = player.call(&"hatsu_exclude_rids")
+		for rid: Variant in extra:
+			if rid is RID:
+				shot.exclude.append(rid)
 	parent.add_child(shot)
 	return shot
 
@@ -182,8 +196,7 @@ func _ready() -> void:
 	_sphere = SphereShape3D.new()
 	_query = PhysicsShapeQueryParameters3D.new()
 	_query.shape = _sphere
-	if shooter:
-		_query.exclude = [shooter.get_rid()]
+	_query.exclude = _excluded()
 	_apply_size(0.0)
 
 
@@ -441,8 +454,7 @@ func _find_seek_target() -> Node3D:
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = sphere
 	query.transform = Transform3D(Basis.IDENTITY, global_position)
-	if shooter:
-		query.exclude = [shooter.get_rid()]
+	query.exclude = _excluded()
 	var best: Node3D = null
 	var best_score := INF
 	var seen := {}
@@ -496,8 +508,7 @@ func _intruder() -> bool:
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = sphere
 	query.transform = Transform3D(Basis.IDENTITY, global_position)
-	if shooter:
-		query.exclude = [shooter.get_rid()]
+	query.exclude = _excluded()
 	for hit in get_world_3d().direct_space_state.intersect_shape(query, 16):
 		var target := _find_target(hit.collider)
 		if target and target != shooter:
@@ -523,8 +534,7 @@ func detonate() -> void:
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = sphere
 	query.transform = Transform3D(Basis.IDENTITY, at)
-	if shooter:
-		query.exclude = [shooter.get_rid()]
+	query.exclude = _excluded()
 	var density := AuraShotModel.launch_density(_launch_charge, power) * density_scale
 	var struck := {}
 	for hit in space.intersect_shape(query, 32):
@@ -597,6 +607,14 @@ func _camera_feedback(point: Vector3, size: float) -> void:
 	var dist: float = rig.camera.global_position.distance_to(point)
 	var near := clampf(1.0 - (dist - 3.0) / 25.0, 0.15, 1.0)
 	rig.add_trauma((0.12 + 0.3 * size) * near * _fade)
+
+
+## The shooter and `exclude`, for every query the ball makes.
+func _excluded() -> Array[RID]:
+	var out: Array[RID] = exclude.duplicate()
+	if shooter and is_instance_valid(shooter) and shooter is CollisionObject3D:
+		out.append((shooter as CollisionObject3D).get_rid())
+	return out
 
 
 func _find_target(collider: Object) -> Node:

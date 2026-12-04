@@ -66,7 +66,7 @@ func run(director: StoryDirector) -> void:
 	eyes = EyesClosed.new()
 	eyes.name = "EyesClosed"
 	eyes.trial = self
-	d.get_tree().current_scene.add_child(eyes)
+	d.add_prop(eyes)
 	eyes.closed_target = 1.0
 	StorySounds.play(&"breath_out", -12.0)
 	await d.wait(1.4)
@@ -130,7 +130,6 @@ func run(director: StoryDirector) -> void:
 ## The search, eyes closed: En read here (it isn't learned yet), each thing
 ## touched in turn.
 func _search() -> void:
-	var tree := d.get_tree()
 	var nen := d.nen
 	var player := d.player
 	var since_find := 0.0
@@ -138,7 +137,7 @@ func _search() -> void:
 	var off_mat_cooldown := 0.0
 	var spent_told := false
 	while found.has(false):
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		search_time += delta
 		since_find += delta
@@ -291,7 +290,7 @@ func _hide(index: int, at: Vector3) -> Node3D:
 			cup.bottom_radius = 0.032
 			cup.height = 0.07
 			_part(body, cup, glaze, Vector3(0, 0.035, 0))
-	d.get_tree().current_scene.add_child(body)
+	d.add_prop(body)
 	body.global_position = at + Vector3.UP * 0.02
 	body.rotation.y = index * 1.3 + 0.4
 	return body

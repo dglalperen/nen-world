@@ -94,7 +94,7 @@ func _ready() -> void:
 	else:
 		NenBuses.setup()
 	var settings := get_node_or_null(^"/root/Settings")
-	NenSfx.log_enabled = settings != null and settings.get(&"autotest") == true
+	NenSfx.log_enabled = settings != null and settings.get(&"autotest") == true and NenSfx.verbose_requested()
 	_ten = _loop("ten_hum.ogg", -8.0)
 	_ten.rise = 2.5
 	_ten.fall = 4.0
@@ -224,6 +224,9 @@ func _physics_process(_delta: float) -> void:
 				StrikeMove.Kind.JAB: NenSfx.play(&"swish_jab", player, 2.0 * strength, 1.0 - 0.05 * strength)
 				StrikeMove.Kind.CROSS: NenSfx.play(&"swish_cross", player, 2.0 * strength, 1.0 - 0.05 * strength)
 				StrikeMove.Kind.KO: NenSfx.play(&"swish_ko", player)
+				StrikeMove.Kind.HOOK: NenSfx.play(&"swish_cross", player, 1.0 + 2.0 * strength, 0.9 - 0.05 * strength)
+				StrikeMove.Kind.HEAVY: NenSfx.play(&"swish_ko", player, -1.0 + 2.0 * strength, 0.88)
+				StrikeMove.Kind.UPPERCUT: NenSfx.play(&"swish_ko", player, -2.0 + 2.0 * strength, 1.08)
 	elif combat.seq.current != _swish_move:
 		_swish_done = true
 	if combat.guarding and not _was_guard and not combat.striking:
@@ -425,8 +428,19 @@ func _step_reveals(delta: float) -> void:
 			_revealed.erase(id)
 
 
+## Only test runs (`--autotest=`) count voices: a scan of every pooled
+## player each frame that nothing in play reads.
+static var _track_voices := -1
+
+
 func _count_voices() -> void:
-	max_voices = maxi(max_voices, voices())
+	if _track_voices < 0:
+		_track_voices = 0
+		for arg in OS.get_cmdline_user_args():
+			if arg.begins_with("--autotest"):
+				_track_voices = 1
+	if _track_voices == 1:
+		max_voices = maxi(max_voices, voices())
 
 
 ## Nen/combat voices playing right now: this node's loops plus pooled

@@ -12,6 +12,25 @@ extends Node
 ## windup and extension, so a patient, well-timed punch lands reinforced and a
 ## spammed one lands thinner. The guard pulls it into the lead forearm.
 ##
+## Lights and heavies: `attack` strings jab, cross and lead hook; `heavy_attack`
+## (or guard + strike with empty hands) throws a planted power straight, or an
+## uppercut to finish a string. Heavies wind up longer and floor a body they
+## land on cleanly. A strike can be cancelled into a step (PlayerMoves) in its
+## windup or its recovery, and into the guard once it has landed; presses made
+## mid-strike are buffered.
+##
+## Lock-on (`lock_on`, LockOn): strikes turn to and aim at the locked target,
+## the step goes around it, the camera frames both. Without one, a target in
+## front still pulls the strike. Either way the fist aims at the target's head
+## or body (camera pitch picks which) from the striker's own shoulder height,
+## so short and tall builds both connect.
+##
+## Taking blows: a flinch by region (head snaps, body folds, legs buckle), a
+## stagger on a hard clean hit, a knockdown on a heavy one (PlayerMoves), a
+## shove, and a guard that visibly absorbs: white aura splashing off the
+## forearms, denser the more Ryu they hold. A step's evasion window lets
+## blows pass through.
+##
 ## Held objects (HeldObjectHands): with a stave in hand the strikes are
 ## swings, swept along the stave (its reach) instead of at the fist, at the
 ## object's density (DamageModel.object_density: hardness, plus Shu's coat
@@ -60,8 +79,14 @@ static var prop_push_hook: Callable
 @export var guard_speed_factor := 0.5
 @export var ko_speed_factor := 0.4
 @export var en_speed_factor := 0.7
-## Seconds the hands stay up after a strike before relaxing.
-@export var ready_hold := 1.6
+## Seconds the hands stay up after a strike before relaxing (cut short by
+## running, sprinting, jumping, a roll or a fall).
+@export var ready_hold := 0.85
+@export_group("Reactions")
+## A clean hit at least this hard staggers (no strikes, slow feet) for a moment.
+@export var stagger_damage := 8.0
+## A clean hit this hard floors the body whatever threw it.
+@export var knockdown_damage := 22.0
 @export_group("Health")
 @export var max_health := 100.0
 @export var health_regen := 4.0
@@ -95,6 +120,16 @@ var _ready_timer := 0.0
 var _regen_wait := 0.0
 var _suppress_until_msec := 0
 var _hit_stop_until_msec := 0
+var lock := LockOn.new()
+## Set on the strike that started this frame when a target was assisted:
+## distance (m) to it, for the step-in.
+var _target_distance := -1.0
+var _stagger_left := 0.0
+## Flinch springs (deg): pitch (+ back), roll (+ to the right), yaw; head snap.
+var _flinch := Vector3.ZERO
+var _flinch_vel := Vector3.ZERO
+var _head_snap := 0.0
+var _head_snap_vel := 0.0
 
 
 func _ready() -> void:
@@ -105,6 +140,8 @@ func _ready() -> void:
 	hands = HeldObjectHands.new()
 	hands.name = "Hands"
 	add_child(hands)
+	if not _player.remote:
+		CombatTips.create.call_deferred(_player)
 
 
 ## Clicks that only capture the mouse must not throw a punch. Joypad and
@@ -131,11 +168,28 @@ func physics_update(delta: float) -> void:
 	if _skeleton == null:
 		_cache_skeleton()
 	hands.physics_update(delta)
-	if Input.is_action_just_pressed("attack") and Time.get_ticks_msec() > _suppress_until_msec and not hands.takes_attack():
-		seq.press()
-	guarding = Input.is_action_pressed("guard") and not hands.throwing
-
-	var started := seq.step(delta, _nen.flow.ko_charge)
+	_step_flinch(delta)
+	_stagger_left = maxf(0.0, _stagger_left - delta)
+	if Input.is_action_just_pressed("lock_on"):
+		var was := lock.target
+		lock.toggle(_player)
+		if lock.target == null and was == null:
+			_player.camera_rig.nudge_no_target()
+	lock.update(_player)
+	var moves := _player.moves
+	var down := moves != null and moves.busy()
+	var attack := Input.is_action_just_pressed("attack") and Time.get_ticks_msec() > _suppress_until_msec and not hands.takes_attack()
+	var heavy := Input.is_action_just_pressed("heavy_attack") or (attack and Input.is_action_pressed("guard") and not hands.holding)
+	if (attack or heavy) and not down:
+		seq.press(heavy)
+	guarding = Input.is_action_pressed("guard") and not hands.throwing and not down
+	# Raising the guard cuts a strike's recovery short once it has landed.
+	if guarding and striking and seq.time > seq.current.active_end and not seq.has_buffered():
+		seq.cancel()
+	# Staggered or on the floor: a press waits (buffered), nothing starts.
+	var started: StrikeMove = null
+	if not ((_stagger_left > 0.0 or down) and seq.current == null):
+		started = seq.step(delta, _nen.flow.ko_charge)
 	if started:
 		_begin(started)
 		strike_started.emit(started)
@@ -143,13 +197,42 @@ func physics_update(delta: float) -> void:
 		_update_strike()
 		_ready_timer = ready_hold
 	else:
-		_ready_timer = maxf(0.0, _ready_timer - delta)
+		# Hands come down sooner once the body is on the move.
+		var speed := _player.planar_velocity.length()
+		var relax := 1.0 + 2.5 * clampf((speed - 1.0) / 2.5, 0.0, 1.0)
+		if Input.is_action_pressed("sprint") or not _player.is_on_floor():
+			relax = 8.0
+		_ready_timer = maxf(0.0, _ready_timer - delta * relax)
 		_fist_valid = false
 	_update_ryu()
 
 	_regen_wait = maxf(0.0, _regen_wait - delta)
 	if _regen_wait <= 0.0:
 		health = minf(max_health, health + health_regen * delta)
+
+
+## The locked-on target (null = none).
+func lock_target() -> Node3D:
+	return lock.target
+
+
+## Locked onto someone close, standing or walking: the hands stay up.
+func _squared_up() -> bool:
+	if lock.target == null or not _player.is_on_floor():
+		return false
+	if _player.planar_velocity.length() > 3.0 or Input.is_action_pressed("sprint"):
+		return false
+	return _player.global_position.distance_to(lock.target.global_position) < 6.0
+
+
+## True when a step may start now: not mid-blow (the windup and the recovery
+## can be cancelled; the extension can't), not staggered.
+func can_dodge() -> bool:
+	if _stagger_left > 0.0:
+		return false
+	if not striking:
+		return true
+	return seq.time < seq.current.active_start * 0.8 or seq.time > seq.current.active_end
 
 
 ## Drops any strike in progress (ledge grab, teleport).
@@ -177,6 +260,8 @@ func move_speed_factor() -> float:
 		f = strike_speed_factor if seq.time < seq.current.recover_start else recover_speed_factor
 	elif guarding:
 		f = guard_speed_factor
+	if _stagger_left > 0.0:
+		f *= 0.3
 	var ko := clampf(_nen.flow.ko_charge * 3.0, 0.0, 1.0)
 	f *= lerpf(1.0, ko_speed_factor, ko)
 	if _nen.flow.en_held:
@@ -192,14 +277,23 @@ func lunge_speed() -> float:
 	var u := (seq.time - m.windup * 0.6) / (m.windup * 0.4 + m.extend)
 	if u <= 0.0 or u >= 1.0:
 		return 0.0
-	return m.lunge_speed * sin(u * PI)
+	# With a target, step in as far as it takes: closer in, further out.
+	var reach := 1.0
+	if _target_distance > 0.0:
+		reach = clampf((_target_distance - 0.6) / 0.45, 0.35, 1.7)
+	return m.lunge_speed * reach * sin(u * PI)
 
 
 ## Pushes the fighting and technique state into the procedural pose.
 func apply_pose(pose: ProceduralPose) -> void:
 	var flow := _nen.flow
+	var moves := _player.moves
 	pose.guard = 1.0 if guarding and not striking else 0.0
-	pose.fight = 1.0 if striking or _ready_timer > 0.0 else 0.0
+	pose.fight = 1.0 if striking or _ready_timer > 0.0 or _stagger_left > 0.0 or _squared_up() else 0.0
+	if moves and moves.state == PlayerMoves.State.STEP:
+		pose.fight = 1.0 # Hands up through a step.
+	pose.flinch = _flinch
+	pose.head_snap = _head_snap
 	var ko_live := flow.ko_charge > 0.02 and not (striking and seq.current.kind == StrikeMove.Kind.KO)
 	pose.ko = 1.0 if ko_live else 0.0
 	pose.ko_charge = flow.ko_charge if ko_live else _ko_charge_at_start
@@ -217,6 +311,9 @@ func apply_pose(pose: ProceduralPose) -> void:
 	if _nen.ken_active:
 		pose.ren = 0.72
 		pose.tremble = 0.85 * smoothstep(0.6, 1.0, _nen.aura.ken_fatigue)
+	if moves and (moves.busy() or moves.state == PlayerMoves.State.AIR_DASH):
+		pose.guard = 0.0
+		pose.fight = 0.0
 
 
 ## Resolves a strike landing on the player. The region comes from where it
@@ -225,7 +322,21 @@ func apply_pose(pose: ProceduralPose) -> void:
 ## hurts far more then (DamageModel on the live AuraFlow densities).
 func receive_strike(strike: Strike) -> DamageModel.Result:
 	if _player.remote and remote_strike_hook.is_valid(): # Multiplayer (see remote_strike_hook).
-		return remote_strike_hook.call(_player, strike)
+		var expected: DamageModel.Result = remote_strike_hook.call(_player, strike)
+		if expected:
+			_react(strike, expected) # The puppet flinches on the attacker's screen.
+		return expected
+	var moves := _player.moves
+	if moves and moves.invulnerable():
+		# Stepped through it: nothing lands. A zero result, marked as evaded.
+		var evaded := DamageModel.Result.new()
+		evaded.damage = 0.0
+		evaded.ratio = 0.0
+		evaded.region = -1
+		evaded.verdict = DamageModel.Verdict.NORMAL
+		evaded.set_meta(&"evaded", true)
+		hurt.emit(evaded)
+		return evaded
 	var region := region_at(strike.point)
 	var blocked := false
 	var forward := _player.visual.global_basis.z
@@ -245,8 +356,46 @@ func receive_strike(strike: Strike) -> DamageModel.Result:
 	var push := strike.direction * strike.impulse / _player.body_mass
 	_player.velocity += Vector3(push.x, 0.0, push.z)
 	_player.camera_rig.add_trauma(clampf(result.damage / 40.0, 0.1, 0.7))
+	_player.camera_rig.punch(strike.direction, clampf(result.damage / 25.0, 0.15, 0.8))
+	_react(strike, result)
+	if blocked:
+		FeelFx.guard_sparks(get_tree().current_scene, strike.point, -strike.direction, _nen.density(GUARD_REGION))
+	elif Strike.floors(strike, result, knockdown_damage) and moves:
+		moves.knock_down(strike.direction * maxf(strike.impulse / _player.body_mass, 3.5))
+	elif result.damage >= stagger_damage:
+		_stagger_left = clampf(0.2 + result.damage / 50.0, 0.25, 0.6)
+		cancel()
 	hurt.emit(result)
 	return result
+
+
+## The body's answer to a blow: a flinch by region and direction (springs,
+## so it rings out), a softer one through a raised guard.
+func _react(strike: Strike, result: DamageModel.Result) -> void:
+	var local := _player.visual.global_basis.inverse() * strike.direction
+	var force := clampf(result.damage / 18.0, 0.15, 1.5)
+	if result.blocked:
+		force *= 0.4
+	# Pushed from the front: bend back; from a side: bend away from it.
+	_flinch_vel += Vector3(-local.z * 150.0, local.x * 110.0, -local.x * 80.0) * force
+	match result.region:
+		R.HEAD:
+			_head_snap_vel += 240.0 * force
+		R.TORSO:
+			if not result.blocked:
+				_flinch_vel.x -= 220.0 * force # A body shot folds it forward.
+		R.LEFT_LEG, R.RIGHT_LEG:
+			_flinch_vel.x -= 90.0 * force
+			_flinch_vel.y += (90.0 if result.region == R.LEFT_LEG else -90.0) * force
+
+
+func _step_flinch(delta: float) -> void:
+	var k := 260.0
+	var c := 2.0 * sqrt(k) * 0.55
+	_flinch_vel += (-k * _flinch - c * _flinch_vel) * delta
+	_flinch += _flinch_vel * delta
+	_head_snap_vel += (-320.0 * _head_snap - 2.0 * sqrt(320.0) * 0.5 * _head_snap_vel) * delta
+	_head_snap += _head_snap_vel * delta
 
 
 ## Body region of the player at a world point (height and side of the body).
@@ -264,15 +413,72 @@ func region_at(point: Vector3) -> int:
 func _begin(move: StrikeMove) -> void:
 	_hit_ids.clear()
 	_fist_valid = false
-	_aim_yaw = _pick_aim_yaw()
+	_target_distance = -1.0
+	var target := _pick_target()
 	var pitch := rad_to_deg(_player.camera_rig.pitch)
-	_aim_height = lerpf(aim_high, aim_low, clampf(inverse_lerp(-10.0, -40.0, pitch), 0.0, 1.0))
+	var low := clampf(inverse_lerp(-10.0, -40.0, pitch), 0.0, 1.0)
+	_aim_height = lerpf(aim_high, aim_low, low)
+	if target:
+		var offset := target.global_position - _player.global_position
+		offset.y = 0.0
+		_aim_yaw = atan2(offset.x, offset.z)
+		_target_distance = offset.length()
+		_aim_height = _aim_at_target(target, low)
+	else:
+		_aim_yaw = _pick_aim_yaw()
 	if move.kind == StrikeMove.Kind.KO:
 		_ko_charge_at_start = _nen.flow.ko_charge
 		_ko_resolved = false
 	else:
 		_ko_charge_at_start = 0.0
 		_ko_resolved = true
+
+
+## What a strike goes at: the locked target when it is within a lunge,
+## otherwise a strike target in range and in front (see _pick_aim_yaw).
+func _pick_target() -> Node3D:
+	var reach := assist_range + (hands.held.reach * 0.8 if hands.holding else 0.0)
+	if lock.target and _player.global_position.distance_to(lock.target.global_position) <= reach + 1.2:
+		return lock.target
+	var wish := _player.camera_relative(_player.move_input)
+	if wish.length_squared() < 0.01:
+		wish = -_player.camera_rig.get_planar_basis().z
+	var wish_yaw := atan2(wish.x, wish.z)
+	var best: Node3D = null
+	var best_score := INF
+	for node in get_tree().get_nodes_in_group("strike_target"):
+		var target := node as Node3D
+		if target == null or target == _player:
+			continue
+		var offset := target.global_position - _player.global_position
+		offset.y = 0.0
+		var dist := offset.length()
+		if dist > reach or dist < 0.05:
+			continue
+		var off_angle := absf(wrapf(atan2(offset.x, offset.z) - wish_yaw, -PI, PI))
+		if off_angle > deg_to_rad(assist_angle_degrees):
+			continue
+		var score := dist + off_angle * 1.5
+		if score < best_score:
+			best_score = score
+			best = target
+	return best
+
+
+## Fist height (skeleton cm from the shoulder) that meets the target's head
+## (low = 0) or body (low = 1), from this body's own shoulder: a short build
+## reaches up, a tall one down. Targets are taken as an average adult.
+func _aim_at_target(target: Node3D, low: float) -> float:
+	if _skeleton == null:
+		return lerpf(aim_high, aim_low, low)
+	var unit := _skeleton.global_basis.get_scale().y
+	var shoulder_bone := _skeleton.find_bone("mixamorig_RightArm")
+	if unit < 1e-5 or shoulder_bone < 0:
+		return lerpf(aim_high, aim_low, low)
+	var shoulder := (_skeleton.global_transform * _skeleton.get_bone_global_pose(shoulder_bone).origin).y
+	var goal := target.global_position.y + lerpf(1.52, 1.12, low)
+	var centimetres := (goal - shoulder) / unit
+	return clampf(centimetres, aim_low - 6.0, aim_high + 10.0)
 
 
 ## Strike direction: toward a target in range and in front if there is one,
@@ -324,7 +530,11 @@ func _resolve_ko_miss() -> void:
 
 func _update_ryu() -> void:
 	var want := {}
-	if striking:
+	var moves := _player.moves
+	if moves and (moves.state == PlayerMoves.State.STEP or moves.state == PlayerMoves.State.AIR_DASH) and moves.step_aura:
+		# The step pushes aura into the legs (ProgressHUD reads it as Ryu).
+		want = {R.LEFT_LEG: 0.25, R.RIGHT_LEG: 0.25}
+	elif striking:
 		var m := seq.current
 		if m.ryu > 0.0 and seq.time <= m.active_end:
 			want = {m.region: m.ryu}
@@ -476,6 +686,9 @@ func _on_contact(hit: Dictionary, at: Vector3) -> void:
 	if target:
 		result = target.take_strike(strike)
 		power = clampf(result.damage / 60.0, 0.0, 1.0)
+		if result and result.blocked:
+			var guard_density: float = result.defender_density
+			FeelFx.guard_sparks(get_tree().current_scene, strike.point, -strike.direction, guard_density)
 		struck.emit(target, result)
 	else:
 		# Multiplayer: a prop the host simulates is pushed there (prop_push_hook).
@@ -515,9 +728,13 @@ func _feedback(m: StrikeMove, strike: Strike, power: float, ko_charge: float) ->
 	var stop := m.hit_stop * (0.85 + 0.6 * power)
 	if is_ko:
 		stop = m.hit_stop + 0.04 * ko_charge
-	hit_stop(clampf(stop, 0.045, 0.13))
+	if m.heavy:
+		stop += 0.02
+	hit_stop(clampf(stop, 0.045, 0.15))
 	var rig := _player.camera_rig
 	rig.add_trauma(m.trauma * ((0.5 + 0.5 * ko_charge) if is_ko else (0.6 + 0.6 * power)))
+	# The view is knocked along the blow, harder for heavies and Ko.
+	rig.punch(strike.direction, (0.25 + 0.5 * power) * (1.6 if m.heavy else 1.0) + (0.8 * ko_charge if is_ko else 0.0))
 	rig.kick_fov(m.fov_kick * ((0.4 + 0.6 * ko_charge) if is_ko else (0.7 + 0.5 * power)))
 	var size := clampf(0.5 + power * 0.8, 0.5, 1.3) + (1.4 * ko_charge if is_ko else 0.0)
 	HitEffect.spawn(get_tree().current_scene, strike.point, -strike.direction, size, is_ko and ko_charge > 0.3)

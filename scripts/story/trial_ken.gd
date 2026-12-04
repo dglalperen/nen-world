@@ -36,7 +36,7 @@ func run(director: StoryDirector) -> void:
 	d.show_aura_hud(true)
 	dummy = _nearest_dummy(StoryDirector.GYO_MENTOR)
 	if dummy == null:
-		await d.say(StoryDirector.TRIAL_PROMISES[NenProgress.Technique.KEN])
+		await d.say("Ken needs something to hit you with, and every training post is gone. Ask me again when there is one.")
 		d.remove_meta("lesson")
 		return
 	var spot := dummy.global_position + _forward(dummy) * STAND_OFF
@@ -80,11 +80,13 @@ func run(director: StoryDirector) -> void:
 	d.ui.gauges.rounds_total = NEEDED
 	d.ui.gauges.rounds_ok.clear()
 	dummy.call(&"start_sparring", player)
+	# Stopped mid-drill (free training): the drill parks for good, so the
+	# dummy stops swinging and gets its own pace back here.
+	d.story_stopped.connect(_end_drill, CONNECT_ONE_SHOT)
 	await _drill()
-	dummy.disconnect(&"spar_strike", _on_spar_strike)
-	nen.ken_broke.disconnect(_on_ken_broke)
-	dummy.call(&"stop_sparring")
-	dummy.set(&"spar_interval", _interval)
+	if d.story_stopped.is_connected(_end_drill):
+		d.story_stopped.disconnect(_end_drill)
+	_end_drill()
 	d.ui.gauges.mode = StoryGauges.Mode.NONE
 	d.ui.prompt("")
 	await d.wait(1.0)
@@ -109,13 +111,24 @@ func run(director: StoryDirector) -> void:
 	d.remove_meta("lesson")
 
 
+## The dummy back to itself: no more swings, its own pace, our hooks off.
+func _end_drill() -> void:
+	if dummy == null or not is_instance_valid(dummy):
+		return
+	if dummy.is_connected(&"spar_strike", _on_spar_strike):
+		dummy.disconnect(&"spar_strike", _on_spar_strike)
+	if d.nen.ken_broke.is_connected(_on_ken_broke):
+		d.nen.ken_broke.disconnect(_on_ken_broke)
+	dummy.call(&"stop_sparring")
+	dummy.set(&"spar_interval", _interval)
+
+
 ## Until NEEDED blows have landed inside Ken: reads the Ken input, prompts,
 ## and times the holds.
 func _drill() -> void:
-	var tree := d.get_tree()
 	var nen := d.nen
 	while held_blows < NEEDED:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		_read_ken()
 		if nen.ken_active:

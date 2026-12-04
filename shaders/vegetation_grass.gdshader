@@ -37,6 +37,12 @@ uniform vec2 path_ends[12];
 uniform int path_count = 0;
 uniform float landmark_ring = 45.0;
 uniform float landmark_radius = 1.2;
+// The same footprints and pillars (R, 1 = no grass) and the paths (G, the
+// path amount) baked into a texture over `clear_rect` (x, z, w, h) by
+// vegetation.gd: one fetch instead of the loops for every blade vertex.
+// Outside the rect there is nothing to keep clear. w = 0: use the loops.
+uniform sampler2D clear_tex : filter_linear, repeat_disable;
+uniform vec4 clear_rect = vec4(0.0);
 
 varying vec3 v_normal;
 varying float v_t;
@@ -91,11 +97,21 @@ void vertex() {
 		h5 = veg_hash_f(cell, 5.0);
 		base = cell + (vec2(h1, h2) - 0.5) * spacing * 0.95;
 		field = textureLod(field_tex, (base - field_rect.xy) / field_rect.zw, 0.0);
-		path = path_count > 0 ? path_amount(base) : 0.0;
+		bool baked = clear_rect.z > 0.0;
+		vec2 clear = vec2(0.0);
+		if (baked) {
+			vec2 cuv = (base - clear_rect.xy) / clear_rect.zw;
+			if (cuv.x > 0.0 && cuv.y > 0.0 && cuv.x < 1.0 && cuv.y < 1.0) {
+				clear = textureLod(clear_tex, cuv, 0.0).rg;
+			}
+			path = clear.g;
+		} else {
+			path = path_count > 0 ? path_amount(base) : 0.0;
+		}
 		float density = mix(field.g, field.a, flower_layer) * density_scale;
 		density *= 1.0 - mix(0.82, 1.0, flower_layer) * path;
 		grow = clamp((layer * density - rank) * 8.0, 0.0, 1.0);
-		if (grow > 0.0 && blocked(base)) {
+		if (grow > 0.0 && (baked ? clear.r > 0.5 : blocked(base))) {
 			grow = 0.0;
 		}
 	}

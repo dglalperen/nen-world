@@ -24,6 +24,8 @@ const KANJI_FONTS := ["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", 
 @export var fade_time := 0.22
 
 var showing := false
+## Counts lines shown, so a caller can tell whether its line is still up.
+var line_serial := 0
 var typing := false
 ## Choices on screen (empty = none).
 var choices: Array = []
@@ -67,6 +69,7 @@ func _ready() -> void:
 
 ## Shows a line. `kanji` is drawn in the portrait circle (empty = no portrait).
 func show_line(speaker: String, kanji: String, text: String) -> void:
+	line_serial += 1
 	_name.text = speaker.to_upper()
 	_portrait_kanji = kanji
 	_portrait.visible = not kanji.is_empty()

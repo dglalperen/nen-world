@@ -39,6 +39,26 @@ func _initialize() -> void:
 	var cross := InputEventJoypadButton.new()
 	cross.button_index = JOY_BUTTON_A
 	_check(settings.event_label(cross) == "Cross", "PlayStation names")
+
+	# Graphics presets: each sets every graphics option; a hand-moved option
+	# reads as Custom until it matches a preset again.
+	settings.apply_preset("low")
+	_check(settings.graphics_preset == 0 and settings.vegetation_quality == 0 and not settings.ssao and settings.render_scale < 0.9, "Low preset applies")
+	_check(settings.quality_level(&"aura") == 0 and settings.quality_level(&"effects") == 0, "quality_level reads the options")
+	settings.apply_preset(2)
+	_check(settings.graphics_preset == 2 and settings.msaa == 1 and settings.ssao and settings.render_scale == 1.0, "High preset applies")
+	settings.set_graphics_option("aura_quality", 1)
+	_check(settings.graphics_preset == 4, "moving one option makes it Custom")
+	settings.set_graphics_option("aura_quality", 2)
+	_check(settings.graphics_preset == 2, "and back to High when it matches again")
+	for i in settings.GRAPHICS_PRESETS.size():
+		var keys: Array = settings.GRAPHICS_PRESETS[i].keys()
+		keys.sort()
+		var expected: Array = settings.GRAPHICS_KEYS.duplicate()
+		expected.sort()
+		_check(keys == expected, "%s sets every graphics option" % settings.GRAPHICS_PRESET_NAMES[i])
+	_check(GraphicsQuality.aura_shell_slot(1, 4, 2) > 0.3 and GraphicsQuality.aura_shell_slot(2, 4, 0) < 0.0 and GraphicsQuality.aura_shell_slot(3, 4, 0) == 1.0, "aura detail picks the shell layers")
+	_check(GraphicsQuality.aura_shell_slot(1, 4, 1) == 0.5 and GraphicsQuality.aura_shell_slot(2, 4, 1) < 0.0, "Medium keeps one middle layer")
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 

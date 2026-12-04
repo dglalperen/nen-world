@@ -179,7 +179,12 @@ static func shove(target: Node3D, point: Vector3, impulse: Vector3) -> void:
 
 ## The camera's ray through the screen centre: {origin, normal}.
 func aim_ray() -> Dictionary:
-	# (Generalised: another Nen user, such as the sparring partner, aims with its own eyes.)
+	# (Generalised: a user's aim override (net, AI) wins; another Nen user,
+	# such as the sparring partner, aims with its own eyes.)
+	var override := HatsuCarrier.aim_override(player)
+	if override.is_valid():
+		var eyes := player.global_position + Vector3.UP * 1.55
+		return {"origin": eyes, "normal": HatsuCarrier.user_aim(player, eyes)}
 	if player and player.has_method(&"hatsu_aim_ray"):
 		return player.call(&"hatsu_aim_ray")
 	var camera := get_viewport().get_camera_3d()

@@ -114,12 +114,11 @@ func run(director: StoryDirector) -> void:
 ## The coated attempts: until all boards go with the stave whole. A stave
 ## that snaps (coat not settled) is replaced and the stand restacked.
 func _coated() -> void:
-	var tree := d.get_tree()
 	var nen := d.nen
 	var hands := d.player.combat.hands
 	var tries := snapped
 	while not cleared:
-		await tree.process_frame
+		await d.next_frame()
 		_read_shu()
 		if stand.remaining == 0 and snapped == tries:
 			# Through: but only if the stave came out of it whole.
@@ -186,7 +185,7 @@ func _build_stand() -> void:
 	stand = HeldObjectStack.new()
 	stand.name = "ShuTrialStand"
 	stand.auto_restack = false
-	d.get_tree().current_scene.add_child(stand)
+	d.add_prop(stand)
 	var at := STAND
 	var space := d.player.get_world_3d().direct_space_state
 	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(STAND + Vector3.UP * 3.0, STAND + Vector3.DOWN * 3.0))

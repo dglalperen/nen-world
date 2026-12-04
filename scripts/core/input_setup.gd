@@ -6,6 +6,8 @@ extends Node
 ## on a pad (and on keys too) they are modifiers on guard, read by
 ## NenController and HeldObjectHands: guard + Ren = Ken, guard + Zetsu = In,
 ## guard + Ten = Shu, guard + strike with an object in hand = throw.
+## The same goes for the step and the heavy strike: guard + jump steps
+## (PlayerMoves), guard + strike with empty hands throws a heavy (PlayerCombat).
 
 const KEYS := {
 	"move_forward": [KEY_W, KEY_UP],
@@ -37,12 +39,17 @@ const KEYS := {
 	"nen_type_cycle": [KEY_F2],
 	"interact": [KEY_X],
 	"journal": [KEY_TAB],
+	"dodge": [KEY_CTRL],
+	"lock_on": [KEY_L],
+	"heavy_attack": [KEY_N],
 }
 
 const MOUSE_BUTTONS := {
 	"attack": [MOUSE_BUTTON_LEFT],
 	"guard": [MOUSE_BUTTON_RIGHT],
 	"throw": [MOUSE_BUTTON_MIDDLE],
+	"heavy_attack": [MOUSE_BUTTON_XBUTTON1],
+	"lock_on": [MOUSE_BUTTON_XBUTTON2],
 }
 
 const JOY_AXES := {
@@ -71,6 +78,7 @@ const JOY_BUTTONS := {
 	"menu": [JOY_BUTTON_START],
 	"interact": [JOY_BUTTON_DPAD_RIGHT],
 	"journal": [JOY_BUTTON_BACK],
+	"lock_on": [JOY_BUTTON_RIGHT_STICK],
 }
 
 

@@ -161,7 +161,8 @@ func _toggle_net_panel() -> void:
 	title.add_theme_font_size_override("font_size", 18)
 	column.add_child(title)
 	var hint := Label.new()
-	hint.text = "Up to four in the same valley, in free training."
+	hint.text = "Up to four players in the same valley (the host may allow more)."
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.add_theme_color_override("font_color", COLOR_DIM)
 	column.add_child(hint)
@@ -225,11 +226,11 @@ func _build() -> void:
 	column.add_child(subtitle)
 	column.add_child(_spacer(22))
 
-	_begin = _button("Begin apprenticeship", "begin", column)
+	_begin = _button("Begin apprenticeship  ·  single-player", "begin", column)
 	if director.has_saved_story():
 		_button("Continue", "continue", column)
 	_button("Free training  ·  everything unlocked", "free", column)
-	_button("Play together  ·  host or join", "together", column)
+	_button("Play together  ·  LAN or internet", "together", column)
 	_button("Appearance", "appearance", column)
 	column.add_child(_spacer(12))
 	_button("Settings", "settings", column)

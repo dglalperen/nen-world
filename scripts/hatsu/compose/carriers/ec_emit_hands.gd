@@ -70,10 +70,11 @@ func aim_direction(from: Vector3) -> Vector3:
 
 
 static func aim_from(player_: Node3D, from: Vector3, range_: float) -> Vector3:
-	# (Generalised for carriers driven by another Nen user: the sparring
-	# partner aims with its own eyes, not the camera.)
-	if player_.has_method(&"hatsu_aim"):
-		return player_.call(&"hatsu_aim", from)
+	# (Generalised for carriers driven by another Nen user: a remote or AI
+	# user's aim override, or the sparring partner's own eyes, not the camera.)
+	var own := HatsuCarrier.user_aim(player_, from)
+	if own != Vector3.ZERO:
+		return own
 	var viewport := player_.get_viewport()
 	var camera := viewport.get_camera_3d()
 	if camera == null:
@@ -104,8 +105,14 @@ func palm_point(radius: float) -> Vector3:
 	return mid + forward * (PALM_GAP * radius)
 
 
-## The body turns to where the camera looks.
+## The body turns to where the camera looks (or, for a user with its own
+## aim, where that points: an AI or remote user mustn't turn with the local
+## camera).
 func face_aim() -> void:
+	var own := HatsuCarrier.user_aim(player, player.global_position + Vector3.UP * 1.3)
+	if own != Vector3.ZERO:
+		face_yaw(atan2(own.x, own.z))
+		return
 	var camera := player.get_viewport().get_camera_3d()
 	if camera == null:
 		return

@@ -40,6 +40,9 @@ func _ready() -> void:
 		var player := AudioStreamPlayer.new()
 		add_child(player)
 		_pool_2d.append(player)
+	# First-use loads (sounds, carrier scripts, burst shaders) in the
+	# background while the world builds (res://scripts/core/warmup.gd).
+	load("res://scripts/core/warmup.gd").call(&"start", get_tree())
 
 
 ## A positional one-shot at `position`. Returns the player (null if skipped).

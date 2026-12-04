@@ -84,7 +84,7 @@ func _process(delta: float) -> void:
 		var focus := AuraVisual.focus_of(_tip[FOCUS_REGIONS[i]] * minf(shown, 1.5))
 		var wisp := _focus[i]
 		wisp.emitting = visible_aura and focus > 0.08
-		wisp.amount_ratio = clampf(focus * 1.15, 0.1, 1.0)
+		wisp.amount_ratio = clampf(focus * 1.15, 0.1, 1.0) * _wisp_share
 		var bones := _focus_bones[i]
 		wisp.global_position = _bone_position(bones[0]).lerp(_bone_position(bones[1]), 0.5)
 	# Its own Gyo: two faint points of light where the eyes are.
@@ -157,6 +157,9 @@ func _map_bones() -> void:
 	_head_bone = skeleton.find_bone("mixamorig_Head")
 
 
+## Shell layers and wisps follow the aura detail through MentorAura's
+## _apply_quality (GraphicsQuality), run at the end of setup and on
+## Settings.changed.
 func _build_shells(model: Node3D) -> void:
 	for source: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
 		if source.skin == null:

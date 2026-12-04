@@ -16,13 +16,34 @@ extends RefCounted
 ##
 ## At zero health a player yields (NetYield): kneels, bows, gets up with some
 ## health back. Nothing lands on a yielding player.
+##
+## Lag compensation: the attacker hits the puppet it sees, which is the
+## defender as they were a little while ago (the defender's clock time the
+## puppet shows, `shown_ms`, rides with the blow, with where the puppet
+## stood). The defender rewinds its own body to that moment from a short
+## history and accepts the blow if the attacker's picture matches it (within
+## REWIND_SLACK m): favour the attacker, as everyone's view is late. Bounded:
+## a blow seen more than MAX_REWIND_MS ago, or a picture that doesn't match
+## (the defender had already dashed away), is refused.
+
+## How far back a blow may reach (ms), and how far the attacker's picture of
+## the defender may be off from the defender's own record of that moment (m).
+const MAX_REWIND_MS := 600.0
+const REWIND_SLACK := 1.1
+const HISTORY_MS := 1000.0
 
 ## Blows sent / received this session (logs and tests).
 var hits_sent := 0
 var hits_taken := 0
 var results_seen := 0
 var yields := 0
+var refused_late := 0
+var refused_far := 0
+## Rewind depth (ms) of the last accepted blow (logs, tests).
+var last_rewind_ms := 0.0
 var _yield: NetYield
+## Our own body's recent positions: [clock ms, position] (oldest first).
+var _history: Array = []
 
 
 
@@ -76,13 +97,51 @@ func _on_remote_strike(puppet: Player, strike: Strike) -> DamageModel.Result:
 		return result
 	var frame := NetHit.frame_of(puppet.global_position, puppet.visual.rotation.y)
 	var hit := NetHit.from_strike(strike, frame)
-	Net._hit.rpc_id(driver.peer_id, ref[0], ref[1], hit.encode(), strike.caption)
+	# What we saw: the defender's clock time the puppet shows, and where.
+	var seen_ms := driver.shown_ms if mine else -1.0
+	Net._hit.rpc_id(driver.peer_id, ref[0], ref[1], hit.encode(), strike.caption, seen_ms, puppet.global_position)
 	hits_sent += 1
 	return result
 
 
+## Each tick (NetWorld.tick): where our own body is, for rewinding.
+func record(now_ms: float, position: Vector3) -> void:
+	_history.append([now_ms, position])
+	while _history.size() > 2 and now_ms - float(_history[0][0]) > HISTORY_MS:
+		_history.pop_front()
+
+
+## Our body at `at_ms` (interpolated in the history; INF if not covered).
+func position_at(at_ms: float) -> Vector3:
+	if _history.is_empty() or at_ms < float(_history[0][0]):
+		return Vector3.INF
+	for i in range(_history.size() - 1, -1, -1):
+		var a: Array = _history[i]
+		if float(a[0]) <= at_ms:
+			if i == _history.size() - 1:
+				return a[1]
+			var b: Array = _history[i + 1]
+			var t := (at_ms - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.001)
+			return (a[1] as Vector3).lerp(b[1], t)
+	return Vector3.INF
+
+
+## The verdict on a blow aimed at what the attacker saw (pure on its inputs):
+## "" accepts it, "late" / "far" refuse it.
+static func judge(now_ms: float, seen_ms: float, seen_at: Vector3, then_at: Vector3) -> String:
+	if seen_ms < 0.0:
+		return "" # Not a player's view (a dummy's counter): nothing to rewind.
+	if now_ms - seen_ms > MAX_REWIND_MS:
+		return "late"
+	if then_at == Vector3.INF:
+		return ""
+	var off := Vector2(seen_at.x - then_at.x, seen_at.z - then_at.z).length()
+	return "far" if off > REWIND_SLACK or absf(seen_at.y - then_at.y) > 1.5 else ""
+
+
 ## `_hit`: a blow from another machine on our own body.
-func on_hit(attacker_type: int, attacker_id: int, bytes: PackedByteArray, caption: String) -> void:
+func on_hit(attacker_type: int, attacker_id: int, bytes: PackedByteArray, caption: String,
+		seen_ms := -1.0, seen_at := Vector3.ZERO) -> void:
 	var local: Player = Net.local_player()
 	if local == null or yielding:
 		return
@@ -91,6 +150,19 @@ func on_hit(attacker_type: int, attacker_id: int, bytes: PackedByteArray, captio
 	var hit := NetHit.decode(bytes, caption)
 	if hit == null:
 		return
+	var now := Net.clock_ms()
+	var verdict := judge(now, seen_ms, seen_at, position_at(seen_ms) if seen_ms >= 0.0 else Vector3.INF)
+	if verdict == "late":
+		refused_late += 1
+		if Net.verbose:
+			print("[net] blow refused: seen %.0f ms ago (max %.0f)" % [now - seen_ms, MAX_REWIND_MS])
+		return
+	if verdict == "far":
+		refused_far += 1
+		if Net.verbose:
+			print("[net] blow refused: we weren't where the attacker saw us")
+		return
+	last_rewind_ms = now - seen_ms if seen_ms >= 0.0 else 0.0
 	var attacker: Node3D = Net.node_of(attacker_type, attacker_id)
 	var frame := NetHit.frame_of(local.global_position, local.visual.rotation.y)
 	var strike := hit.to_strike(frame, attacker)

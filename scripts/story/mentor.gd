@@ -77,7 +77,7 @@ func _ready() -> void:
 	pose.name = "ProceduralPose"
 	skeleton.add_child(pose)
 	pose.add_overlay(_overlay)
-	_dress()
+	dress_body(model, skeleton)
 	aura = MentorAura.new()
 	aura.name = "Aura"
 	add_child(aura)
@@ -267,8 +267,9 @@ func _clip(clip_name: String) -> AnimationNodeAnimation:
 
 
 ## Clothes and hair: the gi shader on the body (part per skin bind), and a
-## sash and topknot on bone attachments.
-func _dress() -> void:
+## sash and topknot on bone attachments. Static: Oboro's fighting body for
+## the graduation bout (MentorFighter) wears the same.
+static func dress_body(body: Node3D, skel: Skeleton3D) -> void:
 	var weave := NoiseTexture2D.new()
 	var noise := FastNoiseLite.new()
 	noise.noise_type = FastNoiseLite.TYPE_CELLULAR
@@ -278,7 +279,7 @@ func _dress() -> void:
 	weave.width = 256
 	weave.height = 256
 	weave.generate_mipmaps = true
-	for source: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+	for source: MeshInstance3D in body.find_children("*", "MeshInstance3D", true, false):
 		var parts := PackedInt32Array()
 		parts.resize(128)
 		var joints := source.name.contains("Joints")
@@ -286,7 +287,7 @@ func _dress() -> void:
 			var bone := source.skin.get_bind_bone(b)
 			var bone_name := source.skin.get_bind_name(b)
 			if bone >= 0:
-				bone_name = skeleton.get_bone_name(bone)
+				bone_name = skel.get_bone_name(bone)
 			parts[b] = _part_for(bone_name, joints)
 		var material := ShaderMaterial.new()
 		material.shader = GI_SHADER
@@ -298,7 +299,7 @@ func _dress() -> void:
 	var cloth := StandardMaterial3D.new()
 	cloth.albedo_color = Color(0.86, 0.83, 0.76)
 	cloth.roughness = 0.95
-	var hips := _attachment("mixamorig_Hips")
+	var hips := _attachment(skel, "mixamorig_Hips")
 	var band := MeshInstance3D.new()
 	var torus := TorusMesh.new()
 	torus.inner_radius = 0.135
@@ -335,7 +336,7 @@ func _dress() -> void:
 	hair.albedo_color = Color(0.05, 0.05, 0.06)
 	hair.roughness = 0.55
 	hair.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
-	var head := _attachment("mixamorig_Head")
+	var head := _attachment(skel, "mixamorig_Head")
 	var cap := MeshInstance3D.new()
 	var cap_mesh := SphereMesh.new()
 	cap_mesh.radius = 0.108
@@ -368,10 +369,10 @@ func _dress() -> void:
 	head.add_child(tie)
 
 
-func _attachment(bone_name: String) -> BoneAttachment3D:
+static func _attachment(skel: Skeleton3D, bone_name: String) -> BoneAttachment3D:
 	var attach := BoneAttachment3D.new()
 	attach.bone_name = bone_name
-	skeleton.add_child(attach)
+	skel.add_child(attach)
 	return attach
 
 

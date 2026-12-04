@@ -41,6 +41,9 @@ var driving := true
 ## Ticks the clock (false while a preset or a hold fixes it).
 var running := true
 var lighting: DayLighting
+## Multiplayer: a client's clock follows the host's (Net, net_follow) and
+## ignores its own time settings until the session ends.
+var net_following := false
 var _held := false
 var _hold_target := 0.0
 var _hold_rate := 0.0
@@ -71,7 +74,7 @@ func _ready() -> void:
 
 func _apply_settings() -> void:
 	var settings := get_node_or_null(^"/root/Settings")
-	if settings == null or _held:
+	if settings == null or _held or net_following:
 		return
 	day_minutes = DAY_LENGTHS[clampi(int(settings.get(&"day_length")), 0, DAY_LENGTHS.size() - 1)]
 	var preset := clampi(int(settings.get(&"time_of_day")), 0, PRESET_HOURS.size() - 1)
@@ -115,6 +118,30 @@ func set_hour(h: float) -> void:
 	if _held:
 		_hold_target = hour
 	lighting.apply(true)
+
+
+## Multiplayer (Net): the host's clock was `h` `late` seconds ago, running
+## (or stopped) at `day` minutes a day. Far off it jumps; near, it closes half
+## the gap (each update, every few seconds), so the sky never hops.
+func net_follow(h: float, day: float, run: bool, late := 0.0) -> void:
+	net_following = true
+	day_minutes = clampf(day, 1.0, 1000.0)
+	running = run
+	var target := wrapf(h + (late * 24.0 / (day_minutes * 60.0) if run else 0.0), 0.0, 24.0)
+	var diff := wrapf(target - hour, -12.0, 12.0)
+	if absf(diff) > 0.25:
+		hour = target
+		if lighting:
+			lighting.apply(true)
+	else:
+		hour = wrapf(hour + diff * 0.5, 0.0, 24.0)
+
+
+## The session ended: back to this machine's own settings.
+func net_follow_end() -> void:
+	if net_following:
+		net_following = false
+		_apply_settings()
 
 
 ## Story: eases the clock to `h` over `blend` seconds (0 = at once) and holds it.

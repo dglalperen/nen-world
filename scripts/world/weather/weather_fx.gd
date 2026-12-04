@@ -19,6 +19,11 @@ var _rain_process: ParticleProcessMaterial
 var _rain_material: ShaderMaterial
 var _splash_material: ShaderMaterial
 var _mist_material: ShaderMaterial
+## Settings' effects quality as a share of the drops, and the fog quality's
+## share of the mist banks.
+var _effects := 1.0
+var _mist_banks := 1.0
+var _sent := {}
 
 
 func _ready() -> void:
@@ -26,6 +31,27 @@ func _ready() -> void:
 	_build_rain()
 	_build_splashes()
 	_build_mist()
+	_apply_quality()
+	var settings := get_node_or_null(^"/root/Settings")
+	if settings:
+		settings.changed.connect(_apply_quality)
+
+
+## Effects quality thins the rain and its splashes (Low a third, Medium two
+## thirds); fog quality Low leaves out the drifting mist banks (the fog
+## itself still thickens), Medium draws fewer of them.
+func _apply_quality() -> void:
+	_effects = [0.35, 0.65, 1.0, 1.0][GraphicsQuality.level(&"effects")]
+	_mist_banks = [0.0, 0.6, 1.0, 1.0][GraphicsQuality.level(&"fog")]
+
+
+## Sets a shader parameter only when it changed (each set re-uploads the material).
+func _send(material: ShaderMaterial, key: StringName, value: Variant) -> void:
+	var id := material.get_instance_id() * 7 + hash(key)
+	if _sent.get(id) == value:
+		return
+	_sent[id] = value
+	material.set_shader_parameter(key, value)
 
 
 func _shelter(material: ShaderMaterial) -> void:
@@ -143,22 +169,26 @@ func _process(_delta: float) -> void:
 	# Rain: falls from a box above and a little upwind of the camera.
 	var wind_dir := Vector2(cos(deg_to_rad(-35.0)), sin(deg_to_rad(-35.0)))
 	var slant := 0.08 + 0.12 * w.wind
-	_rain_process.direction = Vector3(wind_dir.x * slant, -1.0, wind_dir.y * slant)
+	var direction := Vector3(wind_dir.x * slant, -1.0, wind_dir.y * slant).snappedf(0.002)
+	if not _rain_process.direction.is_equal_approx(direction):
+		_rain_process.direction = direction
 	rain.global_position = cam + Vector3(-wind_dir.x * slant * 9.0, 9.0, -wind_dir.y * slant * 9.0)
 	var raining := w.rain > 0.03
 	_set_emitting(rain, raining)
-	rain.amount_ratio = clampf(w.rain, 0.0, 1.0)
-	_rain_material.set_shader_parameter("tint", Color(0.72 * light, 0.77 * light, 0.86 * light, 0.2 + 0.1 * (1.0 - light)))
+	rain.amount_ratio = clampf(w.rain, 0.0, 1.0) * _effects
+	var l := snappedf(light, 0.005)
+	_send(_rain_material, &"tint", Color(0.72 * l, 0.77 * l, 0.86 * l, 0.2 + 0.1 * (1.0 - l)))
 	# Splashes on the valley floor (flat at y = 0 within the valley).
 	var on_floor := Vector2(cam.x, cam.z).length() < WorldLayout.VALLEY_RADIUS - 4.0
 	splashes.global_position = Vector3(cam.x, 0.0, cam.z)
 	_set_emitting(splashes, raining and on_floor)
-	splashes.amount_ratio = clampf(w.rain, 0.0, 1.0)
-	_splash_material.set_shader_parameter("tint", Color(0.8 * light, 0.84 * light, 0.9 * light, 0.35))
+	splashes.amount_ratio = clampf(w.rain, 0.0, 1.0) * _effects
+	_send(_splash_material, &"tint", Color(0.8 * l, 0.84 * l, 0.9 * l, 0.35))
 	# Mist banks low over the ground.
 	mist.global_position = Vector3(cam.x, maxf(WorldLayout.height_at(cam.x, cam.z), 0.0) + 0.9, cam.z)
-	_set_emitting(mist, w.mist > 0.03)
-	_mist_material.set_shader_parameter("density", clampf(w.mist, 0.0, 1.0) * 0.55)
+	_set_emitting(mist, w.mist > 0.03 and _mist_banks > 0.0)
+	mist.amount_ratio = _mist_banks
+	_send(_mist_material, &"density", snappedf(clampf(w.mist, 0.0, 1.0) * 0.55, 0.002))
 
 
 func _set_emitting(p: GPUParticles3D, on: bool) -> void:

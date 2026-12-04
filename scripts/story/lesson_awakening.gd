@@ -147,7 +147,6 @@ func _session(index: int) -> Array[float]:
 	var accuracies: Array[float] = []
 	var good := 0
 	var breath := 0.0
-	var tree := d.get_tree()
 	while good < GOOD_BREATHS and accuracies.size() < MAX_BREATHS:
 		var error := 0.0
 		var samples := 0
@@ -156,7 +155,7 @@ func _session(index: int) -> Array[float]:
 			StorySounds.play(&"breath_in" if inhale else &"breath_out", -10.0, 1.0 / maxf(d.pace, 0.2) if d.pace < 1.0 else 1.0)
 			var t := 0.0
 			while t < half:
-				await tree.process_frame
+				await d.next_frame()
 				var delta := d.get_process_delta_time()
 				t += delta
 				var k := clampf(t / half, 0.0, 1.0)
@@ -213,7 +212,7 @@ func _forced() -> void:
 	while t < 0.12:
 		t += d.get_process_delta_time()
 		mentor.palm_reach = clampf(t / 0.12, 0.0, 1.0)
-		await d.get_tree().process_frame
+		await d.next_frame()
 	mentor.palm_reach = 1.0
 	# Impact: the nodes burst open.
 	d.ui.flash(1.0)
@@ -300,12 +299,11 @@ func _ten(forced: bool, drift: float, limit: float) -> bool:
 	var rig := player.camera_rig
 	var last_view := Vector2(rig.yaw, rig.pitch)
 	var seed_ := randf() * 100.0
-	var tree := d.get_tree()
 	var beat_timer := 0.0
 	var nudged := 0.0
 	var result := true
 	while calm < 1.0:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		elapsed += delta
 		var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")

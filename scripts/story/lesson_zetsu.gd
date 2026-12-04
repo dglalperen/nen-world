@@ -24,7 +24,7 @@ func run(director: StoryDirector) -> void:
 	birds = StoryBirds.new()
 	birds.name = "Sparrows"
 	birds.position = StoryDirector.BIRDS_AT
-	d.get_tree().current_scene.add_child(birds)
+	d.add_prop(birds)
 	birds.setup(player)
 	d.set_meta("birds", birds)
 
@@ -41,10 +41,9 @@ func run(director: StoryDirector) -> void:
 	var path_angle := 0.0
 	var last_bearing := NAN
 	var barks := 0
-	var tree := d.get_tree()
 	var startled_seen := 0
 	while birds.close_time < REACH_TIME:
-		await tree.process_frame
+		await d.next_frame()
 		# The lesson reads Zetsu itself until it's learned.
 		if d.tapped(&"zetsu"):
 			var aura := nen.aura

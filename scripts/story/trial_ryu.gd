@@ -196,7 +196,6 @@ func run(director: StoryDirector) -> void:
 ## Returns whether the struck region was covered in time. `practice` calls it
 ## out in words and shows the ring for longer.
 func _round(move: int, zone: int, tell: float, practice := false) -> bool:
-	var tree := d.get_tree()
 	var player := d.player
 	var nen := d.nen
 	# A moment at rest first: aura back to even, guard back to nowhere. A key
@@ -206,7 +205,7 @@ func _round(move: int, zone: int, tell: float, practice := false) -> bool:
 	player.combat.health = player.combat.max_health
 	var settle := 0.0
 	while settle < SETTLE_TIME:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		settle += delta
 		_frame_input()
@@ -224,7 +223,7 @@ func _round(move: int, zone: int, tell: float, practice := false) -> bool:
 		d.bark({R.HEAD: "Head.", R.TORSO: "Body.", R.LEFT_LEG: "Leg."}[zone], tell)
 	var waited := 0.0
 	while not _resolved and waited < tell + 2.5:
-		await tree.process_frame
+		await d.next_frame()
 		var delta := d.get_process_delta_time()
 		waited += delta
 		_frame_input()
@@ -267,7 +266,7 @@ func _round(move: int, zone: int, tell: float, practice := false) -> bool:
 	# Let the hit settle before the next one.
 	var after := 0.0
 	while after < (0.9 if not practice else 1.4):
-		await tree.process_frame
+		await d.next_frame()
 		after += d.get_process_delta_time()
 		_frame_input()
 	return ok
