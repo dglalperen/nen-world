@@ -13,6 +13,11 @@ extends Node
 ## a plain physical hop with a shorter window of evasion. During the first
 ## part of a step the body can't be hit (i-frames). In the air it is an air
 ## dash, once per jump, and needs aura.
+##
+## A strike during a step, or just after it (DASH_STRIKE_AFTER), turns into the
+## dash-in strike (PlayerCombat): the step ends there and its speed carries
+## into the strike. Air attacks end on a landing recovery (land_recovery): the
+## crouched three-point landing, a short window with no guard, step or strike.
 
 signal stepped(direction: Vector3, power: float, aura: bool)
 signal rolled
@@ -50,6 +55,8 @@ const SLIDE_FRICTION := 9.0
 const MAX_SLIDE := 5.0
 ## A press is remembered this long (s) while the step can't start yet.
 const BUFFER_TIME := 0.16
+## A strike this soon (s) after a step ends is still a dash-in strike.
+const DASH_STRIKE_AFTER := 0.18
 
 var state := State.NONE
 ## Seconds into the current state.
@@ -62,6 +69,11 @@ var rise := 0.0
 ## Last step's power (distance multiplier) and whether aura drove it.
 var step_power := 1.0
 var step_aura := true
+## Seconds since the last ground step ended (INF before the first).
+var since_step := INF
+## Length (s) of the current hard landing (HARD_LAND_TIME, or an air attack's
+## landing recovery).
+var _hard_land_time := HARD_LAND_TIME
 
 var _player: Player
 var _dir := Vector3.FORWARD
@@ -124,6 +136,8 @@ func gravity_scale() -> float:
 func update(delta: float) -> void:
 	_clock += delta
 	time += delta
+	if state != State.STEP:
+		since_step += delta
 	_cooldown = maxf(0.0, _cooldown - delta)
 	_buffer = maxf(0.0, _buffer - delta)
 	if _player.is_on_floor():
@@ -140,7 +154,7 @@ func update(delta: float) -> void:
 			if time >= ROLL_TIME:
 				_end()
 		State.HARD_LAND:
-			if time >= HARD_LAND_TIME:
+			if time >= _hard_land_time:
 				_end()
 		State.DOWN:
 			_step_down(delta)
@@ -196,7 +210,36 @@ func on_landed(impact: float) -> void:
 		rolled.emit()
 	else:
 		_enter(State.HARD_LAND)
+		_hard_land_time = HARD_LAND_TIME
 		_land_kick = 1.0
+
+
+## True while a strike now would be the dash-in strike: mid-step (ground) or
+## just out of one.
+func dash_ready() -> bool:
+	return state == State.STEP or since_step <= DASH_STRIKE_AFTER
+
+
+## Ends a ground step now (a dash-in strike takes the body over); returns the
+## step's speed at that moment (m/s) for the strike to carry.
+func end_step() -> float:
+	var speed := 0.0
+	if state == State.STEP:
+		var u := clampf(time / STEP_TIME, 0.0, 1.0)
+		speed = _peak * pow(1.0 - u, 1.6)
+		_end()
+	since_step = INF
+	return speed
+
+
+## The crouched landing after an air attack: `seconds` with no guard, step or
+## strike (busy), the knees taking it. Punishable on purpose.
+func land_recovery(seconds: float) -> void:
+	if state == State.DOWN:
+		return
+	_enter(State.HARD_LAND)
+	_hard_land_time = seconds
+	_land_kick = 1.0
 
 
 ## Floors the body: it falls away from the blow along `push` (m/s) and slides.
@@ -326,7 +369,7 @@ func _step_down(delta: float) -> void:
 
 
 func _update_land(delta: float) -> void:
-	var hold := state == State.HARD_LAND and time < HARD_LAND_TIME * 0.55
+	var hold := state == State.HARD_LAND and time < _hard_land_time * 0.55
 	land = lerpf(land, _land_kick, 1.0 - exp(-38.0 * delta))
 	if not hold:
 		_land_kick = move_toward(_land_kick, 0.0, delta / 0.3)
@@ -338,6 +381,8 @@ func _enter(next: State) -> void:
 
 
 func _end() -> void:
+	if state == State.STEP:
+		since_step = 0.0
 	state = State.NONE
 	time = 0.0
 

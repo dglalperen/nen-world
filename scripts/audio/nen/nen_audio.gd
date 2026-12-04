@@ -227,6 +227,10 @@ func _physics_process(_delta: float) -> void:
 				StrikeMove.Kind.HOOK: NenSfx.play(&"swish_cross", player, 1.0 + 2.0 * strength, 0.9 - 0.05 * strength)
 				StrikeMove.Kind.HEAVY: NenSfx.play(&"swish_ko", player, -1.0 + 2.0 * strength, 0.88)
 				StrikeMove.Kind.UPPERCUT: NenSfx.play(&"swish_ko", player, -2.0 + 2.0 * strength, 1.08)
+				StrikeMove.Kind.LOW_KICK: NenSfx.play(&"swish_kick", player, 2.0 * strength, 1.12)
+				StrikeMove.Kind.ROUNDHOUSE: NenSfx.play(&"swish_kick", player, 1.0 + 2.0 * strength, 0.96)
+				StrikeMove.Kind.AXE_KICK, StrikeMove.Kind.STOMP: NenSfx.play(&"swish_kick", player, 2.0 * strength, 0.82)
+				StrikeMove.Kind.DASH, StrikeMove.Kind.AIR: NenSfx.play(&"swish_cross", player, 1.0 + 2.0 * strength, 0.95)
 	elif combat.seq.current != _swish_move:
 		_swish_done = true
 	if combat.guarding and not _was_guard and not combat.striking:

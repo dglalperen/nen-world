@@ -49,6 +49,15 @@ func _initialize() -> void:
 	_test_notebook_habits_and_notes()
 	_test_silk_resisted_by_guard_and_ken()
 	_test_barks_keep_quiet()
+	_test_brain_grabs_a_turtle()
+	_test_brain_punishes_whiffs_and_breaks()
+	_test_reflexes_by_move()
+	_test_parry_and_grab_break_by_skill()
+	_test_brain_mixes_high_and_low()
+	_test_brain_baits_parries()
+	_test_bias_by_situation()
+	_test_notebook_defence_habits()
+	_test_move_data()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -321,6 +330,10 @@ func _test_stone_needs_ko() -> void:
 	var charge := flow.ko_charge
 	var ko := DamageModel.resolve(16.0 * (0.35 + 0.65 * charge), flow.density(R.RIGHT_ARM), BreakingSlab.DEFENCE)
 	_check(ko.damage >= BreakingSlab.BREAK_DAMAGE, "a full novice Ko (%.2f) breaks it (%.1f)" % [charge, ko.damage])
+	# A plain Ryu heavy (no Ko) only cracks it: stone yields to concentration.
+	var heavy := DamageModel.resolve(15.0, 6.5, BreakingSlab.DEFENCE)
+	_check(heavy.damage >= BreakingSlab.CRACK_DAMAGE and heavy.damage < BreakingSlab.BREAK_DAMAGE * BreakingSlab.NON_KO_BREAK,
+		"a Ryu heavy cracks it but doesn't break it (%.1f)" % heavy.damage)
 	_check(flow.density(R.TORSO) < DamageModel.WEAK_BELOW, "…and leaves the body bare while it gathers (%.2f)" % flow.density(R.TORSO))
 
 
@@ -586,3 +599,162 @@ func _check(ok: bool, label: String) -> void:
 		print("FAIL  " + label)
 	else:
 		print("ok    " + label)
+
+
+# --- Defence, grabs, the mix-up and the Ryu split ---------------------------------
+
+func _test_brain_grabs_a_turtle() -> void:
+	var brain := _brain(LV.STEADY, 5)
+	var seen := _seen(1.2)
+	seen.guarding = true
+	seen.guard_time = 2.0
+	seen.turtling = true
+	var is_grab := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.GRAB
+	var grabs := _count(brain, seen, _own(1.0), 100, is_grab)
+	seen.turtling = false
+	seen.guard_time = 0.2
+	var plain := _count(brain, seen, _own(1.0), 100, is_grab)
+	_check(grabs > 15 and plain == 0, "a guard held too long gets grabbed (%d of 100), a raised one doesn't (%d)" % [grabs, plain])
+
+
+func _test_brain_punishes_whiffs_and_breaks() -> void:
+	var is_heavy := func(p: OpponentBrain.Plan) -> bool:
+		return p.action == Action.ATTACK and (p.move == Move.HEAVY or p.move == Move.HIGH_KICK)
+	var seen := _seen(1.4)
+	seen.whiffed = true
+	var adept := _count(_brain(LV.ADEPT, 3), seen, _own(0.3), 100, is_heavy)
+	var novice := _count(_brain(LV.NOVICE, 3), seen, _own(0.3), 100, is_heavy)
+	_check(adept > 55 and adept > novice + 25, "a whiffed big blow is punished, by an adept far more (%d vs %d of 100)" % [adept, novice])
+	var broken := _seen(1.4)
+	broken.guard_broken = true
+	_check(_count(_brain(LV.NOVICE, 3), broken, _own(0.3), 50, is_heavy) > 35, "even a novice hits a broken guard")
+
+
+func _test_reflexes_by_move() -> void:
+	var profile := OpponentTier.profile(LV.ADEPT)
+	profile.guard_chance = 1.0
+	var brain := OpponentBrain.new(profile, 9)
+	var seen := _seen(1.2)
+	seen.striking = true
+	seen.their_move = &"grab"
+	var guards := 0
+	for i in 60:
+		guards += 1 if brain.reflex(seen, true) in [OpponentBrain.Reflex.GUARD, OpponentBrain.Reflex.PARRY] else 0
+	_check(guards == 0, "a guard doesn't answer a grab: it steps out or is caught")
+	seen.their_move = &"low_kick"
+	var checks := 0
+	for i in 60:
+		checks += 1 if brain.reflex(seen, true) == OpponentBrain.Reflex.CHECK else 0
+	_check(checks > 20, "a low kick is checked on the shin (%d of 60)" % checks)
+	seen.their_move = &"jab"
+	var broken_guard := 0
+	for i in 60:
+		broken_guard += 1 if brain.reflex(seen, true, false) in [OpponentBrain.Reflex.GUARD, OpponentBrain.Reflex.PARRY] else 0
+	_check(broken_guard == 0, "with its guard broken it can only slip or take it")
+
+
+func _parries(profile: OpponentTier.Profile, n := 300) -> int:
+	profile.guard_chance = 1.0
+	var brain := OpponentBrain.new(profile, 21)
+	var seen := _seen(1.2)
+	seen.striking = true
+	seen.their_move = &"cross"
+	var count := 0
+	for i in n:
+		count += 1 if brain.reflex(seen, true) == OpponentBrain.Reflex.PARRY else 0
+	return count
+
+
+func _test_parry_and_grab_break_by_skill() -> void:
+	var novice := _parries(OpponentTier.profile(LV.NOVICE))
+	var adept := _parries(OpponentTier.profile(LV.ADEPT))
+	var oboro := _parries(MentorProfile.profile(MentorProfile.Phase.TEST))
+	var last := _parries(MentorProfile.profile(MentorProfile.Phase.LAST))
+	_check(novice < 40 and adept > novice * 2 and oboro > adept, "parries by skill: novice %d, adept %d, Oboro %d of 300" % [novice, adept, oboro])
+	_check(last == 0, "never in the last exchange (Ko against Ko)")
+	_check(MentorProfile.profile(MentorProfile.Phase.TEST).parry_tell > 0.5, "and Oboro's parries show a tell")
+	var nb := OpponentBrain.new(OpponentTier.profile(LV.NOVICE), 4)
+	var ob := OpponentBrain.new(MentorProfile.profile(MentorProfile.Phase.TEST), 4)
+	var n_breaks := 0
+	var o_breaks := 0
+	var late := 0
+	for i in 200:
+		n_breaks += 1 if nb.breaks_grab(0.2) else 0
+		o_breaks += 1 if ob.breaks_grab(0.2) else 0
+		late += 1 if ob.breaks_grab(0.6) else 0
+	_check(n_breaks < 40 and o_breaks > 100 and late == 0, "grab breaks by skill, only if in time (novice %d, Oboro %d, late %d of 200)" % [n_breaks, o_breaks, late])
+
+
+func _test_brain_mixes_high_and_low() -> void:
+	var tally := func(level: int) -> Dictionary:
+		var brain := _brain(level, 13)
+		var out := {}
+		for i in 600:
+			var p := brain.decide(_seen(1.5), _own(5.0))
+			if p.action == Action.ATTACK:
+				out[p.move] = int(out.get(p.move, 0)) + 1
+				for m in p.combo:
+					out[m] = int(out.get(m, 0)) + 1
+		return out
+	var adept: Dictionary = tally.call(LV.ADEPT)
+	var novice: Dictionary = tally.call(LV.NOVICE)
+	_check(int(adept.get(Move.LOW_KICK, 0)) > 5 and int(adept.get(Move.HIGH_KICK, 0)) > 3,
+		"an adept kicks high and low (low %d, high %d)" % [adept.get(Move.LOW_KICK, 0), adept.get(Move.HIGH_KICK, 0)])
+	_check(int(novice.get(Move.HIGH_KICK, 0)) == 0 and int(novice.get(Move.KICK, 0)) > 5, "a novice keeps to the thigh kick")
+
+
+func _test_brain_baits_parries() -> void:
+	var profile := OpponentTier.profile(LV.ADEPT)
+	profile.feint_chance = 0.0
+	var brain := OpponentBrain.new(profile, 6)
+	var is_bait := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.FEINT
+	var before := _count(brain, _seen(1.5), _own(5.0), 200, is_bait)
+	brain.notebook = OpponentNotebook.new()
+	brain.notebook.parry_seen(true)
+	brain.notebook.parry_seen(true)
+	var after := _count(brain, _seen(1.5), _own(5.0), 200, is_bait)
+	_check(before == 0 and after > 20, "once they parry, it feints to bait the parry (%d of 200)" % after)
+
+
+func _test_bias_by_situation() -> void:
+	var adept := _brain(LV.ADEPT, 8)
+	var novice := _brain(LV.NOVICE, 8)
+	var low := _own()
+	low.health = 0.2
+	_check(adept.choose_bias(_seen(), low) < -0.4, "low on health it leans to defence (%.2f)" % adept.choose_bias(_seen(), low))
+	var turtle := _seen()
+	turtle.turtling = true
+	_check(adept.choose_bias(turtle, _own()) > 0.4, "against a turtle it leans to offence (%.2f)" % adept.choose_bias(turtle, _own()))
+	var ko := _seen(3.5)
+	ko.ko = 0.6
+	_check(adept.choose_bias(ko, _own()) < -0.5, "their Ko gathering out of reach: brace (%.2f)" % adept.choose_bias(ko, _own()))
+	_check(absf(novice.choose_bias(turtle, _own())) < absf(adept.choose_bias(turtle, _own())), "a novice barely leans")
+	var plan := adept.decide(_seen(5.0), _own())
+	_check(plan.bias >= -1.0 and plan.bias <= 1.0, "every plan carries a split to lean into (%.2f)" % plan.bias)
+
+
+func _test_notebook_defence_habits() -> void:
+	var nb := OpponentNotebook.new()
+	for i in 4:
+		nb.strike_started(&"cross")
+	_check(nb.habit(&"repeats") > 0.5, "the same blow again and again reads as a habit")
+	nb.observe(10.0, false, false)
+	nb.turtled(5.0)
+	_check(nb.habit(&"turtles") > 0.5, "half a bout behind a guard reads as turtling")
+	nb.parry_seen(true)
+	nb.parry_seen(true)
+	_check(nb.habit(&"parries") >= 1.0, "two parries of hers: they parry")
+	var notes := nb.notes(5)
+	_check(notes.any(func(n: String) -> bool: return "guard" in n or "parr" in n), "and the card says so")
+
+
+func _test_move_data() -> void:
+	var k := OpponentMoves.knockback(Move.HIGH_KICK, Vector3(0, 0, 1))
+	_check(k.z > 1.0 and k.y > 0.0, "a high kick sends the body back along the kick (%s)" % k)
+	var t := OpponentMoves.knockback(Move.GRAB, Vector3(1, 0, 0), true)
+	_check(t.x > 3.0 and t.y > 2.0, "a throw launches up and over (%s)" % t)
+	var ok := true
+	for m in [Move.JAB, Move.HEAVY, Move.KICK, Move.LOW_KICK, Move.HIGH_KICK, Move.GRAB]:
+		ok = ok and OpponentMoves.TELL.has(m) and OpponentMoves.DAMAGE.has(m) and OpponentMoves.GUARD_WEAR.has(m)
+	_check(ok, "every move has a tell, a damage and a guard wear")
+	_check(OpponentMoves.GUARD_WEAR[Move.HIGH_KICK] > OpponentMoves.GUARD_WEAR[Move.JAB], "a high kick wears a guard far more than a jab")

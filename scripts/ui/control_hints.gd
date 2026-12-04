@@ -8,7 +8,8 @@ extends Label
 ## - hanging from a ledge: climb / drop;
 ## - an object in hand: throw, Shu, set it down;
 ## - a new player who hasn't moved, looked, jumped and sprinted yet: the basics;
-## - something to fight within reach (a dummy, Tsumugi): strike, guard, Ko, Ken;
+## - something to fight within reach (a dummy, Tsumugi): strike, kick, grab,
+##   guard, step, Ko, Ken;
 ## - otherwise the Nen this user has learned (Ren, Zetsu, Ten, Gyo, En, Hatsu).
 ## The mouse-capture hint leads while the mouse is free. The row ends with the
 ## key that opens the full list ({hints_toggle}); the full list groups every
@@ -148,8 +149,10 @@ func _compact_items() -> Array:
 		return _with_toggle(items)
 	if _fight_nearby():
 		items.append([s.hint(&"attack"), "strike"])
+		items.append([s.hint(&"kick"), "kick"])
 		items.append([s.hint(&"heavy_attack"), "heavy"])
-		items.append([_guard_hint(), "guard"])
+		items.append([_grab_hint(), "grab"])
+		items.append([_guard_hint(), "guard / parry"])
 		items.append([s.hint(&"dodge"), "step"])
 		items.append([s.hint(&"lock_on"), "lock on"])
 		if _knows(T.KO):
@@ -158,6 +161,8 @@ func _compact_items() -> Array:
 			items.append([_combo(&"ken", &"ren"), "Ken"])
 		if _knows(T.GYO):
 			items.append([s.hint(&"gyo"), "Gyo"])
+		if _knows(T.RYU):
+			items.append([_guard_hint() + " + " + ("D-pad ↑↓" if _pad() else "Wheel"), "Ryu split"])
 		return _with_toggle(items)
 	if _knows(T.REN):
 		items.append(["hold " + s.hint(&"ren"), "Ren"])
@@ -214,6 +219,7 @@ func _full_list() -> Array:
 	if _knows(T.TEN): nen.append([s.hint(&"ten_toggle"), "release Ten"])
 	if _knows(T.GYO): nen.append([s.hint(&"gyo"), "Gyo"])
 	if _knows(T.EN): nen.append(["hold " + s.hint(&"en"), "En"])
+	if _knows(T.RYU): nen.append([_guard_hint() + " + wheel / d-pad ↑↓", "Ryu split (offence / defence)"])
 	if _knows(T.KO): nen.append(["hold " + s.hint(&"ko"), "Ko"])
 	if _knows(T.KEN): nen.append([_combo(&"ken", &"ren"), "Ken"])
 	if _knows(T.IN): nen.append([_combo(&"in", &"zetsu"), "In"])
@@ -221,7 +227,10 @@ func _full_list() -> Array:
 	if not nen.is_empty():
 		groups.append(["NEN", nen])
 	var fight: Array = [[s.hint(&"attack"), "strike"], [s.hint(&"heavy_attack"), "heavy strike"],
-		[_guard_hint(), "guard"], [s.hint(&"dodge"), "aura step (in the air: dash)"], [s.hint(&"lock_on"), "lock on"]]
+		[s.hint(&"kick"), "kick (chain after strikes: roundhouse)"], [_guard_hint() + "+" + s.hint(&"kick"), "axe kick"],
+		[_grab_hint(), "grab and throw"], [_guard_hint(), "guard (raise just before a blow: parry)"],
+		[s.hint(&"dodge"), "aura step (in the air: dash)"], [s.hint(&"dodge") + " then " + s.hint(&"attack"), "dash-in strike"],
+		[s.hint(&"jump") + " then " + s.hint(&"kick"), "stomp"], [s.hint(&"lock_on"), "lock on"]]
 	if _knows(T.SHU):
 		fight.append([s.hint(&"interact"), "pick up / set down"])
 		fight.append([_combo(&"throw", &"attack"), "throw"])
@@ -249,6 +258,11 @@ func _combo(own: StringName, with_guard: StringName) -> String:
 	if _pad():
 		return "%s+%s" % [Settings.hint(&"guard"), Settings.hint(with_guard)]
 	return Settings.hint(own)
+
+
+## Grab: strike + kick together (the `grab` key on a keyboard if it is bound).
+func _grab_hint() -> String:
+	return "%s+%s" % [Settings.hint(&"attack"), Settings.hint(&"kick")]
 
 
 ## Guard has two keyboard bindings by default (RMB and F); show both.

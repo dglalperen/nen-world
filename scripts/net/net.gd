@@ -71,7 +71,7 @@ signal pings_changed
 
 enum State { OFFLINE, HOSTING, CONNECTING, CONNECTED, RECONNECTING }
 
-const PROTOCOL := 3
+const PROTOCOL := 4
 const GAME := "nen-world"
 const DEFAULT_PORT := 24680
 ## The default player cap; the host may set 2..8 (max_players).

@@ -5,7 +5,13 @@ extends RefCounted
 ## hit-stop, lock-on framing, the partner reacting and being floored, the
 ## player flinching, guarding (aura splash) and being knocked down and getting
 ## up, and a wide build's guard. Shots freeze time through the
-## TimeScaleCoordinator so each pose is caught exactly.
+## TimeScaleCoordinator so each pose is caught exactly. The impact part shows
+## the parry flash and guard shatter (FeelFx), the hit-stop ladder, a dummy
+## knocked along by a roundhouse's launch and the partner's region reactions
+## (head snap, leg buckle, roundhouse spin, uppercut lift).
+##
+## COMBAT_FEEL_ONLY=<parts> (comma list) limits it: move (sprint to steps),
+## string, partner, reactions, wide, heights, impact.
 
 const FREEZE_KEY := &"autotest_freeze"
 
@@ -33,15 +39,24 @@ func run(t_) -> void:
 		_started += 1
 		t.log_line("strike %s heavy=%s" % [StrikeMove.Kind.keys()[m.kind], m.heavy]))
 	combat.struck.connect(_on_struck)
-	await _sprint_and_turn()
-	await _stairs()
-	await _landings()
-	await _steps()
-	await _string_on_dummy()
-	await _lock_on_and_partner()
-	await _player_reactions()
-	await _wide_build_guard()
-	await _heights_reach()
+	var only := OS.get_environment("COMBAT_FEEL_ONLY").to_lower()
+	if only == "" or "move" in only:
+		await _sprint_and_turn()
+		await _stairs()
+		await _landings()
+		await _steps()
+	if only == "" or "string" in only:
+		await _string_on_dummy()
+	if only == "" or "partner" in only:
+		await _lock_on_and_partner()
+	if only == "" or "reactions" in only:
+		await _player_reactions()
+	if only == "" or "wide" in only:
+		await _wide_build_guard()
+	if only == "" or "heights" in only:
+		await _heights_reach()
+	if only == "" or "impact" in only:
+		await _impact()
 	await t.wait(0.3)
 	if hud:
 		hud.offset.y -= 5000.0
@@ -379,6 +394,97 @@ func _heights_reach() -> void:
 		t.log_line("height scale %.2f: aim=%.1f cm, connected=%d" % [look.height_scale(), player.animator.pose.strike_aim, hits[0]])
 	dresser.apply(before)
 	await t.wait(0.3)
+
+
+# --- Impact: parry, shatter, hit-stop, launch, region reactions ------------------
+
+func _check(label: String, ok: bool, detail := "") -> void:
+	t.log_line("%s %s  %s" % ["PASS" if ok else "FAIL", label, detail])
+	if not ok:
+		push_error("[combat_feel] check failed: " + label)
+
+
+func _impact() -> void:
+	var dummy := _dummy(0)
+	_stand_before(dummy, 1.3)
+	rig.distance = 3.0
+	var side := player.visual.rotation.y + PI * 0.5
+	await t.wait(0.8)
+	var root := player.get_tree().current_scene
+	var at := player.global_position.lerp(dummy.global_position, 0.5) + Vector3.UP * 1.35
+	var toward := (dummy.global_position - player.global_position)
+	toward.y = 0.0
+	toward = toward.normalized()
+	# The parry flash: a hard white flash and a ring facing the blow.
+	FeelFx.parry_flash(root, at, -toward)
+	await t.wait(0.05)
+	await _view_shot("f40_parry_flash", side, deg_to_rad(-8))
+	await t.wait(0.6)
+	# The guard shatter: shards and a flat ring, a wisp cloud sinking.
+	FeelFx.guard_shatter(root, at)
+	await t.wait(0.06)
+	await _view_shot("f41_guard_shatter", side, deg_to_rad(-8))
+	await t.wait(0.25)
+	await _view_shot("f42_guard_shatter_later", side, deg_to_rad(-8))
+	await t.wait(0.8)
+	# The hit-stop ladder: block < light < heavy < break; a parry is its own beat.
+	var stops := []
+	for row: Array in [[GuardState.Outcome.BLOCK, 10.0, false], [GuardState.Outcome.HIT, 6.0, false],
+			[GuardState.Outcome.HIT, 30.0, true], [GuardState.Outcome.BREAK, 10.0, false], [GuardState.Outcome.PARRY, 0.0, false]]:
+		stops.append(FeelFx.impact_stop(0.06, row[1], row[0], row[2]))
+	t.log_line("impact stops block/jab/heavy/break/parry: %s" % str(stops))
+	_check("hit-stop grows with the blow", stops[0] < stops[1] and stops[1] < stops[2] and stops[2] <= stops[3],
+		str(stops))
+	# A roundhouse's launch swings the dummy's post (knockback on a clean hit).
+	var kick := _strike(20.0, toward, 1.2, StrikeMove.roundhouse() if StrikeMove.new().has_method(&"roundhouse") else StrikeMove.jab(), 10.0)
+	kick.point = dummy.global_position + Vector3.UP * 1.2 - toward * 0.25
+	kick.knockback = toward * 2.4 + Vector3.UP * 0.6
+	kick.attacker = player
+	dummy.take_strike(kick)
+	await t.wait(0.2)
+	await _view_shot("f43_dummy_launched", side, deg_to_rad(-8))
+	await t.wait(0.5)
+	await t.wait(1.5)
+	await _partner_reactions()
+
+
+## The partner's reactions by region and blow, each caught at its peak.
+func _partner_reactions() -> void:
+	var partner := player.get_tree().get_first_node_in_group("sparring_partner") as SparringPartner
+	if partner == null:
+		t.log_line("no sparring partner in the scene")
+		return
+	partner.reset_to(partner.arena + Vector3.UP * 0.02, partner.home_yaw)
+	await t.wait(0.4)
+	var face := Vector3(sin(partner.facing), 0, cos(partner.facing))
+	var spot := partner.global_position + face * 1.1
+	player.teleport(spot, atan2(-face.x, -face.z))
+	var side := atan2(-face.x, -face.z) + PI * 0.5
+	rig.distance = 3.4
+	await t.wait(0.5)
+	var probe := StrikeMove.new()
+	var rows := [["f44_partner_head_snap", &"jab", 1.62, Vector3.ZERO],
+		["f45_partner_leg_buckle", &"low_kick", 0.45, Vector3(0, 0.3, 0.3)],
+		["f46_partner_spin", &"roundhouse", 1.55, Vector3(1.2, 0.2, 1.6)],
+		["f47_partner_uppercut_lift", &"uppercut", 1.45, Vector3(0, 2.0, 0.6)]]
+	for row: Array in rows:
+		partner.reset_to(partner.arena + Vector3.UP * 0.02, partner.home_yaw)
+		player.teleport(spot, atan2(-face.x, -face.z))
+		await t.wait(0.7)
+		var id: StringName = row[1]
+		var move: StrikeMove = probe.call(id) if probe.has_method(id) else StrikeMove.jab()
+		var s := _strike(6.0, -face, row[2], move, 20.0)
+		s.attacker = player
+		s.kind = &"kick" if id in [&"low_kick", &"roundhouse"] else &"punch"
+		s.point = partner.global_position + Vector3.UP * row[2] + face * 0.2
+		var k: Vector3 = row[3]
+		s.knockback = -face * k.z + Vector3.UP * k.y + Vector3.UP.cross(-face) * k.x
+		var r := partner.take_strike(s)
+		await t.wait(0.12)
+		t.log_line("%s: region=%s dmg=%.1f act=%s" % [row[0], AuraFlow.REGION_NAMES[r.region], r.damage,
+			SparringPartner.ACT_NAMES[partner.act]])
+		await _view_shot(row[0], side, deg_to_rad(-8))
+	await t.wait(1.2)
 
 
 func _strike(damage: float, direction: Vector3, height: float, move: StrikeMove, impulse := 25.0) -> Strike:

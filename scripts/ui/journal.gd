@@ -367,7 +367,7 @@ func _draw_quality(nen: NenController, progress: NenProgress, quality: int, at: 
 	_page.draw_string(_serif_italic, at + Vector2(60, 66), line, HORIZONTAL_ALIGNMENT_LEFT, PAGE_W - 170, 13, INK_SOFT)
 	var how: String = ["Grows near empty, and recovering in Zetsu after exhaustion.",
 		"Grows holding Ren at its ceiling.",
-		"Grows from quick, accurate Ryu, Gyo reading, En, Ko."][quality]
+		"Grows from quick, accurate Ryu, a split well used, Gyo reading, En, Ko."][quality]
 	_page.draw_string(_serif_italic, at + Vector2(60, 83), how, HORIZONTAL_ALIGNMENT_LEFT, PAGE_W - 170, 12, Color(INK_FAINT, 0.9))
 
 

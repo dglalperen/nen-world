@@ -63,6 +63,14 @@ static func profile(phase: int) -> OpponentTier.Profile:
 	p.reaction = 0.24
 	p.guard_chance = 0.8
 	p.speed = 1.9
+	# Parries often, but you can see each one coming: the lead palm opens
+	# a beat before. Breaks most grabs; punishes a careless heavy.
+	p.parry_chance = 0.5
+	p.parry_tell = 0.85
+	p.parried_time = 0.6
+	p.grab_break = 0.65
+	p.punish_chance = 0.85
+	p.bias_skill = 1.0
 	match phase:
 		Phase.TEST:
 			p.uses_in = false
@@ -74,6 +82,9 @@ static func profile(phase: int) -> OpponentTier.Profile:
 			p.broken_rhythm = 0.2
 			p.read_chance = 0.9
 			p.think = 0.4
+			p.grab_chance = 0.35
+			p.bait_chance = 0.2
+			p.bias_lean = -0.1 # Testing your offence: he leans to defend.
 		Phase.VEIL:
 			p.uses_in = true
 			p.uses_ko = false
@@ -83,6 +94,9 @@ static func profile(phase: int) -> OpponentTier.Profile:
 			p.combo_chance = 0.45
 			p.broken_rhythm = 0.45
 			p.think = 0.32
+			p.grab_chance = 0.4
+			p.bait_chance = 0.5
+			p.parry_chance = 0.4
 		Phase.LAST:
 			p.uses_in = false
 			p.uses_ko = true
@@ -91,6 +105,10 @@ static func profile(phase: int) -> OpponentTier.Profile:
 			p.feint_chance = 0.0
 			p.combo_chance = 0.0
 			p.tell_scale = 1.45 # The Ko comes slowly: the window to land yours.
+			# The exchange is Ko against Ko: no parries, no grabs.
+			p.parry_chance = 0.0
+			p.grab_chance = 0.0
+			p.bait_chance = 0.0
 	return p
 
 

@@ -5,7 +5,14 @@ extends Control
 ## - something to fight in reach: strike, heavy, lock on;
 ## - first lock-on: step around it, guard, let go;
 ## - first time floored: get up;
-## - first long jump: the air dash.
+## - first long jump: the air dash;
+## - once striking is known: kicks, the axe kick and the grab;
+## - first blow blocked: parry (raise the guard just before it lands);
+## - first parry: counter (strike now);
+## - first guard broken: what wears it, what to do instead;
+## - first strike of the player's that an opponent blocks: grab the turtle.
+## The event tips (parry, counter, guard broken, blocked) wait for the moment
+## that teaches them, from PlayerCombat's signals.
 ## Each shows once (remembered in user://combat_tips.cfg; an autotest run
 ## shows them but doesn't mark them seen), fades in and out, and goes early
 ## once its keys have been used. Created by PlayerCombat for the local player.
@@ -23,6 +30,8 @@ var _alpha := 0.0
 var _check := 0.0
 var _airborne := 0.0
 var _persist := true
+## Event tips waiting for the screen ({id: true}).
+var _pending := {}
 
 
 static func create(player: Player) -> CombatTips:
@@ -33,7 +42,23 @@ static func create(player: Player) -> CombatTips:
 	tips._player = player
 	layer.add_child(tips)
 	player.add_child(layer)
+	var combat := player.combat
+	if combat:
+		combat.hurt.connect(tips._on_hurt)
+		combat.parried.connect(func(_a: Node3D) -> void: tips._pending["counter"] = true)
+		combat.guard_broken.connect(func() -> void: tips._pending["broken"] = true)
+		combat.struck.connect(tips._on_struck)
 	return tips
+
+
+func _on_hurt(result: DamageModel.Result) -> void:
+	if result and result.outcome == GuardState.Outcome.BLOCK:
+		_pending["parry"] = true
+
+
+func _on_struck(_target: Object, result: DamageModel.Result) -> void:
+	if result and result.outcome == GuardState.Outcome.BLOCK:
+		_pending["turtle"] = true
 
 
 func _ready() -> void:
@@ -91,7 +116,24 @@ func has_seen(id: String) -> bool:
 func _pick() -> void:
 	var combat := _player.combat
 	var moves := _player.moves
-	if moves and moves.is_down:
+	var kick := Settings.hint(&"kick")
+	var grab := Settings.hint(&"attack") + "+" + kick
+	if _pending.has("counter") and not _seen.has("counter"):
+		_pending.erase("counter")
+		_show("counter", "Parried: they're open", [[Settings.hint(&"attack") + " / " + kick, "strike now to counter (more damage, sure stagger)"]],
+			[&"attack", &"kick"])
+	elif _pending.has("broken") and not _seen.has("broken"):
+		_pending.erase("broken")
+		_show("broken", "Guard broken", [[_guard_hint(), "holding guard pulls Ryu into the forearms: it wears slower"],
+			[Settings.hint(&"dodge"), "or step out of heavy blows"]], [&"dodge"])
+	elif _pending.has("parry") and not _seen.has("parry"):
+		_pending.erase("parry")
+		_show("parry", "Blocked", [[_guard_hint(), "raise the guard just as a blow lands to parry it"]], [&"guard"])
+	elif _pending.has("turtle") and not _seen.has("turtle"):
+		_pending.erase("turtle")
+		_show("turtle", "They're guarding", [[grab, "grab: a guard can't stop it"], [_guard_hint() + "+" + kick, "axe kick breaks guards"]],
+			[&"grab", &"kick"])
+	elif moves and moves.is_down:
 		_show("down", "Knocked down", [[Settings.hint(&"jump"), "get up quickly"], [Settings.hint(&"dodge"), "or step away"]],
 			[&"jump", &"dodge"])
 	elif combat and combat.lock_target() != null:
@@ -101,6 +143,9 @@ func _pick() -> void:
 		_show("fight", "Fighting", [[Settings.hint(&"attack"), "strike (string them)"],
 			[Settings.hint(&"heavy_attack") + " / " + _guard_hint() + "+" + Settings.hint(&"attack"), "heavy"],
 			[Settings.hint(&"lock_on"), "lock on"]], [&"lock_on", &"heavy_attack"])
+	elif _fight_nearby() and _seen.has("fight") and not _seen.has("kicks"):
+		_show("kicks", "Kicks and grabs", [[kick, "kick (after strikes: roundhouse)"], [_guard_hint() + "+" + kick, "axe kick"],
+			[grab, "grab and throw"]], [&"kick", &"grab"])
 	elif _airborne > 0.3 and _seen.has("fight"):
 		_show("air", "In the air", [[Settings.hint(&"dodge"), "air dash (aura, once a jump)"]], [&"dodge"])
 

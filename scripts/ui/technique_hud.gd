@@ -22,6 +22,10 @@ extends Control
 ##   looks as it always did for anyone not using them. Ken flashes red when it
 ##   gives out.
 ##
+## - Above the figure, on the strip's row: the Ryu split readout (RyuSplitHud,
+##   offence / defence numbers and a small body glyph), shown while the split
+##   is moved or held off even.
+##
 ## Like AuraHud, every value eases toward its target so changes read as motion.
 
 const PANEL_SIZE := Vector2(372, 150)
@@ -156,6 +160,11 @@ func _ready() -> void:
 		_held_flash[technique.key] = 0.0
 		_held_was[technique.key] = false
 		_refused[technique.key] = 0.0
+	# The Ryu split readout sits on the held strip's row, above the figure.
+	var split := RyuSplitHud.new()
+	split.name = "RyuSplit"
+	split.position = Vector2(4.0, -STRIP_HEIGHT - STRIP_GAP)
+	add_child(split)
 
 
 func _process(delta: float) -> void:
@@ -616,13 +625,15 @@ func _draw_readouts() -> void:
 	var cell := column - 8.0
 
 	# Ryu: the regions holding clearly more than their resting share. A split
-	# over both arms or both legs reads as one pair ("arms 55%").
+	# over both arms or both legs reads as one pair ("arms 55%"). Measured
+	# against the Ryu split's resting lean, which has its own readout.
 	var focused: Array[int] = []
 	var focus_share := 0.0
+	var resting := AuraFlow.bias_profile(flow.bias)
 	for region: int in flow.share:
 		if region == AuraFlow.Region.EYES:
 			continue
-		var extra: float = flow.share[region] - AuraFlow.BASE_SHARE[region]
+		var extra: float = flow.share[region] - resting[region]
 		if extra > 0.03:
 			focused.append(region)
 			focus_share += flow.share[region]

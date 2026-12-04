@@ -184,6 +184,77 @@ static func knockdown(pose: ProceduralPose, fall: float, rise: float) -> void:
 	pose.add_rotation("RightForeArm", Vector3.RIGHT, -25.0 * clampf(fall, 0.0, 1.0))
 
 
+## Parried: the striking arm flung up and out past the head, the chest
+## opened, the weight rocked back onto the heels. The counter window reads
+## from across the mat.
+static func parried(pose: ProceduralPose, w: float) -> void:
+	if w < 0.001:
+		return
+	pose.add_rotation("Spine1", Vector3.RIGHT, -10.0 * w)
+	pose.add_rotation("Spine2", Vector3.RIGHT, -8.0 * w)
+	pose.add_rotation("Spine1", Vector3.UP, 12.0 * w)
+	pose.add_rotation("Neck", Vector3.RIGHT, -10.0 * w)
+	pose.add_rotation("RightArm", Vector3.BACK, -55.0 * w)
+	pose.add_rotation("RightArm", Vector3.RIGHT, -40.0 * w)
+	pose.add_rotation("RightForeArm", Vector3.RIGHT, -15.0 * w)
+	pose.add_rotation("LeftArm", Vector3.BACK, 30.0 * w)
+	pose.add_hip_shift(Vector3(0.0, 0.0, -4.0 * w))
+
+
+## A guard just broken: the forearms knocked down and apart, the head
+## dropped, the knees soft. Open, and it shows.
+static func guard_broken(pose: ProceduralPose, w: float) -> void:
+	if w < 0.001:
+		return
+	pose.add_crouch(10.0 * w)
+	pose.add_rotation("Spine", Vector3.RIGHT, 6.0 * w)
+	pose.add_rotation("Neck", Vector3.RIGHT, 10.0 * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, 26.0 * s * w)
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, 22.0 * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, 30.0 * w)
+
+
+## Held in a grab: shoulders hunched under the other's arms, hands pushing
+## at their chest, the feet scrabbling (`t` the clock).
+static func held(pose: ProceduralPose, w: float, t: float) -> void:
+	if w < 0.001:
+		return
+	var jolt := sin(t * 13.0) * 3.0 * w
+	pose.add_crouch(8.0 * w)
+	pose.add_rotation("Spine1", Vector3.RIGHT, -6.0 * w + jolt)
+	pose.add_rotation("Neck", Vector3.RIGHT, 8.0 * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Shoulder", Vector3.BACK, 8.0 * s * w)
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -48.0 * w + jolt)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -70.0 * w)
+
+
+## Spun by a roundhouse: `degrees` (a spring, + to the left) turns the
+## whole body at the hips, the chest a little behind it.
+static func spin(pose: ProceduralPose, degrees: float) -> void:
+	if absf(degrees) < 0.2:
+		return
+	pose.add_rotation("Hips", Vector3.UP, degrees * 0.7)
+	pose.add_rotation("Spine1", Vector3.UP, degrees * 0.2)
+	pose.add_rotation("Spine", Vector3.BACK, -degrees * 0.08)
+
+
+## A leg buckling under a kick: `amount` (a spring, degrees) folds the knee
+## on `side` (0 left, 1 right) and drops the hip toward it.
+static func buckle(pose: ProceduralPose, side: int, amount: float) -> void:
+	if absf(amount) < 0.2:
+		return
+	var a := maxf(amount, 0.0)
+	pose.add_leg_bend(side, a * 0.35, a * 0.9, -a * 0.2)
+	pose.add_rotation("Hips", Vector3.BACK, (a * 0.12) * (1.0 if side == 1 else -1.0))
+	pose.add_crouch(a * 0.18)
+
+
 ## [pitch, hips height (cm), fore-aft, thigh, knee, curl, arms up, arms out]
 ## at a point of the knockdown, for a body whose hips stand `hips_height`
 ## above its soles. Pure, unit-tested.

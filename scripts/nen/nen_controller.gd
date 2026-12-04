@@ -22,6 +22,12 @@ extends Node
 ##   are drawn hidden; others read `in_strength` / `visibility_to(gyo)`.
 ## - Shu: guard + Ten toggles it instead of releasing Ten. A held object
 ##   (HeldObjectHands) is coated while it is on.
+## - Ryu split (AuraFlow.set_bias): with guard held, the mouse wheel
+##   (ryu_bias_up / ryu_bias_down) or the Gyo / En inputs (d-pad up / down on
+##   a pad, G / E on keys) step the offence / defence lean by one 10% snap
+##   point; Gyo and En don't fire for those presses. `ryu_bias_changed`
+##   tells the HUD and sounds. Using the lean well trains Ryu: landing on a
+##   thin spot in offence, taking a blow in defence.
 ## A modifier form of a technique not yet learned falls through to the plain
 ## principle, so nothing changes for someone who doesn't know it.
 ##
@@ -64,6 +70,8 @@ signal ken_changed(on: bool)
 signal ken_broke
 signal in_changed(on: bool)
 signal shu_changed(on: bool)
+## The chosen Ryu split moved (AuraFlow.target_bias, -1 defence .. +1 offence).
+signal ryu_bias_changed(value: float)
 
 ## Script per category, created the first time the category is selected.
 const HATSU_SCRIPTS := {
@@ -130,6 +138,11 @@ var shu_coat := 0.0
 var _ren_latch := false
 var _concealment_sent := 0.0
 var _shu_trained := 0.0
+## An En press that stepped the Ryu split (guard held): En stays shut until
+## the button is let go.
+var _en_by_guard := false
+## Ryu split wheel steps from _unhandled_input, applied in _read_input.
+var _bias_steps := 0
 
 
 ## Ken is being held.
@@ -173,6 +186,19 @@ func _ready() -> void:
 		set_progress(NenProgress.new())
 	select_hatsu.call_deferred(nen_type)
 	_spawn_progress_ui.call_deferred()
+
+
+## The Ryu split steps arrive as events (the wheel sends press and release
+## in one go, which polling in a physics frame can miss); counted here and
+## applied with the rest of the input. Only with guard held: otherwise the
+## wheel is the camera's zoom.
+func _unhandled_input(event: InputEvent) -> void:
+	if not read_input or not Input.is_action_pressed(&"guard"):
+		return
+	if event.is_action_pressed(&"ryu_bias_up", false):
+		_bias_steps += 1
+	elif event.is_action_pressed(&"ryu_bias_down", false):
+		_bias_steps -= 1
 
 
 func _physics_process(delta: float) -> void:
@@ -351,6 +377,26 @@ func set_in(on: bool) -> void:
 	in_changed.emit(on)
 
 
+## Sets the Ryu split from code (AI, tests, the HUD's own reset) and tells
+## listeners. Not gated (see set_ken).
+func set_ryu_bias(value: float) -> void:
+	var before := flow.target_bias
+	flow.set_bias(value)
+	if not is_equal_approx(before, flow.target_bias):
+		ryu_bias_changed.emit(flow.target_bias)
+
+
+## One snap point of the Ryu split toward offence (+1) or defence (-1), as
+## the input does: refused while Ryu is unknown.
+func step_ryu_bias(direction: int) -> void:
+	if not _allowed(T.RYU):
+		return
+	var before := flow.target_bias
+	flow.step_bias(direction)
+	if not is_equal_approx(before, flow.target_bias):
+		ryu_bias_changed.emit(flow.target_bias)
+
+
 func set_shu(on: bool) -> void:
 	if on == shu_on:
 		return
@@ -488,13 +534,30 @@ func _read_input() -> void:
 	elif Input.is_action_just_released("hatsu"):
 		hatsu_release()
 
-	if Input.is_action_just_pressed("gyo") and _allowed(T.GYO):
+	# Ryu split: guard + Gyo / En (the d-pad on a pad) or guard + wheel.
+	var split := Input.is_action_pressed("guard") and knows(T.RYU)
+	var steps := _bias_steps
+	_bias_steps = 0
+	var gyo_down := Input.is_action_just_pressed("gyo")
+	var en_down := Input.is_action_just_pressed("en")
+	if split and gyo_down:
+		steps += 1
+		gyo_down = false
+	if split and en_down:
+		steps -= 1
+		en_down = false
+		_en_by_guard = true
+	if not Input.is_action_pressed("en"):
+		_en_by_guard = false
+	if steps != 0:
+		step_ryu_bias(signi(steps))
+	if gyo_down and _allowed(T.GYO):
 		flow.gyo = not flow.gyo
-	if Input.is_action_just_pressed("en"):
+	if en_down:
 		_allowed(T.EN)
 	if Input.is_action_just_pressed("ko"):
 		_allowed(T.KO)
-	flow.en_held = Input.is_action_pressed("en") and knows(T.EN)
+	flow.en_held = Input.is_action_pressed("en") and knows(T.EN) and not _en_by_guard
 	flow.ko_held = Input.is_action_pressed("ko") and knows(T.KO)
 
 	var ren := Input.get_action_strength("ren")
@@ -589,6 +652,8 @@ func _recompute_stats() -> void:
 func _apply_gates(settle: bool) -> void:
 	var mode := aura.mode
 	flow.ryu_enabled = knows(T.RYU)
+	if not knows(T.RYU) and flow.target_bias != 0.0:
+		set_ryu_bias(0.0)
 	if not knows(T.KEN):
 		aura.end_ken()
 	if not knows(T.IN):
@@ -657,6 +722,10 @@ func _spawn_progress_ui() -> void:
 		var journal := Journal.new()
 		journal.name = "NenJournal"
 		root.add_child(journal)
+	if not root.has_node(^"RyuSplitRead"):
+		var read := RyuSplitRead.new()
+		read.name = "RyuSplitRead"
+		root.add_child(read)
 
 
 # --- Training: what gameplay teaches --------------------------------------------
@@ -709,6 +778,11 @@ func _on_struck(_target: Object, result: DamageModel.Result) -> void:
 		DamageModel.Verdict.REINFORCED: accuracy = 0.5
 		_: accuracy = 0.85
 	progress.train(T.RYU, Q.CONTROL, focus * accuracy, 2.0)
+	# Leaning into offence and finding the spot they left thin: the split
+	# read and used, the heart of Ryu.
+	var lean := flow.bias_applied
+	if lean > 0.1 and result.verdict == DamageModel.Verdict.WEAK_SPOT:
+		progress.train(T.RYU, Q.CONTROL, 0.6 + 0.4 * lean / maxf(flow.bias_limit, 0.01), 1.5)
 
 
 ## 0..1: how much of a Ryu shift of `amount` into `region` had arrived, given
@@ -733,6 +807,11 @@ func _on_hurt(result: DamageModel.Result) -> void:
 	if result.blocked and not progress.sandbox:
 		var ten := maxf(aura.intensity, 0.2)
 		progress.train(T.RYU, Q.CONTROL, clampf((result.defender_density / ten - 1.0) / 2.5, 0.0, 1.0), 1.0)
+	# A blow taken while leaning into defence: the split held where it was hit.
+	var lean := flow.bias_applied
+	if lean < -0.1 and not progress.sandbox and not result.has_meta(&"evaded") \
+			and (result.blocked or result.region == AuraFlow.Region.TORSO or result.region == AuraFlow.Region.HEAD):
+		progress.train(T.RYU, Q.CONTROL, 0.55 + 0.45 * -lean / maxf(flow.bias_limit, 0.01), 1.0)
 
 
 ## GyoVision: hidden aura is being read this frame. `strength` 0..1 is how

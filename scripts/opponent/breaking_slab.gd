@@ -16,9 +16,13 @@ signal struck(result: DamageModel.Result, broke: bool)
 const FOLEY := "res://assets/audio/foley/"
 ## How hard the stone is, as aura density (an adept's guard is ~3).
 const DEFENCE := 3.0
-## Damage that cracks it, and the single blow that breaks it.
+## Damage that cracks it, and the single blow that breaks it (on the
+## compressed damage scale, see DamageModel). Stone yields to concentration:
+## a Ko breaks it at BREAK_DAMAGE; anything else needs NON_KO_BREAK times
+## that (a Ren and Ryu heavy can, a plain heavy only cracks it).
 const CRACK_DAMAGE := 5.0
-const BREAK_DAMAGE := 18.0
+const BREAK_DAMAGE := 8.0
+const NON_KO_BREAK := 1.8
 ## The tablet (m): width, height, thickness, and its bottom edge above the floor.
 const SIZE := Vector3(0.62, 1.2, 0.14)
 const BOTTOM := 0.46
@@ -74,7 +78,7 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	var broke := false
 	if broken:
 		pass
-	elif result.damage >= BREAK_DAMAGE:
+	elif result.damage >= BREAK_DAMAGE * (1.0 if strike.ko_charge > 0.0 else NON_KO_BREAK):
 		_shatter(strike, local)
 		broke = true
 	elif result.damage >= CRACK_DAMAGE:

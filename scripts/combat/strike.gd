@@ -22,6 +22,30 @@ var collider: Object
 var shape := -1
 ## Caption shown under the damage number ("AURA SHOT"); empty for plain blows.
 var caption := ""
+## What kind of blow: &"punch", &"kick", &"grab", &"air", &"object", &"hatsu".
+var kind := &"punch"
+## How much a guard that blocks it is worn (GuardState.resolve), copied from
+## the move; heavies and kicks wear more than jabs.
+var guard_wear := 0.15
+## Grabs and throws: a guard (and a parry) doesn't stop it.
+var unblockable := false
+## Extra launch on a clean hit (world m/s, added to the receiver's velocity
+## by receivers that can move): knock-back arcs, launchers, sweeps.
+var knockback := Vector3.ZERO
+## Landed inside the striker's counter window (after a parry): receivers
+## should stagger on it whatever its damage (the caption reads "COUNTER").
+var counter := false
+
+
+## Copies the receiver contract (kind, guard wear, unblockable, knockback
+## along `direction`) from the move that threw it; null leaves the defaults.
+func take_contract(from_move: StrikeMove) -> void:
+	if from_move == null:
+		return
+	kind = from_move.strike_kind
+	guard_wear = from_move.guard_wear
+	unblockable = from_move.unblockable
+	knockback = from_move.knockback_along(direction)
 
 
 ## True if `result` (this strike landing) floors the body: a clean hit at least

@@ -40,7 +40,9 @@ static func spawn(parent: Node, point: Vector3, result: DamageModel.Result, extr
 func _setup(result: DamageModel.Result, extra: String) -> void:
 	var amount := result.damage
 	text = str(roundi(amount)) if amount >= 1.0 else "%.1f" % amount
-	var heft := clampf(log(1.0 + amount) / log(200.0), 0.0, 1.0)
+	# Scaled to the compressed damage range (DamageModel: ~6 a jab, ~110 the
+	# hardest Ko): a clean Ren heavy already reads big.
+	var heft := clampf(log(1.0 + amount) / log(90.0), 0.0, 1.0)
 	_base_scale = lerpf(0.75, 2.2, heft)
 	match result.verdict:
 		DamageModel.Verdict.WEAK_SPOT: _color = COLOR_WEAK
@@ -62,7 +64,7 @@ func _setup(result: DamageModel.Result, extra: String) -> void:
 
 	var label: String = DamageModel.VERDICT_LABELS[result.verdict]
 	if result.blocked:
-		label = "BLOCKED"
+		label = "PARRIED" if result.outcome == GuardState.Outcome.PARRY else "BLOCKED"
 	if extra != "":
 		label = extra if label == "" else extra + " · " + label
 	if label != "":

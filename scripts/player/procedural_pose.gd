@@ -18,6 +18,11 @@ extends SkeletonModifier3D
 ## the flinch of a blow. Arm goals in front of the body are pushed out by the
 ## dressed girth (CharacterDresser.appearance_scale) so a wide build's
 ## forearms clear its chest.
+##
+## Kicks: the kicking leg is set as a whole-leg goal (CombatPose.Leg) on top of
+## everything else, from the rest leg in the character's frame, so the walk
+## cycle underneath can't bend it; the standing foot pivots on its ball with
+## half the hip turn (a roundhouse turns the heel toward the target).
 
 const PREFIX := "mixamorig_"
 const FINGERS := ["Index", "Middle", "Ring", "Pinky"]
@@ -52,6 +57,10 @@ var gyo := 0.0
 var strike_move: StrikeMove = null
 var strike_time := 0.0
 var strike_aim := 4.0
+## Reeling from a broken guard or a parried blow (arms knocked open).
+var reel := 0.0
+## Weight of the kicking leg's goal this frame (0 = no kick), for the foot IK.
+var kick_weight := 0.0
 
 ## Movement and reactions. All 0..1 so a multiplayer snapshot can carry them
 ## (see NET_KEYS); the player sets them every frame, a puppet copies them.
@@ -87,11 +96,14 @@ const NET_KEYS := ["land", "dodge", "dodge_dir", "air_dash", "roll", "fall", "ri
 ## the modifiers run, so hit detection reads it from here.
 var fists := PackedVector3Array([Vector3.ZERO, Vector3.ZERO])
 var fists_ready := false
+## Kick contact points per leg (skeleton space): toes, ankle, mid-shin; left
+## leg first (0..2), then right (3..5). Recorded like the fists.
+var feet := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 
 var _weights := {"ren": 0.0, "tremble": 0.0, "zetsu": 0.0, "exhausted": 0.0, "hang": 0.0, "stationary": 1.0,
-	"fight": 0.0, "guard": 0.0, "ko": 0.0, "ko_charge": 0.0, "en": 0.0, "en_open": 0.0, "gyo": 0.0}
+	"fight": 0.0, "guard": 0.0, "ko": 0.0, "ko_charge": 0.0, "en": 0.0, "en_open": 0.0, "gyo": 0.0, "reel": 0.0}
 const _RATES := {"ren": 7.0, "tremble": 6.0, "zetsu": 3.0, "exhausted": 2.5, "hang": 6.0, "stationary": 6.0,
-	"fight": 7.0, "guard": 13.0, "ko": 9.0, "ko_charge": 10.0, "en": 4.0, "en_open": 3.0, "gyo": 5.0}
+	"fight": 7.0, "guard": 13.0, "ko": 9.0, "ko_charge": 10.0, "en": 4.0, "en_open": 3.0, "gyo": 5.0, "reel": 14.0}
 
 var _bones := {}
 var _leg_length := 0.0
@@ -112,6 +124,9 @@ var _hips_height := 100.0
 var _girth_check := 0.0
 ## Weight of the full-body reactions (roll, knockdown) that own the arms.
 var _body_takeover := 0.0
+## The kicking leg this frame: its goal and side (null = no kick).
+var _leg_goal: CombatPose.Leg = null
+var _leg_side := 1
 
 
 func _validate_bone_names() -> void:
@@ -146,22 +161,33 @@ func _process_modification_with_delta(delta: float) -> void:
 	_apply(skeleton)
 	for side in 2:
 		_solve_arm(skeleton, side, _frame.arms[side])
+	if _leg_goal != null and kick_weight > 0.001:
+		_solve_leg(skeleton, _leg_side, _leg_goal, kick_weight)
 	_curl_fingers(skeleton)
 	_record_fists(skeleton)
 
 
 func _record_fists(skeleton: Skeleton3D) -> void:
 	for side in 2:
-		var bone: int = _bones.get(("Left" if side == 0 else "Right") + "HandMiddle1", -1)
+		var prefix := "Left" if side == 0 else "Right"
+		var bone: int = _bones.get(prefix + "HandMiddle1", -1)
 		if bone >= 0:
 			fists[side] = skeleton.get_bone_global_pose(bone).origin
+		var knee: int = _bones.get(prefix + "Leg", -1)
+		var ankle: int = _bones.get(prefix + "Foot", -1)
+		var toe: int = _bones.get(prefix + "ToeBase", ankle)
+		if knee >= 0 and ankle >= 0:
+			var a := skeleton.get_bone_global_pose(ankle).origin
+			feet[side * 3] = skeleton.get_bone_global_pose(toe).origin
+			feet[side * 3 + 1] = a
+			feet[side * 3 + 2] = (skeleton.get_bone_global_pose(knee).origin + a) * 0.5
 	fists_ready = true
 
 
 func _smooth_weights(delta: float) -> void:
 	var targets := {"ren": ren, "tremble": tremble, "zetsu": zetsu, "exhausted": exhausted,
 		"hang": hang, "stationary": stationary, "fight": fight, "guard": guard, "ko": ko,
-		"ko_charge": ko_charge, "en": en, "en_open": en_open, "gyo": gyo}
+		"ko_charge": ko_charge, "en": en, "en_open": en_open, "gyo": gyo, "reel": reel}
 	for key: String in targets:
 		_weights[key] = lerpf(_weights[key], targets[key], 1.0 - exp(-_RATES[key] * delta))
 
@@ -173,6 +199,13 @@ func _combat_frame() -> CombatPose.Frame:
 	var free_arms: float = (1.0 - clampf(_weights.hang, 0.0, 1.0)) * (1.0 - _body_takeover)
 	var f := CombatPose.stance(_weights.fight * free_arms, _weights.guard * free_arms, _weights.ko * free_arms,
 		_weights.ko_charge * free_arms, _weights.en, _weights.en_open, _weights.gyo)
+	var reel_w: float = _weights.reel * free_arms
+	if reel_w > 0.001:
+		f.body = f.body.lerp_to(CombatPose.REEL_BODY, reel_w)
+		f.arms[0] = f.arms[0].layer(CombatPose.REEL_LEAD, reel_w)
+		f.arms[1] = f.arms[1].layer(CombatPose.REEL_REAR, reel_w)
+	_leg_goal = null
+	kick_weight = 0.0
 	if strike_move != null:
 		var s := CombatPose.strike(strike_move, strike_time, strike_aim, _weights.ko_charge)
 		var blend: float = s.blend * free_arms
@@ -180,6 +213,11 @@ func _combat_frame() -> CombatPose.Frame:
 		f.body = f.body.lerp_to(s.body, blend)
 		f.arms[side] = f.arms[side].layer(s.arm, blend)
 		f.arms[1 - side] = f.arms[1 - side].layer(s.off, blend)
+		var leg: CombatPose.Leg = s.get("leg")
+		if leg != null:
+			_leg_goal = leg
+			_leg_side = side
+			kick_weight = blend * (1.0 - _body_takeover)
 	return f
 
 
@@ -243,9 +281,13 @@ func _layer_stances() -> void:
 func _layer_combat_body(body: CombatPose.Body) -> void:
 	var still: float = _weights.stationary
 	# Pelvis turns with the strike; the legs undo it so the feet stay planted.
+	# Kicking, the standing foot pivots with half the turn instead.
+	var pivot := [1.0, 1.0]
+	if kick_weight > 0.0:
+		pivot[1 - _leg_side] = 1.0 - 0.5 * kick_weight
 	_add("Hips", Vector3.UP, body.hip_yaw)
-	_add("LeftUpLeg", Vector3.UP, -body.hip_yaw)
-	_add("RightUpLeg", Vector3.UP, -body.hip_yaw)
+	_add("LeftUpLeg", Vector3.UP, -body.hip_yaw * pivot[0])
+	_add("RightUpLeg", Vector3.UP, -body.hip_yaw * pivot[1])
 	# Spine: twist builds up the chain, the lean follows the hips.
 	_add("Spine", Vector3.UP, body.twist * 0.3)
 	_add("Spine1", Vector3.UP, body.twist * 0.3)
@@ -388,6 +430,32 @@ func _solve_arm(skeleton: Skeleton3D, side: int, goal: CombatPose.Arm) -> void:
 	var hand_local := Quaternion(Vector3.RIGHT, deg_to_rad(goal.pron * (1.0 - FOREARM_ROLL_SHARE))) \
 		* Quaternion(Vector3.BACK, deg_to_rad(goal.wrist * sgn))
 	skeleton.set_bone_pose_rotation(hand, skeleton.get_bone_pose_rotation(hand).slerp(hand_local, w).normalized())
+
+
+## Sets the kicking leg from its goal (CombatPose.Leg): the rest leg (straight
+## down) turned by roll, abduction, flexion and swing in the character's frame,
+## the shin folded back by the knee angle, the foot pitched. Global rotations,
+## so whatever the animation did to the leg is replaced, blended by `w`.
+func _solve_leg(skeleton: Skeleton3D, side: int, goal: CombatPose.Leg, w: float) -> void:
+	var prefix := "Left" if side == 0 else "Right"
+	var thigh: int = _bones.get(prefix + "UpLeg", -1)
+	var shin: int = _bones.get(prefix + "Leg", -1)
+	var foot: int = _bones.get(prefix + "Foot", -1)
+	if thigh < 0 or shin < 0 or foot < 0:
+		return
+	var sgn := 1.0 if side == 0 else -1.0
+	var chain := Quaternion(Vector3.UP, deg_to_rad(goal.yaw * sgn)) \
+		* Quaternion(Vector3.RIGHT, deg_to_rad(-goal.flex)) \
+		* Quaternion(Vector3.BACK, deg_to_rad(goal.abduct * sgn)) \
+		* Quaternion(Vector3.UP, deg_to_rad(-goal.roll * sgn))
+	var knee := Quaternion(Vector3.RIGHT, deg_to_rad(goal.knee))
+	var ankle := Quaternion(Vector3.RIGHT, deg_to_rad(goal.foot))
+	var rest_thigh := skeleton.get_bone_global_rest(thigh).basis.get_rotation_quaternion()
+	var rest_shin := skeleton.get_bone_global_rest(shin).basis.get_rotation_quaternion()
+	var rest_foot := skeleton.get_bone_global_rest(foot).basis.get_rotation_quaternion()
+	_set_global_rotation(skeleton, thigh, (chain * rest_thigh).normalized(), w)
+	_set_global_rotation(skeleton, shin, (chain * knee * rest_shin).normalized(), w)
+	_set_global_rotation(skeleton, foot, (chain * knee * ankle * rest_foot).normalized(), w)
 
 
 ## A wide build (girth above 1) needs its hands further out and forward to

@@ -82,6 +82,30 @@ class Profile:
 	var compel_resist := 0.15
 	## Turns habits it has seen against the opponent (0..1).
 	var adapts := 0.0
+	## Defence as a skill (GuardState): chance it times a guard into a parry
+	## when it reacts to a blow in time, and how long a parry of the
+	## opponent's leaves it reeling (s): the opponent's counter window.
+	var parry_chance := 0.1
+	var parried_time := 0.75
+	## 0..1 how plainly it shows a parry coming (the lead palm opens, the
+	## forearm's aura gathers a beat early). An honest teacher shows it.
+	var parry_tell := 0.6
+	## Grabs: chance it grabs a turtling opponent, chance it breaks out of
+	## a grab of theirs (if it reacts in time).
+	var grab_chance := 0.0
+	var grab_break := 0.1
+	## Share of its attacks thrown as kicks, and of those how many go high or
+	## low (a mix-up), rather than the plain leg kick.
+	var kick_share := 0.3
+	var high_low := 0.0
+	## Chance it punishes a whiffed heavy or kick of theirs in its recovery.
+	var punish_chance := 0.2
+	## Chance it feints to bait a parry once it knows the opponent parries.
+	var bait_chance := 0.0
+	## The Ryu split (AuraFlow.set_bias): its resting lean (- defence,
+	## + offence: a temperament) and how fully it leans with the situation.
+	var bias_lean := 0.0
+	var bias_skill := 0.5
 
 
 static func progress_for(level: int) -> NenProgress:
@@ -139,4 +163,16 @@ static func profile_from(p: NenProgress, level: int) -> Profile:
 	out.ren_break = [0.0, 0.7, 1.05][tier]
 	out.compel_resist = lerpf(0.12, 0.45, control)
 	out.adapts = [0.2, 0.6, 1.0][tier]
+	# Defence as a skill: a parry needs the guard to arrive exactly with the
+	# blow, which is Ryu flowing fast and a mind that reads the shoulder.
+	out.parry_chance = lerpf(0.03, 0.42, 0.6 * ryu + 0.4 * control)
+	out.parried_time = lerpf(0.85, 0.55, control)
+	out.parry_tell = lerpf(1.0, 0.45, control)
+	out.grab_chance = [0.08, 0.3, 0.45][tier]
+	out.grab_break = lerpf(0.08, 0.6, control)
+	out.kick_share = [0.25, 0.35, 0.45][tier]
+	out.high_low = [0.0, 0.45, 0.65][tier]
+	out.punish_chance = [0.2, 0.5, 0.8][tier]
+	out.bait_chance = [0.0, 0.3, 0.55][tier]
+	out.bias_skill = [0.35, 0.7, 1.0][tier]
 	return out

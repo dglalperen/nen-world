@@ -12,6 +12,14 @@ extends MentorAura
 ##   someone looks with Gyo (`gyo_reveal`), which shows the real distribution.
 ## - Gyo of its own: two small points of aura burning at the eyes while it
 ##   looks (glow_point, as the player's GyoVisual).
+## - Ryu split (AuraFlow.bias): reading the offence / defence lean takes Gyo.
+##   The standing lean (AuraFlow.bias_profile) is drawn only as far as the
+##   local player's Gyo reads this body (GyoReading.at, `split_read`): with
+##   it, fists and legs visibly thicker than the torso (or the torso wrapped),
+##   a little exaggerated so it reads at a glance; without it the regions
+##   look even and a strong lean only brightens the whole shroud slightly.
+##   Ryu in a strike still shows to anyone: that is the aura moving, not
+##   the split. In hides the lean like the rest of the distribution.
 
 const FOCUS_POINTS := [["LeftHand", "LeftHandMiddle1"], ["RightHand", "RightHandMiddle1"],
 	["LeftFoot", "LeftToeBase"], ["RightFoot", "RightToeBase"]]
@@ -30,6 +38,15 @@ var in_hidden := 0.0
 var gyo_reveal := 0.0
 ## 0..1 its own Gyo (eye glow).
 var eyes := 0.0
+## 0..1 how clearly the local player's Gyo reads this body's Ryu split right
+## now (eased; 0 without Gyo).
+var split_read := 0.0
+## How much a fully read split is exaggerated beyond the true profile.
+const SPLIT_READ_GAIN := 1.6
+## Brightening of the whole shroud at a full lean seen without Gyo.
+const SPLIT_VAGUE_GLOW := 0.18
+
+var _viewer: Player
 
 var _bone_region := PackedInt32Array()
 var _bone_depth := PackedFloat32Array()
@@ -69,7 +86,15 @@ func shown_density(region: int) -> float:
 func _process(delta: float) -> void:
 	if skeleton == null:
 		return
+	_update_split_read(delta)
+	# Without Gyo a strong lean is only a vaguely brighter aura. Applied for
+	# this draw only: `intensity` is the owner's and is set again each frame.
+	var owner_intensity := intensity
+	var veiled := clampf(in_hidden * (1.0 - gyo_reveal), 0.0, 1.0)
+	if flow:
+		intensity *= 1.0 + SPLIT_VAGUE_GLOW * absf(flow.bias_applied) * (1.0 - split_read) * (1.0 - veiled)
 	super._process(delta)
+	intensity = owner_intensity
 	_update_flow(delta)
 	var shown := _shown + _boost
 	var visible_aura := _sight_shown > 0.01
@@ -109,13 +134,34 @@ func _bone_density(bone: int) -> float:
 	return value * lerpf(1.0, lerpf(0.12, 1.3, smoothstep(0.05, 0.7, depth)), gather)
 
 
+## How well the local player's Gyo reads this body (distance and clarity).
+func _update_split_read(delta: float) -> void:
+	if _viewer == null or not is_instance_valid(_viewer):
+		_viewer = get_tree().get_first_node_in_group("player") as Player if is_inside_tree() else null
+	var read := 0.0
+	if _viewer and _viewer.nen and _viewer.nen.flow and _viewer.nen.flow.gyo_strength > 0.01:
+		var gyo := _viewer.nen.flow.gyo_strength
+		read = GyoReading.at(gyo, _viewer.nen.aura.stats.gyo_clarity, _viewer.global_position.distance_to(global_position))
+	split_read = lerpf(split_read, read, 1.0 - exp(-4.0 * delta))
+	if split_read < 0.001 and read == 0.0:
+		split_read = 0.0
+
+
 func _update_flow(delta: float) -> void:
 	if flow == null:
 		return
 	var veiled := clampf(in_hidden * (1.0 - gyo_reveal), 0.0, 1.0)
 	var changed := false
+	# The standing lean, per region, as drawn: hidden without Gyo, a little
+	# exaggerated when read (see the header).
+	var lean := flow.bias_applied
+	var profile := AuraFlow.bias_profile(lean) if absf(lean) > 0.001 else {}
+	var power := lerpf(0.0, SPLIT_READ_GAIN, split_read) - 1.0
 	for region: int in AuraFlow.BASE_SHARE:
 		var target: float = flow.share[region] / AuraFlow.BASE_SHARE[region]
+		if not profile.is_empty() and flow.ko_charge <= flow.ryu_amount:
+			var ratio: float = profile[region] / AuraFlow.BASE_SHARE[region]
+			target *= pow(maxf(ratio, 0.01), power)
 		# In: what an observer without Gyo sees is an even, quiet Ten.
 		target = lerpf(target, 1.0, veiled)
 		var rising := target > _root[region]

@@ -14,15 +14,18 @@ extends RefCounted
 ## puppet's Hatsu carriers fly, sweep and open toward (format 2). The
 ## movement poses (ProceduralPose.NET_KEYS: landing, dodge and its
 ## direction, air dash, roll, knockdown fall and rise, sprint) and every
-## strike kind, hook, heavy and uppercut included (format 3).
+## strike kind, hook, heavy and uppercut included (format 3). The Ryu split
+## (AuraFlow.bias, -1 defence .. +1 offence) as one signed byte at the end,
+## so other players' Gyo can read the lean (its own delta group). FORMAT is
+## bumped with the network version at integration.
 ##
 ## Pure data (no scene types, so it tests headless): RemotePlayer.capture
 ## reads one from a Player, `encode` / `decode` pack it, `blend` blends two
 ## (SnapshotBuffer), and RemotePlayer writes one into a puppet.
 
 ## Bumped whenever the layout below changes (decode refuses other formats).
-const FORMAT := 3
-const SIZE := 92
+const FORMAT := 4
+const SIZE := 93
 const POSE_KEYS := ["ren", "tremble", "zetsu", "exhausted", "hang", "stationary",
 	"fight", "guard", "ko", "ko_charge", "en", "en_open", "gyo",
 	# ProceduralPose.NET_KEYS (the movement poses, all 0..1):
@@ -65,9 +68,9 @@ const ALWAYS_FROM := 1
 const ALWAYS_TO := 12
 ## [first, last] byte of each optional group in encode()'s layout: velocity,
 ## facing + lean, model offset, flags + mode, aura scalars, Ryu shares,
-## Gyo / En / Ko / In / health, strike, pose, movement poses, aim.
+## Gyo / En / Ko / In / health, strike, pose, movement poses, aim, Ryu split.
 const GROUPS := [[13, 18], [19, 22], [23, 28], [29, 31], [32, 39], [40, 53], [54, 60], [61, 64], [65, 77], [78, 85],
-	[86, 91]]
+	[86, 91], [92, 92]]
 
 var seq := 0
 ## Sender clock (Time.get_ticks_msec) when this was taken.
@@ -105,6 +108,8 @@ var ko_charge := 0.0
 var ko_region := AuraFlow.Region.RIGHT_ARM
 var in_held := false
 var in_strength := 0.0
+## Ryu split (AuraFlow.bias): -1 all defence .. +1 all offence.
+var bias := 0.0
 var health := 1.0 # 0..1
 ## World point the player aims at (the screen centre's ray: what it hits, or
 ## far along it), sent relative to the body (+-327 m).
@@ -161,6 +166,7 @@ func encode() -> PackedByteArray:
 		b.put_u8(_u8(pose[i]))
 	for i in 3:
 		b.put_16(_q(aim[i] - position[i], 100.0))
+	b.put_8(clampi(roundi(bias * 127.0), -127, 127))
 	return b.data_array
 
 
@@ -203,6 +209,7 @@ static func decode(bytes: PackedByteArray) -> NetSnapshot:
 	for i in POSE_KEYS.size():
 		s.pose[i] = b.get_u8() / 255.0
 	s.aim = s.position + Vector3(b.get_16(), b.get_16(), b.get_16()) / 100.0
+	s.bias = clampf(b.get_8() / 127.0, -1.0, 1.0)
 	return s
 
 
@@ -300,6 +307,7 @@ static func blend(a: NetSnapshot, b: NetSnapshot, t: float) -> NetSnapshot:
 	s.en_radius = lerpf(a.en_radius, b.en_radius, t)
 	s.ko_charge = lerpf(a.ko_charge, b.ko_charge, t)
 	s.in_strength = lerpf(a.in_strength, b.in_strength, t)
+	s.bias = lerpf(a.bias, b.bias, t)
 	s.health = lerpf(a.health, b.health, t)
 	s.strike_aim = lerpf(a.strike_aim, b.strike_aim, t)
 	for i in POSE_KEYS.size():
@@ -344,6 +352,7 @@ func copy() -> NetSnapshot:
 	s.ko_region = ko_region
 	s.in_held = in_held
 	s.in_strength = in_strength
+	s.bias = bias
 	s.health = health
 	s.strike_kind = strike_kind
 	s.strike_time = strike_time

@@ -27,7 +27,9 @@ const RADIUS_MAX := 0.17
 const SPEED_MIN := 15.0
 const SPEED_MAX := 25.0
 ## Damage at Ten vs Ten with strength 1 (a jab is 6, a cross 10).
-const BASE_DAMAGE := 10.0
+## 15 since the round-5 damage curve compresses dense offence: at 10 a full
+## shot fell to under 3 jabs, below a plain Ten heavy.
+const BASE_DAMAGE := 15.0
 ## Extra attacker density at full charge (on top of a Ten's 1).
 const DENSITY_GAIN := 6.0
 ## Distance (m) over which an Emitter's ball loses half its density.

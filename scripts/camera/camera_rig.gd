@@ -89,6 +89,9 @@ var _punch_vel := Vector2.ZERO
 var _lock_blend := 0.0
 var _lock_point := Vector3.ZERO
 var _lock_extra := 0.0
+## The PlayerCombat whose defence events the camera answers (hooked lazily:
+## agent A's signals may not exist on older builds).
+var _hooked_combat: Object
 
 
 func _ready() -> void:
@@ -115,10 +118,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		pitch -= motion.screen_relative.y * sensitivity * (-1.0 if Settings.invert_y else 1.0)
 	elif event is InputEventMouseButton and event.is_pressed():
 		var button := event as InputEventMouseButton
+		# With guard held the wheel shifts Ryu (ryu_bias_up/down) instead.
+		var wheel_free := not Input.is_action_pressed(&"guard")
 		match button.button_index:
-			MOUSE_BUTTON_WHEEL_UP:
+			MOUSE_BUTTON_WHEEL_UP when wheel_free:
 				distance = maxf(min_distance, distance - zoom_step)
-			MOUSE_BUTTON_WHEEL_DOWN:
+			MOUSE_BUTTON_WHEEL_DOWN when wheel_free:
 				distance = minf(max_distance, distance + zoom_step)
 			MOUSE_BUTTON_LEFT:
 				if not captured:
@@ -131,6 +136,7 @@ func _process(scaled_delta: float) -> void:
 	# is slowed (hit-stop, Foresight).
 	var delta := scaled_delta / maxf(Engine.time_scale, 0.0001) if Engine.time_scale < 0.999 else scaled_delta
 	delta = minf(delta, 0.1)
+	_hook_combat()
 	var look := Input.get_vector("look_left", "look_right", "look_up", "look_down")
 	var sensitivity := stick_sensitivity * Settings.stick_sensitivity
 	yaw -= look.x * sensitivity * delta
@@ -328,6 +334,49 @@ func punch(direction: Vector3, amount: float) -> void:
 	_punch_vel += push.normalized() * clampf(amount, 0.0, 1.5) * punch_distance * 30.0
 
 
+## The camera's answer to the player's defence (PlayerCombat signals, when
+## they exist): a parry is a crisp tick (a little push toward the striker, a
+## hair of FOV), a counter that lands opens the view, a guard breaking is a
+## heavy jolt, a grab a small one. Kept small: the hit-stop carries the beat.
+func _hook_combat() -> void:
+	var player := _target as Player
+	var combat: Object = player.combat if player else null
+	if combat == _hooked_combat:
+		return
+	_hooked_combat = combat
+	if combat == null:
+		return
+	var hooks := {&"parried": _on_parried, &"guard_broken": _on_guard_broken,
+		&"counter_landed": _on_counter_landed, &"grabbed": _on_grabbed}
+	for sig: StringName in hooks:
+		if combat.has_signal(sig) and not combat.is_connected(sig, hooks[sig]):
+			combat.connect(sig, hooks[sig])
+
+
+func _on_parried(attacker: Variant = null) -> void:
+	var dir := Vector3.ZERO
+	if attacker is Node3D and _target:
+		dir = ((attacker as Node3D).global_position - _target.global_position).normalized()
+	punch(dir, 0.18)
+	kick_fov(1.2)
+	add_trauma(0.12)
+
+
+func _on_guard_broken() -> void:
+	punch(Vector3.DOWN, 0.5)
+	add_trauma(0.45)
+	kick_fov(-1.5)
+
+
+func _on_counter_landed(_target_node: Variant = null) -> void:
+	kick_fov(2.5)
+	add_trauma(0.22)
+
+
+func _on_grabbed(_target_node: Variant = null) -> void:
+	add_trauma(0.1)
+
+
 ## Adds an impact shake; trauma 0..1, felt as trauma squared.
 func add_trauma(amount: float) -> void:
 	_trauma = minf(1.0, _trauma + amount)
@@ -335,7 +384,8 @@ func add_trauma(amount: float) -> void:
 
 ## Briefly widens the field of view by `degrees`.
 func kick_fov(degrees: float) -> void:
-	_fov_kick = maxf(_fov_kick, degrees)
+	# Negative kicks (a guard caving in narrows the view) win only over none.
+	_fov_kick = maxf(_fov_kick, degrees) if degrees >= 0.0 else minf(_fov_kick, degrees) if _fov_kick <= 0.0 else _fov_kick
 
 
 func _update_shake(delta: float) -> void:

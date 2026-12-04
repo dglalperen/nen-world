@@ -28,13 +28,16 @@ const CATALOG := [
 		["move_right", "Move right"], ["jump", "Jump"], ["sprint", "Sprint"], ["walk", "Walk"]]],
 	["Camera", [
 		["look_up", "Look up"], ["look_down", "Look down"], ["look_left", "Look left"], ["look_right", "Look right"]]],
-	["Combat", [["attack", "Strike"], ["heavy_attack", "Heavy strike (also guard + strike)"], ["guard", "Guard (hold)"],
+	["Combat", [["attack", "Strike"], ["heavy_attack", "Heavy strike (also guard + strike)"],
+		["kick", "Kick (guard + kick: axe kick; in the air: stomp)"], ["grab", "Grab and throw (also strike + kick together)"],
+		["guard", "Guard (hold; raise it just before a blow to parry)"],
 		["dodge", "Aura step / air dash (also guard + jump)"], ["lock_on", "Lock on / let go"]]],
 	["Nen", [
 		["ren", "Ren (hold)"], ["zetsu", "Zetsu"], ["ten_toggle", "Hold / release Ten"], ["gyo", "Gyo"],
 		["en", "En (hold)"], ["ko", "Ko (hold)"], ["ken", "Ken (also guard + Ren)"],
 		["in", "In (also guard + Zetsu)"], ["shu", "Shu (also guard + Ten)"],
-		["throw", "Throw held object (also guard + strike)"]]],
+		["throw", "Throw held object (also guard + strike)"],
+		["ryu_bias_up", "Ryu toward offence (with guard held)"], ["ryu_bias_down", "Ryu toward defence (with guard held)"]]],
 	["Hatsu", [["hatsu", "Use Hatsu"], ["nen_type_cycle", "Change type (debug)"]]],
 	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"],
 		["hints_toggle", "Show / hide the full control list"]]],

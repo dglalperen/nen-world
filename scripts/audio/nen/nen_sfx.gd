@@ -54,6 +54,17 @@ const EVENTS := {
 	&"hit_wood": [COMBAT + "hit_wood", &"Combat", -5.0, 0.07, 5.0, 45.0],
 	&"hit_tail": [COMBAT + "hit_tail", &"Combat", -8.0, 0.03, 5.0, 45.0],
 	&"ko_impact": [COMBAT + "ko_impact", &"Combat", 0.0, 0.03, 8.0, 90.0],
+	# Kicks, defence and grabs. A parry is a crisp ring of aura on aura, kept
+	# under the hits; a guard breaking is a crunch and a burst; the throw's
+	# landing is the heaviest body sound in the set.
+	&"swish_kick": [COMBAT + "swish_kick", &"Nen", -10.0, 0.07, 4.0, 30.0],
+	&"kick_land": [COMBAT + "kick_land", &"Combat", -6.0, 0.06, 5.0, 45.0],
+	&"parry": [COMBAT + "parry", &"Combat", -7.0, 0.04, 5.0, 45.0],
+	&"guard_break": [COMBAT + "guard_break", &"Combat", -4.0, 0.04, 6.0, 55.0],
+	&"grab": [COMBAT + "grab", &"Combat", -9.0, 0.06, 4.0, 30.0],
+	&"grab_break": [COMBAT + "grab_break", &"Combat", -8.0, 0.06, 4.0, 30.0],
+	&"grab_throw": [COMBAT + "grab_throw", &"Nen", -9.0, 0.05, 4.0, 30.0],
+	&"throw_land": [COMBAT + "throw_land", &"Combat", -4.0, 0.04, 6.0, 55.0],
 	# Training dummy
 	&"dummy_creak": [COMBAT + "dummy_creak", &"Combat", -14.0, 0.1, 3.0, 25.0],
 	&"dummy_spring": [COMBAT + "dummy_spring", &"Combat", -12.0, 0.08, 3.0, 30.0],
@@ -105,7 +116,8 @@ const EVENTS := {
 }
 
 ## Big moments duck the world's buses for a beat (depth 0..1, see HatsuSfx.duck).
-const DUCKS := {&"ren_burst": 0.6, &"ko_impact": 0.8, &"surge_land": 0.35, &"exhaust": 0.5}
+const DUCKS := {&"ren_burst": 0.6, &"ko_impact": 0.8, &"surge_land": 0.35, &"exhaust": 0.5,
+	&"guard_break": 0.4, &"throw_land": 0.3}
 
 ## How long the impact pitch dips under a hit-stop (real seconds), and how far.
 const HIT_STOP_DIP_TIME := 0.16

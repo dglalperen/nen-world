@@ -8,25 +8,37 @@ extends RefCounted
 ## body still counts for a little on both sides: an untrained fist can bruise,
 ## untrained skin can take a tap.
 ##
-##   offence  = BODY_OFFENCE + attacker_density
-##   defence  = BODY_TOUGHNESS + defender_density
-##   physical = sqrt(strength)          (strength = NenController.strength_multiplier)
-##   damage   = base × physical × offence / defence × (BLOCK_FACTOR if blocked)
+##   offence  = BODY_OFFENCE + attacker_density, flattened above a Ten fist:
+##              REF · (1 + OFFENCE_LOG · ln(offence / REF))      (REF = 1.5)
+##   defence  = BODY_TOUGHNESS + defender_density               (linear)
+##   physical = strength ^ PHYSICAL_EXP                          (strength = NenController.strength_multiplier)
+##   mult     = physical × offence / defence, soft-capped above MULT_KNEE toward MULT_CEILING
+##   damage   = base × mult × (BLOCK_FACTOR if blocked)
+##
+## Why the striking side is flattened and the defending side is not: aura
+## hardens a fist far more than it adds to the wound. Doubling the aura in a
+## fist doesn't double what it breaks, but a body with no aura has nothing to
+## stop any of it. So the defence side of the contest keeps its full weight
+## (a thin spot, a Zetsu body, a body left bare by Ko, a Ryu guard), and the
+## offence side gives diminishing returns. Before this, Ren (×3.5 density in
+## the fist) times Ryu (×6.5) times Ren's strength (√6.25) stacked to ~40×
+## base: a Ren heavy did ~510 against a 100-health body.
 ##
 ## strength_multiplier is a force multiplier (physical_multiplier squared, used
-## for pushing); damage grows with its square root so Ren isn't counted twice:
-## Ren already thickens the aura in the fist.
+## for pushing). Ren already thickens the aura in the fist, so damage only takes
+## its fourth root: Ren isn't counted twice.
 ##
-## What falls out of it (base damage at 1):
-## - Ten fist on Ten:                    1.5 / 1.5 = 1.0   the baseline
-## - Ryu fist (~4) on Ten:               4.5 / 1.5 = 3.0
-## - Ryu fist (~4) on a Ryu guard (~6):  4.5 / 6.5 = 0.7   does little
-## - Ryu fist (~4) on a spot left thin (~0.5) by the defender's Ryu: 4.5
-## - Ten fist on a Zetsu body (0):       1.5 / 0.5 = 3.0   very vulnerable
-## - Zetsu fist on Ten:                  0.5 / 1.5 = 0.33  barely hurts a Ten user
-## - full Ko (~11) on a bare spot:      11.5 / 0.5 = 23    devastating
+## What falls out of it (base damage at 1; see tests/test_damage_balance.gd):
+## - Ten fist on Ten:                    1.0   the baseline
+## - Ryu fist (~4) on Ten:               ~1.55
+## - Ryu fist (~4) on a Ryu guard (~6):  ~0.36 does little
+## - Ten fist on a Zetsu body (0):       3.0   very vulnerable (defence is linear)
+## - Zetsu fist on Ten:                  0.33  barely hurts a Ten user
+## - full Ko (~11) on a bare spot:       ~5.8  devastating (near the ceiling)
+## - Ren + Ryu heavy (~23, strength 6.25) on Ten: ~3.5 (was ~39)
 ## The defender's side covers Ko too: while charging Ko every region but the
 ## fist is nearly bare, so any hit taken then lands at roughly 3× (see tests).
+## Nothing lands harder than MULT_CEILING × base (a heavy ~105, a full Ko ~112).
 
 ##
 ## Held and thrown objects (Shu). An object carries no aura of its own:
@@ -49,6 +61,16 @@ const BODY_TOUGHNESS := 0.5
 const SHU_GAIN := 1.6
 ## How much a full Shu coat toughens an object, per unit of shu_density.
 const SHU_TOUGHNESS := 6.0
+## Offence above a Ten fist (BODY_OFFENCE + 1) grows with this share of its
+## log: diminishing returns for piling aura into the fist.
+const OFFENCE_LOG := 0.5
+## Damage grows with strength_multiplier to this power (force -> wound, and
+## Ren already counted in the fist's density).
+const PHYSICAL_EXP := 0.25
+## The total multiplier over base runs linear up to the knee, then eases
+## toward the ceiling: the hardest blow in the game stays inside a health bar.
+const MULT_KNEE := 4.0
+const MULT_CEILING := 7.0
 ## A strike caught on a guard (forearms in the way) keeps this share of its force.
 const BLOCK_FACTOR := 0.5
 ## Defender density below this reads as a weak spot (aura moved elsewhere or shut off).
@@ -66,13 +88,19 @@ const VERDICT_LABELS := {
 ## The outcome of one strike on one body region.
 class Result:
 	var damage := 0.0
-	## offence / defence: above 1 the fist wins, below 1 the defence does.
+	## Raw offence / defence: above 1 the fist wins, below 1 the defence does.
 	var ratio := 1.0
+	## What the blow landed at, as a multiple of the move's base (after the
+	## offence flattening, strength and the soft cap; before a block).
+	var multiplier := 1.0
 	var verdict := Verdict.NORMAL
 	var region := -1
 	var attacker_density := 1.0
 	var defender_density := 1.0
 	var blocked := false
+	## How the defender's guard met it (GuardState.Outcome: HIT, BLOCK, PARRY,
+	## BREAK). Receivers set it; HIT when there was no guard.
+	var outcome := 0
 
 
 ## Resolves a strike. `base` is the move's damage at Ten vs Ten with strength 1.
@@ -82,10 +110,39 @@ static func resolve(base: float, attacker_density: float, defender_density: floa
 	result.attacker_density = maxf(attacker_density, 0.0)
 	result.defender_density = maxf(defender_density, 0.0)
 	result.blocked = blocked
-	result.ratio = (BODY_OFFENCE + result.attacker_density) / (BODY_TOUGHNESS + result.defender_density)
-	result.damage = base * sqrt(maxf(strength, 0.0)) * result.ratio * (BLOCK_FACTOR if blocked else 1.0)
+	var defence := BODY_TOUGHNESS + result.defender_density
+	# `ratio` stays the raw contest (what Gyo would read, what the HUD logs).
+	result.ratio = (BODY_OFFENCE + result.attacker_density) / defence
+	result.multiplier = multiplier(result.attacker_density, result.defender_density, strength)
+	result.damage = base * result.multiplier * (BLOCK_FACTOR if blocked else 1.0)
 	result.verdict = verdict_for(result.defender_density)
 	return result
+
+
+## How many times the base a blow lands at (before a block): the flattened
+## offence over the linear defence, times the body's strength, soft-capped.
+static func multiplier(attacker_density: float, defender_density: float, strength: float = 1.0) -> float:
+	var m := pow(maxf(strength, 0.0), PHYSICAL_EXP) * effective_offence(attacker_density) \
+		/ (BODY_TOUGHNESS + maxf(defender_density, 0.0))
+	return soft_cap(m)
+
+
+## The striking side of the contest: linear up to a Ten fist, log-shaped above.
+static func effective_offence(attacker_density: float) -> float:
+	var raw := BODY_OFFENCE + maxf(attacker_density, 0.0)
+	var ref := BODY_OFFENCE + 1.0
+	if raw <= ref:
+		return raw
+	return ref * (1.0 + OFFENCE_LOG * log(raw / ref))
+
+
+## Linear up to MULT_KNEE, then eases (tanh) toward MULT_CEILING, continuous
+## and with the same slope at the knee so there is no step in feel.
+static func soft_cap(m: float) -> float:
+	if m <= MULT_KNEE:
+		return m
+	var room := MULT_CEILING - MULT_KNEE
+	return MULT_KNEE + room * tanh((m - MULT_KNEE) / room)
 
 
 ## How a defended spot reads: thin, normal or reinforced.

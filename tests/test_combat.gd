@@ -44,8 +44,10 @@ func _test_ten_vs_ten_is_baseline() -> void:
 
 
 func _test_ryu_fist_beats_ten() -> void:
+	# Offence has diminishing returns since the damage rebalance (DamageModel
+	# header, tests/test_damage_balance.gd): ~1.55x, not 3x.
 	var r := DamageModel.resolve(10.0, 4.0, 1.0)
-	_check(r.damage > 25.0, "a Ryu-reinforced fist hits Ten far harder (%.1f)" % r.damage)
+	_check(r.damage > 14.0, "a Ryu-reinforced fist hits Ten clearly harder (%.1f)" % r.damage)
 
 
 func _test_ryu_guard_absorbs() -> void:
@@ -61,7 +63,7 @@ func _test_ryu_guard_absorbs() -> void:
 func _test_ko_on_bare_spot_devastates() -> void:
 	var ko := DamageModel.resolve(10.0, 11.1, 0.0)
 	var plain := DamageModel.resolve(10.0, 1.0, 1.0)
-	_check(ko.damage > plain.damage * 15.0, "Ko on a bare spot devastates (%.0f×)" % (ko.damage / plain.damage))
+	_check(ko.damage > plain.damage * 5.0, "Ko on a bare spot devastates (%.1f×)" % (ko.damage / plain.damage))
 	var ko_on_guard := DamageModel.resolve(10.0, 11.1, 6.6)
 	_check(ko_on_guard.damage < ko.damage * 0.15, "the same Ko into a Ryu guard is mostly stopped")
 
@@ -81,7 +83,8 @@ func _test_block_and_strength() -> void:
 	var blocked := DamageModel.resolve(10.0, 1.0, 1.0, 1.0, true)
 	_check(is_equal_approx(blocked.damage, open.damage * DamageModel.BLOCK_FACTOR), "a blocked strike keeps BLOCK_FACTOR of its force")
 	var strong := DamageModel.resolve(10.0, 1.0, 1.0, 4.0)
-	_check(is_equal_approx(strong.damage, 20.0), "damage grows with the square root of strength")
+	_check(strong.damage > open.damage and strong.damage < open.damage * 2.0,
+		"damage grows with strength, less than linearly (%.1f)" % strong.damage)
 
 
 func _test_verdicts() -> void:

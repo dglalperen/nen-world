@@ -40,28 +40,80 @@ static func tell_heavy(pose: ProceduralPose, w: float, u: float) -> void:
 	pose.add_crouch(8.0 * k)
 
 
-## Roundhouse with the rear (right) leg at the lead thigh. `chamber` 0..1
-## lifts the knee up and out, `extend` 0..1 turns the hip over and snaps the
-## shin out; the torso leans away and the arms stay up.
-static func kick(pose: ProceduralPose, w: float, chamber: float, extend: float) -> void:
+## Roundhouse with the rear (right) leg. `chamber` 0..1 lifts the knee up
+## and out, `extend` 0..1 turns the hip over and snaps the shin out; the
+## torso leans away and the arms stay up. `height` picks the target: 0 the
+## lead thigh, 1 the head (knee chambered high, the body laid back, the hip
+## turned right over), -1 a low sweep at the shin (knee barely up, the leg
+## near straight and swung low, the body sinking over the standing leg).
+static func kick(pose: ProceduralPose, w: float, chamber: float, extend: float, height := 0.0) -> void:
 	if w < 0.001:
 		return
 	var c := clampf(chamber, 0.0, 1.0) * w
 	var e := clampf(extend, 0.0, 1.0) * w
+	var hi := clampf(height, 0.0, 1.0)
+	var lo := clampf(-height, 0.0, 1.0)
 	# Pivot on the lead foot: the right hip comes round.
-	pose.add_rotation("Hips", Vector3.UP, 26.0 * c + 30.0 * e)
+	pose.add_rotation("Hips", Vector3.UP, (26.0 + 8.0 * hi) * c + (30.0 + 14.0 * hi) * e)
 	pose.add_rotation("Spine", Vector3.UP, -10.0 * c - 18.0 * e)
 	pose.add_rotation("Spine1", Vector3.UP, -6.0 * c - 10.0 * e)
-	# Lean away from the kick for balance.
-	pose.add_rotation("Spine", Vector3.BACK, 4.0 * c + 10.0 * e)
-	pose.add_rotation("Spine", Vector3.RIGHT, -4.0 * c - 8.0 * e)
-	pose.add_rotation("Neck", Vector3.BACK, -6.0 * e)
+	# Lean away from the kick for balance (far back for a head kick).
+	pose.add_rotation("Spine", Vector3.BACK, (4.0 + 6.0 * hi) * c + (10.0 + 14.0 * hi - 4.0 * lo) * e)
+	pose.add_rotation("Spine", Vector3.RIGHT, -4.0 * c - (8.0 + 8.0 * hi - 10.0 * lo) * e)
+	pose.add_rotation("Neck", Vector3.BACK, -6.0 * e - 6.0 * hi * e)
 	# Kicking leg: knee up and out, then the shin whips round.
-	pose.add_rotation("RightUpLeg", Vector3.RIGHT, -62.0 * c + 8.0 * e)
-	pose.add_rotation("RightUpLeg", Vector3.BACK, -30.0 * c - 26.0 * e)
+	pose.add_rotation("RightUpLeg", Vector3.RIGHT, (-62.0 - 34.0 * hi + 36.0 * lo) * c + (8.0 - 6.0 * lo) * e)
+	pose.add_rotation("RightUpLeg", Vector3.BACK, (-30.0 - 22.0 * hi + 10.0 * lo) * c - (26.0 + 18.0 * hi) * e)
 	pose.add_rotation("RightUpLeg", Vector3.UP, 20.0 * e)
-	pose.add_rotation("RightLeg", Vector3.RIGHT, 118.0 * c - 104.0 * e)
+	pose.add_rotation("RightLeg", Vector3.RIGHT, (118.0 - 70.0 * lo) * c - (104.0 - 60.0 * lo) * e)
 	pose.add_rotation("RightFoot", Vector3.RIGHT, -30.0 * c)
+	# A sweep sinks over the standing leg.
+	if lo > 0.0:
+		pose.add_crouch(14.0 * lo * maxf(c, e))
+
+
+## Grab tell: hands open and drop a little, the body dips to shoot in.
+static func tell_grab(pose: ProceduralPose, w: float, u: float) -> void:
+	if w < 0.001:
+		return
+	var k := _smooth(u) * w
+	pose.add_crouch(12.0 * k)
+	pose.add_rotation("Spine", Vector3.RIGHT, 8.0 * k)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -18.0 * k)
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, 10.0 * s * k)
+		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, -20.0 * k)
+
+
+## The clinch of a grab: both arms reached forward and closed round the
+## other's shoulders, the hips in under them.
+static func clinch(pose: ProceduralPose, w: float) -> void:
+	if w < 0.001:
+		return
+	pose.add_crouch(10.0 * w)
+	pose.add_rotation("Spine", Vector3.RIGHT, 10.0 * w)
+	pose.add_rotation("Neck", Vector3.RIGHT, -6.0 * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -62.0 * w)
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, -14.0 * s * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -38.0 * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.UP, -30.0 * s * w)
+
+
+## The tell before a parry: the lead palm turns open and drifts forward a
+## few centimetres, the chin settles. Small, but always the same: a fighter
+## who watches for it can bait it, or wait it out.
+static func parry_cue(pose: ProceduralPose, w: float) -> void:
+	if w < 0.001:
+		return
+	pose.add_rotation("LeftForeArm", Vector3.UP, -22.0 * w)
+	pose.add_rotation("LeftHand", Vector3.BACK, 25.0 * w)
+	pose.add_rotation("LeftArm", Vector3.RIGHT, -8.0 * w)
+	pose.add_rotation("Neck", Vector3.RIGHT, 4.0 * w)
 
 
 ## Kick tell: weight rocks onto the lead leg, the rear heel lifts, the hip

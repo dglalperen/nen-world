@@ -16,6 +16,35 @@ extends RefCounted
 ##
 ## Density is what the rest of the game reads: 1.0 means "this region is
 ## covered like in a steady Ten", 0 means bare, above 1 means reinforced.
+##
+## Ryu split (`set_bias`, `bias`, `target_bias`): on top of the automatic Ryu
+## of strikes and guards, the user chooses how the whole shroud leans between
+## offence and defence, the percentages two Nen users read off each other.
+## -1 is all defence, +1 all offence, 0 the even split; shown as offence /
+## defence percentages (`split_percent`: bias 0.4 reads "70 / 30").
+## - Offence: arms and legs carry more of the resting shroud, torso and head
+##   less; strike and kick requests (one limb, or both legs for a step)
+##   deliver more and the guard less.
+## - Defence: torso and head thicken, the limbs thin; the guard (a request on
+##   both forearms) is reinforced and strikes carry less.
+## - Skill: `bias_limit` (how far it can lean) and `bias_rate` (how fast it
+##   moves) come from ryu_max_focus and ryu_flow_rate. A novice leans 60/40
+##   and slowly; free training 80/20; a master 90/10, quickly. Leaning toward
+##   a request lets Ryu move up to BIAS_CAP_GAIN more than ryu_max_focus.
+## - It costs nothing (drain_per_second ignores it), Ko overrides it, and it
+##   does nothing until Ryu is learned (`ryu_enabled`) or while the nodes are
+##   shut (it relaxes to 0 and returns afterwards).
+## The existing Ryu API (set_ryu, set_ryu_split, clear_ryu, ryu_amount) keeps
+## its meaning: requests are stored as asked, the bias is applied when the
+## target shares are worked out.
+##
+## Reading someone else's split: `AuraFlow.read_bias(flow, gyo, hidden_by_in)`
+## is what an observer gets. With Gyo and no In in the way it is the true
+## bias; with Gyo against In, a blurred half of it; without Gyo only a vague
+## lean (aura brightness) under heavy noise; without Gyo against In, nothing
+## but a near-neutral guess. The noise drifts slowly (it doesn't flicker
+## per frame) and differs per observed flow. OpponentBrain fills Seen with
+## `read_bias(player.nen.flow, me.gyo, player.nen.in_active)`.
 
 enum Region { HEAD, EYES, TORSO, LEFT_ARM, RIGHT_ARM, LEFT_LEG, RIGHT_LEG }
 
@@ -39,6 +68,30 @@ const BASE_SHARE := {
 	Region.LEFT_LEG: 0.18,
 	Region.RIGHT_LEG: 0.18,
 }
+
+## Ryu split tuning (see the header).
+## One HUD snap point: 10 percentage points of the offence / defence split.
+const BIAS_STEP := 0.2
+## Fraction of torso and head share a full offence lean moves into the limbs.
+const BIAS_STAND_OFFENCE := 0.55
+## Fraction of the limbs' share a full defence lean moves into torso and head.
+const BIAS_STAND_DEFENCE := 0.45
+## Arms take this much more of the offence lean than legs (per unit of share):
+## the fists are what strike most.
+const BIAS_ARM_WEIGHT := 1.3
+## A full lean toward a request scales it by 1 + this (strikes in offence,
+## the guard in defence); away from it by 1 - BIAS_REQUEST_CUT.
+const BIAS_REQUEST_GAIN := 0.4
+const BIAS_REQUEST_CUT := 0.5
+## Leaning toward a request raises the Ryu cap by this fraction of
+## ryu_max_focus at a full lean (never past BIAS_CAP_MAX).
+const BIAS_CAP_GAIN := 0.3
+const BIAS_CAP_MAX := 0.9
+## Leaning fully into defence, torso and head give up this much less of
+## their share to a Ryu request (the limbs pay instead).
+const BIAS_CORE_SPARE := 0.6
+## Bias units per second, per unit of ryu_flow_rate.
+const BIAS_RATE_SCALE := 0.3
 
 signal ko_spent(charge: float)
 
@@ -67,6 +120,10 @@ var ryu_enabled := true
 ## En: held to spread; the radius grows toward stats.en_max_radius.
 var en_held := false
 var en_radius := 0.0
+## Ryu split: where the lean is now (-1 defence .. +1 offence), flowing
+## toward `target_bias` at `bias_rate`. Set it with set_bias.
+var bias := 0.0
+var target_bias := 0.0
 
 
 func _init(stats_: NenStats = null) -> void:
@@ -116,6 +173,128 @@ func clear_ryu() -> void:
 	ryu_focus.clear()
 
 
+## Leans the whole shroud toward offence (+) or defence (-), value in
+## [-1, 1]. Kept inside `bias_limit`; `bias` flows there at `bias_rate`.
+func set_bias(value: float) -> void:
+	target_bias = clampf(value, -bias_limit, bias_limit)
+
+
+## Moves the target one snap point (BIAS_STEP, 10% of the split) up (+1) or
+## down (-1), landing on the grid. Returns the new target.
+func step_bias(direction: int) -> float:
+	var grid := target_bias / BIAS_STEP
+	var next := floorf(grid + 0.001) + 1.0 if direction > 0 else ceilf(grid - 0.001) - 1.0
+	set_bias(next * BIAS_STEP)
+	return target_bias
+
+
+## How far this user can lean (0.2 .. 1), on the 10% grid: a novice's Ryu
+## (ryu_max_focus ~0.25) manages 60/40, free training (0.55) 80/20, a
+## master (0.7+) 90/10.
+var bias_limit: float:
+	get:
+		var reach := (stats.ryu_max_focus - 0.15) / 0.6
+		return clampf(floorf(reach / BIAS_STEP + 0.0001) * BIAS_STEP, BIAS_STEP, 1.0)
+
+## Bias units per second: a novice needs about a third of a second per snap
+## point, a master well under a tenth.
+var bias_rate: float:
+	get: return maxf(stats.ryu_flow_rate * BIAS_RATE_SCALE, 0.05)
+
+## The lean that shapes the shroud now. `bias` itself relaxes to 0 while
+## Ryu is unknown or the nodes are shut (step), so this is simply `bias`;
+## a puppet's flow (never stepped) carries the sender's lean as received.
+var bias_applied: float:
+	get: return bias
+
+
+## Offence and defence percentages of a bias, on the 10% grid: 0.4 -> [70, 30].
+static func split_percent(value: float) -> Vector2i:
+	var offence := clampi(roundi((50.0 + 50.0 * clampf(value, -1.0, 1.0)) / 10.0) * 10, 0, 100)
+	return Vector2i(offence, 100 - offence)
+
+
+## Resting shares (summing to 1) for a lean of `value`: BASE_SHARE with part
+## of torso and head moved into the limbs (offence), or the reverse (defence).
+## The eyes keep their share.
+static func bias_profile(value: float) -> Dictionary:
+	var shares := BASE_SHARE.duplicate()
+	var b := clampf(value, -1.0, 1.0)
+	if absf(b) < 0.0001:
+		return shares
+	var core := [Region.TORSO, Region.HEAD]
+	var limbs := [Region.LEFT_ARM, Region.RIGHT_ARM, Region.LEFT_LEG, Region.RIGHT_LEG]
+	var freed := 0.0
+	if b > 0.0:
+		var cut := BIAS_STAND_OFFENCE * b
+		for region: int in core:
+			freed += shares[region] * cut
+			shares[region] *= 1.0 - cut
+		var weight := 0.0
+		for region: int in limbs:
+			weight += BASE_SHARE[region] * _arm_weight(region)
+		for region: int in limbs:
+			shares[region] += freed * BASE_SHARE[region] * _arm_weight(region) / weight
+	else:
+		var cut := BIAS_STAND_DEFENCE * -b
+		for region: int in limbs:
+			freed += shares[region] * cut
+			shares[region] *= 1.0 - cut
+		var core_total := 0.0
+		for region: int in core:
+			core_total += BASE_SHARE[region]
+		for region: int in core:
+			shares[region] += freed * BASE_SHARE[region] / core_total
+	return shares
+
+
+static func _arm_weight(region: int) -> float:
+	return BIAS_ARM_WEIGHT if region == Region.LEFT_ARM or region == Region.RIGHT_ARM else 1.0
+
+
+## Ryu requests as the lean shapes them. A request on both forearms is a
+## guard (defence leans into it); anything else (a fist, a foot, both legs
+## for a step) is offence's. Toward the request it grows, and may pass
+## ryu_max_focus by up to BIAS_CAP_GAIN; away from it it shrinks.
+func biased_focus(focus: Dictionary, value: float) -> Dictionary:
+	if focus.is_empty() or absf(value) < 0.0001:
+		return focus
+	var guard := focus.has(Region.LEFT_ARM) and focus.has(Region.RIGHT_ARM)
+	var lean := -value if guard else value
+	var scale := 1.0 + (BIAS_REQUEST_GAIN * lean if lean > 0.0 else BIAS_REQUEST_CUT * lean)
+	var cap := minf(BIAS_CAP_MAX, stats.ryu_max_focus * (1.0 + BIAS_CAP_GAIN * maxf(lean, 0.0)))
+	var out := {}
+	var total := 0.0
+	for region: int in focus:
+		out[region] = focus[region] * scale
+		total += out[region]
+	if total > cap and total > 0.0:
+		for region: int in out:
+			out[region] *= cap / total
+	return out
+
+
+## What an observer reads of `flow`'s split (-1 .. 1). `gyo`: the observer
+## looks with Gyo; `hidden_by_in`: the observed hides with In (and the
+## observer's Gyo doesn't see through it). See the header. `time` (seconds)
+## drives the noise; leave it negative to use the clock.
+static func read_bias(flow: AuraFlow, gyo: bool, hidden_by_in: bool, time := -1.0) -> float:
+	if flow == null:
+		return 0.0
+	var b := flow.bias_applied
+	if gyo and not hidden_by_in:
+		return b
+	var t := time if time >= 0.0 else Time.get_ticks_msec() * 0.001
+	var seed := float(flow.get_instance_id() % 997)
+	# Two slow sines: a guess that wanders over a few seconds, never jitters.
+	var noise := 0.6 * sin(t * 0.9 + seed) + 0.4 * sin(t * 2.3 + seed * 1.7)
+	if gyo:
+		return clampf(0.5 * b + 0.25 * noise, -1.0, 1.0)
+	if hidden_by_in:
+		return clampf(0.1 * noise, -1.0, 1.0)
+	return clampf(0.35 * b + 0.3 * noise, -1.0, 1.0)
+
+
 ## Ends a Ko strike: returns how charged it was (0..1) and drops the charge.
 ## The reserve cost is reported through `ko_spent` (AP = ko_strike_cost * charge).
 func consume_ko() -> float:
@@ -135,6 +314,14 @@ func step(delta: float, intensity_: float, available_: bool) -> void:
 		en_held = false
 		ko_held = false
 		clear_ryu()
+
+	# The lean flows toward its target; shut nodes (or no Ryu) let it relax
+	# to even, and it returns once the aura can be moved again.
+	target_bias = clampf(target_bias, -bias_limit, bias_limit)
+	var lean_to := target_bias if available and ryu_enabled else 0.0
+	bias = move_toward(bias, lean_to, bias_rate * delta)
+	if absf(bias) < 0.0005 and lean_to == 0.0:
+		bias = 0.0
 
 	if ko_held:
 		# A novice can't hold everything in one point: some spills back out.
@@ -171,19 +358,35 @@ func step(delta: float, intensity_: float, available_: bool) -> void:
 
 ## Where the aura is heading, given the current requests.
 func target_share() -> Dictionary:
-	var target := BASE_SHARE.duplicate()
 	# Each focused region takes its amount of the whole aura; everything else
-	# keeps its resting proportion of what is left. Ko overrides Ryu once it
-	# has gathered more than Ryu is moving.
-	var focus := ryu_focus if ryu_enabled else {}
+	# keeps its resting proportion of what is left (leaned by the split).
+	# Ko overrides Ryu and the split once it has gathered more than Ryu is moving.
+	var lean := bias_applied if ryu_enabled else 0.0
+	var focus := biased_focus(ryu_focus, lean) if ryu_enabled else {}
 	if ko_charge > (ryu_amount if ryu_enabled else 0.0):
 		focus = {ko_region: ko_charge}
+		lean = 0.0
+	var target := bias_profile(lean)
 	var moved := 0.0
 	for region: int in focus:
 		moved += focus[region]
 	if moved > 0.0:
+		# What Ryu moves comes from every region by its share. Leaning into
+		# defence, torso and head give up less of theirs (the limbs, legs
+		# most, pay for the guard), so the core stays wrapped behind it.
+		var spare := 1.0 - BIAS_CORE_SPARE * maxf(-lean, 0.0)
+		var weight := {}
+		var total := 0.0
 		for region: int in target:
-			target[region] = target[region] * (1.0 - moved) + focus.get(region, 0.0)
+			weight[region] = target[region] * (spare if region == Region.TORSO or region == Region.HEAD else 1.0)
+			total += weight[region]
+		var sum := 0.0
+		for region: int in target:
+			var value: float = target[region] - moved * weight[region] / total + focus.get(region, 0.0)
+			target[region] = maxf(value, 0.0)
+			sum += target[region]
+		for region: int in target:
+			target[region] /= sum
 	if gyo:
 		var gathered := stats.gyo_share * smoothstep(0.0, 1.0, gyo_ramp)
 		for region: int in target:

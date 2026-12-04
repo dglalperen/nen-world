@@ -438,22 +438,41 @@ static func _type_fit(move: Dictionary, nen_type_: int) -> void:
 static func season(p: OpponentTier.Profile, id: WandererIdentity, for_level: int) -> OpponentTier.Profile:
 	match id.temper:
 		Temper.CALM:
+			# A counter-fighter: parries, leans to defence, waits for the whiff.
 			p.think *= 0.9
 			p.guard_chance = minf(0.95, p.guard_chance + 0.05)
+			p.parry_chance = minf(0.6, p.parry_chance + 0.1)
+			p.punish_chance = minf(0.95, p.punish_chance + 0.15)
+			p.bias_lean = -0.2
 		Temper.PROUD:
+			# Pressure: strings, high kicks, offence.
 			p.combo_chance = minf(0.8, p.combo_chance + 0.12)
 			p.feint_chance += 0.04
+			p.high_low = minf(0.9, p.high_low + 0.15)
+			p.bias_lean = 0.2
 		Temper.CURIOUS:
+			# Tries things: feints to bait, mixes high and low.
 			p.read_chance = minf(0.98, p.read_chance + 0.1)
+			p.bait_chance = minf(0.8, p.bait_chance + 0.2)
+			p.high_low = minf(0.9, p.high_low + 0.2)
 		Temper.GRUFF:
+			# A wrestler: grabs, kicks, leans forward.
 			p.speed *= 1.08
 			p.hatsu_chance += 0.05
+			p.grab_chance = minf(0.8, p.grab_chance + 0.25)
+			p.kick_share = minf(0.7, p.kick_share + 0.15)
+			p.bias_lean = 0.3
 		Temper.PLAYFUL:
 			p.feint_chance += 0.08
 			p.broken_rhythm = minf(0.6, p.broken_rhythm + 0.1)
+			p.bait_chance = minf(0.8, p.bait_chance + 0.25)
 		Temper.WEARY:
+			# Economical: kicks less, guards and breaks grabs, leans to defence.
 			p.speed *= 0.9
 			p.reaction += 0.03
+			p.kick_share *= 0.6
+			p.grab_break = minf(0.8, p.grab_break + 0.15)
+			p.bias_lean = -0.3
 	if for_level == L.NOVICE:
 		p.hatsu_chance = 0.12
 		p.hatsu_gap = 9.0

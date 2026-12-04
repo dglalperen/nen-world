@@ -7,7 +7,12 @@ extends Node3D
 ##   guard, denser and brighter the more Ryu the guard holds (aura is white:
 ##   it reads as the shroud splashing, not as fire);
 ## - step_burst: the white puff of aura pushed out of the legs by an aura step
-##   or an air dash, streaming back from the direction of travel.
+##   or an air dash, streaming back from the direction of travel;
+## - parry_flash: a sharp white flash and a thin ring snapping open where a
+##   guard raised on time turned a blow aside (crisper and shorter than a
+##   block: a parry costs the guard nothing, it reads as a click, not a crunch);
+## - guard_shatter: the guard's aura bursting apart when it is worn to nothing,
+##   flecks flung out in a ring and a slow cloud of shroud drifting down.
 ## Each frees itself when done. Particle counts are small on purpose.
 
 const LIFETIME := 1.6
@@ -106,6 +111,106 @@ static func step_burst(parent: Node, point: Vector3, direction: Vector3, power: 
 	return fx
 
 
+## A parry at `point`: a hard white flash, a ring opening across `normal`
+## (toward the attacker), a few needle-bright flecks. Called by PlayerCombat,
+## the sparring partners, wanderers and Oboro when GuardState returns PARRY.
+static func parry_flash(parent: Node, point: Vector3, normal: Vector3) -> FeelFx:
+	if parent == null:
+		return null
+	_build_shared()
+	var low := GraphicsQuality.level(&"effects") == GraphicsQuality.LOW
+	var fx := FeelFx.new()
+	parent.add_child(fx)
+	fx.global_position = point
+	var n := normal.normalized() if normal.length_squared() > 0.001 else Vector3.BACK
+	fx._emit_flash(0.7, Color(1.8, 1.8, 1.9, 1.0), 0.12)
+	fx._emit_ring(n, 0.7, 0.2, Color(1.6, 1.6, 1.7, 0.9))
+	if not low:
+		fx._emit_ring(n, 0.45, 0.13, Color(1.3, 1.3, 1.4, 0.7))
+		var process := ParticleProcessMaterial.new()
+		process.direction = n
+		process.spread = 80.0
+		process.initial_velocity_min = 5.0
+		process.initial_velocity_max = 9.0
+		process.damping_min = 16.0
+		process.damping_max = 22.0
+		process.scale_min = 0.4
+		process.scale_max = 0.8
+		process.scale_curve = _curve_texture([Vector2(0.0, 1.0), Vector2(1.0, 0.0)])
+		process.color_ramp = _ramp(Color(1.0, 1.0, 1.0), 1.0)
+		fx._emit(process, _spark_material, 14, 0.22, 0.05, 1.0)
+	return fx
+
+
+## The guard's aura bursting apart at `point` (the forearms): a pop of light,
+## flecks flung out in every direction, then a slow cloud of white shroud
+## sinking as it thins. Called when GuardState returns BREAK.
+static func guard_shatter(parent: Node, point: Vector3) -> FeelFx:
+	if parent == null:
+		return null
+	_build_shared()
+	var low := GraphicsQuality.level(&"effects") == GraphicsQuality.LOW
+	var fx := FeelFx.new()
+	parent.add_child(fx)
+	fx.global_position = point
+	fx._emit_flash(0.9, Color(1.5, 1.5, 1.55, 0.9), 0.22)
+	fx._emit_ring(Vector3.UP, 1.1, 0.32, Color(1.2, 1.2, 1.25, 0.7))
+	var shards := ParticleProcessMaterial.new()
+	shards.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	shards.emission_sphere_radius = 0.12
+	shards.direction = Vector3.UP
+	shards.spread = 180.0
+	shards.initial_velocity_min = 3.0
+	shards.initial_velocity_max = 7.5
+	shards.damping_min = 7.0
+	shards.damping_max = 11.0
+	shards.gravity = Vector3(0.0, -2.5, 0.0)
+	shards.scale_min = 0.5
+	shards.scale_max = 1.1
+	shards.scale_curve = _curve_texture([Vector2(0.0, 1.0), Vector2(1.0, 0.1)])
+	shards.color_ramp = _ramp(Color(1.0, 1.0, 1.0), 0.95)
+	fx._emit(shards, _spark_material, 12 if low else 30, 0.5, 0.07, 1.0)
+	if not low:
+		var cloud := ParticleProcessMaterial.new()
+		cloud.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+		cloud.emission_sphere_radius = 0.25
+		cloud.direction = Vector3.UP
+		cloud.spread = 180.0
+		cloud.initial_velocity_min = 0.6
+		cloud.initial_velocity_max = 1.6
+		cloud.damping_min = 2.5
+		cloud.damping_max = 4.0
+		cloud.gravity = Vector3(0.0, -0.35, 0.0)
+		cloud.scale_min = 0.8
+		cloud.scale_max = 1.5
+		cloud.scale_curve = _curve_texture([Vector2(0.0, 0.5), Vector2(0.5, 1.0), Vector2(1.0, 1.4)])
+		cloud.color_ramp = _ramp(Color(0.96, 0.97, 1.0), 0.45)
+		cloud.angle_max = 360.0
+		fx._emit(cloud, _wisp_material, 10, 1.1, 0.3, 0.85)
+	return fx
+
+
+## Hit-stop (real seconds) for a blow: the move's own (`base`), scaled by
+## how hard it landed (`damage`, on the 100-health scale) and by how cleanly
+## (`outcome`, GuardState.Outcome): a clean heavy holds longest, a block is
+## a short clack, a parry a crisp click, a broken guard the longest of all
+## (the moment everything opens). Always applied through
+## TimeScaleCoordinator by the caller. Pure, unit-tested.
+static func impact_stop(base: float, damage: float, outcome: int, heavy := false) -> float:
+	var power := clampf(damage / 40.0, 0.0, 1.0)
+	var stop := base * (0.8 + 0.9 * sqrt(power))
+	match outcome:
+		1: # BLOCK
+			stop = base * 0.6
+		2: # PARRY
+			stop = 0.09
+		3: # BREAK
+			stop = maxf(stop, 0.12) + 0.03
+	if heavy and outcome == 0:
+		stop += 0.02
+	return clampf(stop, 0.035, 0.16)
+
+
 func _process(delta: float) -> void:
 	# Effects keep their pace through hit-stop: they read as part of the hit.
 	var real := delta / Engine.time_scale if Engine.time_scale > 0.001 and Engine.time_scale < 0.999 else delta
@@ -132,7 +237,7 @@ func _emit(process: ParticleProcessMaterial, material: Material, amount: int, li
 	_life = maxf(_life, lifetime + 0.3)
 
 
-func _emit_flash(size: float) -> void:
+func _emit_flash(size: float, color := Color(1.4, 1.4, 1.45, 0.8), time := 0.16) -> void:
 	var flash := MeshInstance3D.new()
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * size
@@ -140,14 +245,47 @@ func _emit_flash(size: float) -> void:
 	var mat := _spark_material.duplicate() as StandardMaterial3D
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	mat.vertex_color_use_as_albedo = false
-	mat.albedo_color = Color(1.4, 1.4, 1.45, 0.8)
+	mat.albedo_color = color
 	flash.material_override = mat
 	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(flash)
 	var tween := flash.create_tween()
 	tween.set_ignore_time_scale(true)
-	tween.tween_property(mat, "albedo_color:a", 0.0, 0.16)
-	tween.parallel().tween_property(flash, "scale", Vector3.ONE * 1.6, 0.16)
+	tween.tween_property(mat, "albedo_color:a", 0.0, time)
+	tween.parallel().tween_property(flash, "scale", Vector3.ONE * 1.6, time)
+
+
+## A thin white ring opening across `normal` to `radius` (m) over `time` (s),
+## fading as it goes: the pressure front of a parry or a guard giving way.
+func _emit_ring(normal: Vector3, radius: float, time: float, color: Color) -> void:
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.95
+	torus.outer_radius = 1.0
+	torus.rings = 40
+	torus.ring_segments = 4
+	ring.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = color
+	ring.material_override = mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(ring)
+	var side := normal.cross(Vector3.UP)
+	if side.length_squared() < 0.001:
+		side = Vector3.RIGHT
+	side = side.normalized()
+	# The torus lies in its local XZ plane: point its +Y along the normal.
+	ring.basis = Basis(side, normal, side.cross(normal)).orthonormalized()
+	ring.scale = Vector3.ONE * 0.05
+	var tween := ring.create_tween()
+	tween.set_ignore_time_scale(true)
+	tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	tween.tween_property(ring, "scale", Vector3.ONE * radius, time)
+	tween.parallel().tween_property(mat, "albedo_color:a", 0.0, time * 1.4)
 
 
 static func _curve_texture(points: Array) -> CurveTexture:

@@ -14,7 +14,7 @@ extends Node
 ## - Strikes swing it: while holding, both strikes of the string are
 ##   right-handed swings (a chop, then a cut back across), with the object's
 ##   reach; PlayerCombat sweeps along it instead of the fist.
-## - throw (Z / middle mouse, or guard + strike) throws it: a short overhand
+## - throw (K / middle mouse, or guard + strike) throws it: a short overhand
 ##   motion, released toward a target in front if there is one, else where
 ##   the camera looks.
 ## - Shu (NenController.shu_on): the coat spreads over the object over

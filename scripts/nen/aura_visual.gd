@@ -37,6 +37,12 @@ extends Node3D
 ##   Gyo would see. Whoever looks reads it back with their Gyo (viewer_gyo):
 ##   the user's own for their own body, the local player's for a remote
 ##   player's puppet (NenController.visibility_to). En uses `en_visibility`.
+## - Ryu split (AuraFlow.bias): the shares already lean, so the smoke
+##   thickens around fists and legs under offence and wraps the torso under
+##   defence, flowing like any Ryu shift. Offence also lets the fists and
+##   feet shed a few dense focus licks (SPLIT_FOCUS), and each step of the
+##   split gives a soft whoosh. Another player's puppet draws its lean only
+##   as far as the local player's Gyo reads it (as OpponentAura does).
 ## - Children for the techniques: KoVisual (fist), GyoVisual (eyes), EnSense
 ##   (the sphere and what it feels) and KenVisual.
 
@@ -60,6 +66,10 @@ const FOCUS_POINTS := [
 const SHOCKWAVE_DURATION := 0.42
 const SHOCKWAVE_RADIUS := 6.0
 const REGION_COUNT := 8
+## Focus licks a full offence lean adds at the fists (feet get 70%).
+const SPLIT_FOCUS := 0.22
+## How much a puppet's lean, fully read by Gyo, is exaggerated (OpponentAura).
+const SPLIT_READ_GAIN := 1.6
 
 @export_group("Ryu flow")
 ## How fast aura arriving in a region reaches its root (shoulder, hip, neck) and
@@ -143,6 +153,9 @@ var _time := 0.0
 ## 0..1: how unsteady the drawn Ten is right now (eased).
 var _unsteady := 0.0
 var _awaken_time := -1.0
+## 0..1 eased: how much of the Ryu split the eyes looking at this body read.
+var _split_seen := 1.0
+var _bias_heard := 0.0
 var _awaken_strength := 0.0
 
 
@@ -174,6 +187,7 @@ func _ready() -> void:
 	nen.stats_changed.connect(_on_stats_changed)
 	nen.awakened.connect(_on_awakened)
 	nen.in_changed.connect(_on_in_changed)
+	nen.ryu_bias_changed.connect(_on_ryu_bias_changed)
 
 	ko_visual = KoVisual.new()
 	ko_visual.name = "KoVisual"
@@ -255,9 +269,12 @@ func _process(delta: float) -> void:
 	# A concentrated fist or foot spews dense, churning aura.
 	_focus_material.color = Color(aura_color, clampf(0.35 + 0.2 * shown, 0.0, 0.8))
 	_focus_material.gravity = Vector3(0.0, 0.8 + 0.5 * shown, 0.0)
+	var offence := maxf(nen.flow.bias_applied, 0.0) * _split_seen
 	for i in _focus_wisps.size():
 		var bones := _focus_bones[i]
 		var focus := focus_of(bone_density(bones[0]) * minf(shown, 1.5))
+		# FOCUS_POINTS: two fists, then two feet.
+		focus += SPLIT_FOCUS * offence * (1.0 if i < 2 else 0.7) * clampf(shown, 0.0, 1.5)
 		var wisp := _focus_wisps[i]
 		wisp.emitting = focus > 0.08 and not leaking and in_visibility > 0.25
 		wisp.amount_ratio = clampf(focus * 1.15 * in_visibility, 0.1, 1.0)
@@ -312,8 +329,18 @@ func bone_position(bone: int) -> Vector3:
 func _update_flow(delta: float) -> void:
 	var flow := nen.flow
 	var changed := false
+	# A puppet's split shows only to the local player's Gyo (1 for our own).
+	var seen := 1.0
+	if player and player.remote:
+		seen = clampf(viewer_gyo(), 0.0, 1.0)
+	_split_seen = lerpf(_split_seen, seen, 1.0 - exp(-4.0 * delta))
+	var lean := flow.bias_applied
+	var profile := AuraFlow.bias_profile(lean) if player and player.remote and absf(lean) > 0.001 else {}
+	var power := lerpf(0.0, SPLIT_READ_GAIN, _split_seen) - 1.0
 	for region: int in AuraFlow.BASE_SHARE:
 		var target: float = flow.share[region] / AuraFlow.BASE_SHARE[region]
+		if not profile.is_empty() and flow.ko_charge <= flow.ryu_amount:
+			target *= pow(maxf(profile[region] / AuraFlow.BASE_SHARE[region], 0.01), power)
 		if region == AuraFlow.Region.HEAD:
 			target += flow.gyo_strength * gyo_head_boost
 		var rising := target > _region_root[region]
@@ -426,6 +453,13 @@ func viewer_gyo() -> float:
 		return 0.0
 	return GyoReading.at(viewer.nen.flow.gyo_strength, viewer.nen.aura.stats.gyo_clarity,
 		(viewer.global_position + Vector3.UP * 1.6).distance_to(player.global_position + Vector3.UP))
+
+
+## A step of the Ryu split: a soft whoosh, brighter toward offence.
+func _on_ryu_bias_changed(value: float) -> void:
+	var up := value > _bias_heard
+	_bias_heard = value
+	NenSfx.play(&"ryu_whoosh", player, -15.0, 1.18 if up else 0.86)
 
 
 func _on_in_changed(on: bool) -> void:

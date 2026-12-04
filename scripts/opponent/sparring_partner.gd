@@ -33,6 +33,20 @@ extends CharacterBody3D
 ## fighting; the brain turns it against you and the post-bout card says it.
 ## OpponentBarks gives her a few short lines (rarely).
 ##
+## Defence as a skill (GuardState, the same rules as the player's): its guard
+## wears with every blow it blocks (less with dense Ryu forearms) and breaks
+## when worn out, the aura bursting off the forearms; timed to land with a
+## blow it parries (by skill: a novice rarely, an adept sometimes, Oboro
+## often but with a readable tell). The player's parry of its blow
+## (on_parried) leaves it reeling: the counter window. It grabs a turtling
+## opponent and throws them, and can be grabbed and thrown (breaking out if
+## it reacts in time); clean hits launch it by `strike.knockback`, and each
+## region and kind of blow has its own reaction (a head snap, a body fold, a
+## leg buckle, the spin of a roundhouse, the lift of an uppercut). It kicks
+## high, low and at the thigh (OpponentMoves holds the numbers), punishes
+## the opponent's whiffed heavies and kicks, and leans its Ryu split
+## (AuraFlow.set_bias) with the moment (OpponentBrain.choose_bias).
+##
 ## Nen effects (NenEffects, from composed Hatsu) act on it as on the player:
 ## slowed it steps short and its moves come slower; bound it stands fast and
 ## strains; stunned it reels and drops what it was doing; compelled it is
@@ -60,21 +74,27 @@ const Move := OpponentBrain.Move
 const Action := OpponentBrain.Action
 
 enum Phase { WAITING, BOWING_IN, FIGHTING, YIELDING, BOWING_OUT, WALKING, DRILL }
-enum Act { NONE, TELL, STRIKE, RECOVER, GUARD, STAGGER, SLIP, FEINT_BACK, HATSU_TELL, HATSU }
+enum Act { NONE, TELL, STRIKE, RECOVER, GUARD, STAGGER, SLIP, FEINT_BACK, HATSU_TELL, HATSU,
+	PARRIED, HELD, GRAB_HOLD, CHECK }
 const PHASE_NAMES := ["waiting", "bowing in", "fighting", "yielding", "bowing out", "walking", "drill"]
-const ACT_NAMES := ["none", "tell", "strike", "recover", "guard", "stagger", "slip", "feint back", "hatsu tell", "hatsu"]
+const ACT_NAMES := ["none", "tell", "strike", "recover", "guard", "stagger", "slip", "feint back", "hatsu tell", "hatsu",
+	"parried", "held", "grab hold", "check"]
 const LINE := OpponentHatsu.LINE
 const COCOON := OpponentHatsu.COCOON
 ## Share of the reserve a Ren flare that breaks a hold costs.
 const BREAK_COST := 0.12
 
-## Base tell (wind-up) per move, before the tier's tell_scale.
-const TELL := {Move.JAB: 0.4, Move.HEAVY: 0.75, Move.KICK: 0.55, Move.FEINT: 0.5}
-## Damage at Ten vs Ten (a partner pulls its blows a little).
-const DAMAGE := {Move.JAB: 3.0, Move.HEAVY: 4.5, Move.KICK: 4.0}
-const IMPULSE := {Move.JAB: 18.0, Move.HEAVY: 40.0, Move.KICK: 30.0}
-## Kick timeline (s): chamber, extend, hold, retract.
-const KICK_TIMES := [0.14, 0.09, 0.1, 0.24]
+## The blows as data (OpponentMoves): tells, damage, push, guard wear, kinds.
+const TELL := OpponentMoves.TELL
+const DAMAGE := OpponentMoves.DAMAGE
+const IMPULSE := OpponentMoves.IMPULSE
+## The thigh kick's timeline (s): chamber, extend, hold, retract (others in
+## OpponentMoves.KICK_TIMES).
+const KICK_TIMES: Array = OpponentMoves.KICK_TIMES[OpponentBrain.Move.KICK]
+## Horizontal speed (m/s) a blow can shove the body at most, and seconds a
+## broken guard leaves it reeling.
+const MAX_SHOVE := 6.0
+const GUARD_BREAK_REEL := 0.8
 ## Where on the target body a zone is (height above the feet, m).
 const ZONE_HEIGHT := {R.HEAD: 1.62, R.TORSO: 1.18, R.LEFT_LEG: 0.52, R.RIGHT_LEG: 0.52}
 const BODY_MASS := 70.0
@@ -173,6 +193,7 @@ var _resolved := false
 var _prev_point := Vector3.ZERO
 var _prev_valid := false
 var _feint_follow := false
+var _feint_grab := false
 var _drill := false
 var _drill_spot := Vector3.ZERO
 var _drill_distance := 1.3
@@ -190,10 +211,12 @@ var _regen_wait := 0.0
 # Look and feel (smoothed weights 0..1).
 var _w := {"post": 1.0, "bow": 0.0, "seiza": 0.0, "fight": 0.0, "guard": 0.0, "coil": 0.0,
 	"tell_jab": 0.0, "tell_heavy": 0.0, "tell_kick": 0.0, "kick": 0.0, "check": 0.0, "ik": 0.0,
-	"spin": 0.0, "cocoon": 0.0}
+	"spin": 0.0, "cocoon": 0.0, "parried": 0.0, "broken": 0.0, "held": 0.0, "clinch": 0.0,
+	"cue": 0.0, "tell_grab": 0.0}
 var _goal := {"post": 1.0, "bow": 0.0, "seiza": 0.0, "fight": 0.0, "guard": 0.0, "coil": 0.0,
 	"tell_jab": 0.0, "tell_heavy": 0.0, "tell_kick": 0.0, "kick": 0.0, "check": 0.0, "ik": 0.0,
-	"spin": 0.0, "cocoon": 0.0}
+	"spin": 0.0, "cocoon": 0.0, "parried": 0.0, "broken": 0.0, "held": 0.0, "clinch": 0.0,
+	"cue": 0.0, "tell_grab": 0.0}
 var _tell_u := 0.0
 var _coil := 0.0
 var _kick_chamber := 0.0
@@ -413,6 +436,10 @@ func start_bout(who: Node3D) -> void:
 	health = profile.max_health
 	aura.force_mode(AuraState.Mode.TEN)
 	aura.reserve = stats.reserve_max
+	guard.reset()
+	_whiff_left = 0.0
+	_their_guard_time = 0.0
+	_their_guard_broken_left = 0.0
 	_connect_opponent(true)
 	hud.show_bout(true)
 	hud.hide_card()
@@ -582,6 +609,7 @@ func _physics_process(delta: float) -> void:
 		return
 	_time += delta
 	_step_nen(delta)
+	_step_guard(delta)
 	var fx := NenEffects.find(self)
 	if _down_t >= 0.0:
 		_step_down(delta)
@@ -635,7 +663,7 @@ func _step_held(fx: NenEffects, delta: float) -> void:
 
 ## NenEffects hook: a stun lands.
 func on_nen_stun() -> void:
-	if act == Act.STRIKE and _move == Move.KICK:
+	if act == Act.STRIKE and OpponentMoves.is_kick(_move):
 		_plant_kick()
 	_cancel_move()
 	act = Act.STAGGER
@@ -691,6 +719,35 @@ func _step_nen(delta: float) -> void:
 	aura_view.gyo_reveal = gyo_seen
 	aura_view.eyes = flow.gyo_strength
 	aura_view.sight = _sight()
+
+
+## GuardState follows the act (the guard is up exactly while act is GUARD);
+## a parry it has decided on raises the guard fresh at the planned moment,
+## so the blow lands inside the window. Also the timers of what it reads in
+## the opponent (a whiff, a broken guard) and the Ryu split it leans into.
+func _step_guard(delta: float) -> void:
+	if _parry_at >= 0.0 and _time >= _parry_at:
+		_parry_at = -1.0
+		if act == Act.NONE or act == Act.GUARD or act == Act.RECOVER:
+			guard.set_guarding(false, _time)
+			_raise_guard(0.45)
+	guard.set_guarding(act == Act.GUARD, _time)
+	guard.step(delta, _time)
+	if act == Act.GUARD and guard.is_broken(_time):
+		_drop_guard_quiet()
+	_whiff_left = maxf(0.0, _whiff_left - delta)
+	_their_guard_broken_left = maxf(0.0, _their_guard_broken_left - delta)
+	# The Ryu split: the plan's lean, braced while guarding, let go while
+	# reeling or held (no will in it then).
+	var lean := _bias_want if in_bout and phase == Phase.FIGHTING else 0.0
+	if act == Act.GUARD or act == Act.CHECK:
+		lean = minf(lean, -0.55 * profile.bias_skill)
+	elif act == Act.PARRIED or act == Act.HELD or _down_t >= 0.0:
+		lean = 0.0
+	elif act == Act.TELL or act == Act.STRIKE:
+		lean = maxf(lean, 0.3 * profile.bias_skill)
+	if flow.has_method(&"set_bias"):
+		flow.call(&"set_bias", lean)
 
 
 ## How much of its aura the player can see at all (nodes open).
@@ -782,6 +839,7 @@ func _step_fight(delta: float) -> void:
 		_think = profile.think * _rng.randf_range(0.8, 1.25)
 		_plan = brain.decide(_seen(), _own())
 		_circle = _plan.circle
+		_bias_want = _plan.bias
 		match _plan.action:
 			Action.ATTACK:
 				if act != Act.GUARD or _guard_left < 0.15:
@@ -870,19 +928,32 @@ func _act_wish(distance: float) -> Vector3:
 	var toward := to.normalized() if to.length() > 0.01 else Vector3.FORWARD
 	match act:
 		Act.TELL:
-			var want := profile.reach - (0.05 if _move != Move.KICK else -0.1)
-			if _move == Move.FEINT:
-				want = profile.reach + 0.2
+			var want: float = profile.reach + OpponentMoves.STANCE_OFFSET.get(_move, 0.0)
+			if _move == Move.GRAB:
+				want = OpponentMoves.GRAB_REACH - 0.35
 			return toward * clampf((distance - want) * 3.0, -1.0, 1.0) * profile.speed * 0.9
 		Act.STRIKE:
-			if _move == Move.KICK:
-				return toward * clampf((distance - profile.reach) * 2.0, -0.5, 0.5)
+			if OpponentMoves.is_kick(_move):
+				var stand: float = profile.reach + minf(0.0, OpponentMoves.STANCE_OFFSET.get(_move, 0.0))
+				return toward * clampf((distance - stand) * 2.0, -0.5, 1.2 if _move == Move.HIGH_KICK else 0.5)
+			if _move == Move.GRAB:
+				return toward * clampf((distance - 0.6) * 4.0, -0.5, 2.2)
 			return toward * _lunge() + toward * clampf((distance - profile.reach + 0.1) * 2.0, -0.4, 0.6)
 		Act.RECOVER, Act.FEINT_BACK:
 			return -toward * 1.4
 		Act.SLIP:
 			return -toward * 3.4 * (1.0 - clampf(_act_time / 0.3, 0.0, 1.0)) + toward.cross(Vector3.UP) * _circle * 0.8
-		Act.STAGGER:
+		Act.STAGGER, Act.PARRIED, Act.CHECK:
+			return Vector3.ZERO
+		Act.HELD:
+			# Pulled in front of whoever holds it.
+			if _held_by and is_instance_valid(_held_by):
+				var spot := _held_by.global_position + _forward_of(_held_by) * 0.72
+				var to_spot := spot - global_position
+				to_spot.y = 0.0
+				return to_spot.limit_length(1.0) * 6.0
+			return Vector3.ZERO
+		Act.GRAB_HOLD:
 			return Vector3.ZERO
 		Act.HATSU_TELL:
 			# Saying the name she gives a little ground, never steps in.
@@ -920,9 +991,17 @@ func _move_body(delta: float) -> void:
 			accel = maxf(accel, 12.0)
 		elif fx.speed_scale() < 0.05:
 			accel = maxf(accel, 14.0) # Bound: it stops where it stands.
+	if _airborne:
+		accel = 1.5 # In the air: the launch carries it, the feet don't.
 	planar = planar.move_toward(wish, accel * delta)
-	velocity = Vector3(planar.x, velocity.y - 20.0 * delta if not is_on_floor() else -0.5, planar.z)
+	# A launch (strike.knockback with lift) keeps its rising speed for the
+	# frame it leaves the floor; otherwise the floor pins it.
+	var rising := velocity.y > 0.05
+	velocity = Vector3(planar.x, velocity.y - 20.0 * delta if (not is_on_floor() or rising) else -0.5, planar.z)
 	move_and_slide()
+	if _airborne and is_on_floor() and velocity.y <= 0.0:
+		_airborne = false
+		_on_landed_from_launch()
 	if not fighting:
 		var speed := Vector3(velocity.x, 0, velocity.z).length()
 		if speed > 0.2:
@@ -955,8 +1034,11 @@ func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
 		Move.HEAVY:
 			_limb = R.RIGHT_ARM
 			_strike = _heavy_move(_ko)
-		Move.KICK:
+		Move.KICK, Move.LOW_KICK, Move.HIGH_KICK:
 			_limb = R.RIGHT_LEG
+			_strike = _kick_move(move)
+		Move.GRAB:
+			_limb = R.LEFT_ARM
 			_strike = null
 		Move.FEINT:
 			_limb = R.RIGHT_ARM
@@ -969,6 +1051,8 @@ func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
 			flow.clear_ryu()
 			flow.ko_region = R.RIGHT_ARM
 			flow.ko_held = true
+		elif move == Move.GRAB:
+			flow.set_ryu_split({R.LEFT_ARM: profile.strike_ryu * 0.5, R.RIGHT_ARM: profile.strike_ryu * 0.5})
 		else:
 			flow.set_ryu(_limb, profile.strike_ryu)
 		NenSfx.play(&"ryu_whoosh", self, -2.0, 0.9 if move == Move.HEAVY else 1.05)
@@ -1004,9 +1088,32 @@ func _heavy_move(ko := false) -> StrikeMove:
 	return m
 
 
+## A kick as a StrikeMove when the player's moves know it (agent A's
+## StrikeMove factories: low_kick, roundhouse), so receivers read its id and
+## kind; null otherwise (receivers then go by Strike.kind).
+func _kick_move(move: int) -> StrikeMove:
+	var id: StringName = OpponentMoves.ID.get(move, &"kick")
+	var probe := StrikeMove.new()
+	if not probe.has_method(id):
+		return null
+	var m: Variant = probe.call(id)
+	if not (m is StrikeMove):
+		return null
+	var k := m as StrikeMove
+	k.damage = DAMAGE[move]
+	k.impulse = IMPULSE[move]
+	k.knockdown_damage = 0.0
+	return k
+
+
+## The current kick's timeline: chamber, extend, hold, retract (s).
+func _kick_times() -> Array:
+	return OpponentMoves.KICK_TIMES.get(_move, KICK_TIMES)
+
+
 func _kick_duration() -> float:
 	var total := 0.0
-	for t: float in KICK_TIMES:
+	for t: float in _kick_times():
 		total += t
 	return total
 
@@ -1026,20 +1133,32 @@ func _step_act(delta: float) -> void:
 			if _act_time > 0.25:
 				_end_move()
 		Act.FEINT_BACK:
-			if _act_time > 0.28:
+			if _act_time > (0.16 if _feint_grab else 0.28):
 				var follow := _feint_follow and opponent != null
+				var grab := _feint_grab
+				_feint_grab = false
 				_end_move()
 				if follow:
-					_start_move(Move.JAB, R.HEAD, false)
-					_tell *= 0.45
+					_start_move(Move.GRAB if grab else Move.JAB, R.TORSO if grab else R.HEAD, false)
+					_tell *= 0.4
 		Act.GUARD:
 			_guard_left -= delta
 			if _guard_left <= 0.0:
 				_drop_guard()
-		Act.STAGGER, Act.SLIP:
+		Act.STAGGER, Act.SLIP, Act.PARRIED:
 			if _act_time > _stagger_time:
 				act = Act.NONE
 				_release_ryu()
+		Act.CHECK:
+			if _act_time > 0.5:
+				act = Act.NONE
+		Act.HELD:
+			_held_t += delta
+			# Nobody throws: it slips loose.
+			if _held_t > 1.5 or _held_by == null or not is_instance_valid(_held_by):
+				_release_held()
+		Act.GRAB_HOLD:
+			_step_grab_hold(delta)
 		Act.HATSU_TELL:
 			_tell_u = clampf(_act_time / maxf(_tell, 0.05), 0.0, 1.0)
 			hatsu.set_spin(_tell_u if _hatsu_id == LINE else 0.0)
@@ -1054,6 +1173,31 @@ func _step_act(delta: float) -> void:
 
 
 var _stagger_time := 0.3
+# Defence (GuardState) and the opponent's blows as it reads them.
+var guard := GuardState.new()
+var _parry_at := -1.0
+var _parried_at := -10.0
+var _their_move_id: StringName = &""
+var _their_active_at := 0.0
+var _their_hit := false
+var _whiff_left := 0.0
+var _their_guard_time := 0.0
+var _their_guard_broken_left := 0.0
+var _bias_want := 0.0
+# Grabs: who holds it, its own hold on them, and the throw.
+var _held_by: Node3D
+var _held_t := 0.0
+var _grab_t := 0.0
+var _grab_victim: Node3D
+var _grab_broken := false
+var _thrown := false
+var _airborne := false
+# Reaction springs on top of the flinch: a whole-body spin, a leg buckle.
+var _spin := 0.0
+var _spin_vel := 0.0
+var _buckle := 0.0
+var _buckle_vel := 0.0
+var _buckle_side := 0
 
 # --- Knockdown (shared look: ReactionPoses via ProceduralPose.fall / rise) ----------
 
@@ -1075,7 +1219,7 @@ var is_floored: bool:
 func _knock_down(push: Vector3) -> void:
 	if _down_t >= 0.0:
 		return
-	if act == Act.STRIKE and _move == Move.KICK:
+	if act == Act.STRIKE and OpponentMoves.is_kick(_move):
 		_plant_kick()
 	_cancel_move()
 	act = Act.STAGGER
@@ -1098,6 +1242,9 @@ func _step_down(delta: float) -> void:
 		_down_thud = true
 		FeelFx.dust(get_tree().current_scene, global_position - visual.global_basis.z * 0.6, velocity, 1.0)
 		Sfx.play_at(FOLEY + "body/thump", global_position, &"Body", -4.0)
+		if _thrown:
+			_thrown = false
+			NenSfx.play(&"throw_land", global_position, 0.0)
 	var slide := Vector3(velocity.x, 0.0, velocity.z)
 	_down_dust -= delta
 	if slide.length() > 2.0 and _down_dust <= 0.0 and fall > 0.4:
@@ -1134,11 +1281,14 @@ func _commit() -> void:
 			# Commit: Ren flares behind it.
 			_flare_ren(0.75)
 			NenSfx.play(&"swish_ko" if _ko else &"swish_cross", at)
-		Move.KICK:
+		Move.KICK, Move.LOW_KICK, Move.HIGH_KICK:
 			footwork.lock(OpponentFootwork.RIGHT)
-			NenSfx.play(&"swish_cross", at, -1.0, 0.8)
+			var height: float = OpponentMoves.KICK_HEIGHT.get(_move, 0.0)
+			NenSfx.play(&"swish_kick", at, -1.0 + 1.5 * height, 1.0 - 0.1 * height)
 			if level >= OpponentTier.Level.STEADY:
-				_flare_ren(0.45)
+				_flare_ren(0.45 if _move != Move.HIGH_KICK else 0.7)
+		Move.GRAB:
+			NenSfx.play(&"grab", at, -6.0, 1.1)
 	Sfx.play_at(FOLEY + "cloth/swish", at, &"Body", -9.0, 1.0)
 
 
@@ -1156,22 +1306,30 @@ func _step_strike() -> void:
 	var t := _act_time
 	var active := false
 	var duration := 0.0
-	if _move == Move.KICK:
+	var live_end := 0.0
+	if OpponentMoves.is_kick(_move):
+		var k: Array = _kick_times()
 		duration = _kick_duration()
-		var k0: float = KICK_TIMES[0]
-		var k1: float = KICK_TIMES[1]
-		var k2: float = KICK_TIMES[2]
-		active = t >= k0 + k1 * 0.4 and t <= k0 + k1 + k2
+		live_end = k[0] + k[1] + k[2]
+		active = t >= k[0] + k[1] * 0.4 and t <= live_end
+	elif _move == Move.GRAB:
+		# The hands shoot out and close: live for a short reach.
+		duration = 0.5
+		live_end = 0.16
+		active = t <= live_end
 	else:
 		duration = _strike.duration
+		live_end = _strike.active_end
 		active = _strike.is_active(t)
 	if active and not _resolved:
 		_sweep()
-	if not _resolved and t > (KICK_TIMES[0] + KICK_TIMES[1] + KICK_TIMES[2] if _move == Move.KICK else _strike.active_end):
+	if act != Act.STRIKE:
+		return # The grab closed (GRAB_HOLD) or the blow was parried.
+	if not _resolved and t > live_end:
 		_resolved = true
 		_whiff()
 	if t >= duration:
-		if _move == Move.KICK:
+		if OpponentMoves.is_kick(_move):
 			_plant_kick()
 		if not _combo.is_empty():
 			_end_move() # Straight on into the next blow of the combination.
@@ -1181,17 +1339,23 @@ func _step_strike() -> void:
 		_release_ryu()
 
 
-## Did the fist (or the foot) reach the target's body this frame?
+## Did the fist (or the foot, or the hands of a grab) reach the target's body this frame?
 func _sweep() -> void:
 	var player := opponent
 	if player == null or not is_instance_valid(player):
+		return
+	if _move == Move.GRAB:
+		var to := player.global_position - global_position
+		to.y = 0.0
+		if to.length() < OpponentMoves.GRAB_REACH and _forward_of(self).dot(to.normalized()) > 0.5:
+			_grab_land()
 		return
 	var point := _limb_point()
 	var from := _prev_point if _prev_valid else point
 	_prev_point = point
 	_prev_valid = true
 	var base := player.global_position
-	var radius := 0.3 + (0.2 if _move == Move.KICK else 0.17)
+	var radius := 0.3 + (0.2 if OpponentMoves.is_kick(_move) else 0.17)
 	for i in 3:
 		var at := from.lerp(point, (i + 1) / 3.0)
 		var flat := Vector2(at.x - base.x, at.z - base.z).length()
@@ -1204,7 +1368,7 @@ func _limb_point() -> Vector3:
 	match _move:
 		Move.JAB:
 			return legs.world_point("LeftHandMiddle1")
-		Move.KICK:
+		Move.KICK, Move.LOW_KICK, Move.HIGH_KICK:
 			return legs.world_point("RightLeg").lerp(legs.world_point("RightFoot"), 0.75)
 	return legs.world_point("RightHandMiddle1")
 
@@ -1228,20 +1392,35 @@ func _land(contact: Vector3) -> void:
 		strike.ko_charge = charge
 	strike.base_damage = DAMAGE[_move] * ((0.6 + 0.8 * charge) if _ko else 1.0)
 	strike.strength = aura.physical_multiplier * aura.physical_multiplier
-	strike.impulse = DamageModel.impulse(IMPULSE[_move], strike.attacker_density, strike.strength)
+	strike.impulse = minf(DamageModel.impulse(IMPULSE[_move], strike.attacker_density, strike.strength), BODY_MASS * MAX_SHOVE)
 	strike.direction = (direction + Vector3.UP * 0.1).normalized()
 	strike.point = _zone_point(player, _target, direction)
+	_fill_strike(strike, _move, direction)
 	var result: DamageModel.Result = null
 	if combat and combat.has_method(&"receive_strike"):
 		result = combat.receive_strike(strike)
-	var power := clampf((result.damage if result else 4.0) / 30.0, 0.0, 1.0)
-	HitEffect.spawn(get_tree().current_scene, strike.point, -strike.direction, 0.45 + 0.5 * power, _move == Move.HEAVY and power > 0.4)
-	NenSfx.strike_landed(strike, result, power)
-	NenSfx.play(&"hit_taken", strike.point, -6.0 + 6.0 * power)
-	if result:
-		DamageNumber.spawn(get_tree().current_scene, strike.point + Vector3.UP * 0.1, result)
-	if combat and combat.has_method(&"hit_stop"):
-		combat.hit_stop(clampf(0.04 + 0.05 * power, 0.04, 0.1))
+	var outcome: int = result.outcome if result else GuardState.Outcome.HIT
+	if result and result.has_meta(&"evaded"):
+		outcome = -1
+	var power := clampf((result.damage if result else 4.0) / 25.0, 0.0, 1.0)
+	if outcome == GuardState.Outcome.PARRY:
+		# Turned aside: no impact, no number; it reels (if the receiver
+		# hasn't already told it so through on_parried).
+		on_parried(player)
+	elif outcome != -1:
+		var heavy := _move == Move.HEAVY or _move == Move.HIGH_KICK
+		HitEffect.spawn(get_tree().current_scene, strike.point, -strike.direction, 0.45 + 0.5 * power, heavy and power > 0.4)
+		NenSfx.strike_landed(strike, result, power)
+		if OpponentMoves.is_kick(_move) and result and not result.blocked:
+			NenSfx.play(&"kick_land", strike.point, -4.0 + 5.0 * power, 1.05 - 0.1 * power)
+		NenSfx.play(&"hit_taken", strike.point, -6.0 + 6.0 * power)
+		if result:
+			DamageNumber.spawn(get_tree().current_scene, strike.point + Vector3.UP * 0.1, result)
+		if combat and combat.has_method(&"hit_stop"):
+			var base_stop := 0.05 if _move == Move.JAB else (0.075 if heavy else 0.065)
+			combat.hit_stop(FeelFx.impact_stop(base_stop, result.damage if result else 0.0, outcome, heavy))
+		if outcome == GuardState.Outcome.BREAK:
+			_their_guard_broken_left = GuardState.BROKEN_TIME
 	last_result = result
 	if phase == Phase.FIGHTING:
 		notebook.her_blow(result != null and result.blocked)
@@ -1252,6 +1431,274 @@ func _whiff() -> void:
 	if _ko:
 		flow.consume_ko()
 	strike_resolved.emit(null, _target, _move)
+
+
+## The kind, id, guard wear, reach past a guard and launch of a blow of
+## `move` thrown along `direction` (Strike fields the receivers read).
+func _fill_strike(strike: Strike, move: int, direction: Vector3, throw := false) -> void:
+	strike.kind = OpponentMoves.KIND.get(move, &"punch")
+	strike.guard_wear = OpponentMoves.GUARD_WEAR.get(move, 0.15)
+	strike.unblockable = move == Move.GRAB
+	strike.knockback = OpponentMoves.knockback(move, direction, throw)
+	if strike.move:
+		var id: StringName = &"throw" if throw else OpponentMoves.ID.get(move, &"")
+		if &"id" in strike.move:
+			strike.move.set(&"id", id)
+
+
+# --- Grabs ----------------------------------------------------------------------------------
+
+## The hands closed on them: a grab strike (unblockable: a guard doesn't
+## stop hands). If they break it (their receiver marks the result
+## `grab_broken`, or they slip out with the window below) it is pushed off;
+## otherwise it holds them for GRAB_HOLD and throws.
+func _grab_land() -> void:
+	_resolved = true
+	var player := opponent
+	var combat: Object = player.get(&"combat")
+	var direction := _forward_of(self)
+	var strike := Strike.new()
+	strike.attacker = self
+	strike.attacker_density = flow.density(R.LEFT_ARM)
+	strike.base_damage = DAMAGE[Move.GRAB]
+	strike.strength = aura.physical_multiplier * aura.physical_multiplier
+	strike.direction = direction
+	strike.point = player.global_position + Vector3.UP * 1.2 - direction * 0.2
+	strike.move = _shared_move(&"grab")
+	_fill_strike(strike, Move.GRAB, direction)
+	var result: DamageModel.Result = null
+	if combat and combat.has_method(&"receive_strike"):
+		result = combat.receive_strike(strike)
+	if result == null or broke_free(result) or result.has_meta(&"evaded"):
+		_grab_was_broken()
+		strike_resolved.emit(null, _target, _move)
+		return
+	act = Act.GRAB_HOLD
+	_act_time = 0.0
+	_grab_t = 0.0
+	_grab_broken = false
+	_grab_victim = player
+	NenSfx.play(&"grab", strike.point, 0.0, 0.95)
+	Sfx.play_at(FOLEY + "cloth/swish", strike.point, &"Body", -6.0, 0.8)
+	if player is Player:
+		(player as Player).take_movement(_held_grabbed)
+
+
+## Holding them: they are pulled in front; a guard or strike pressed inside
+## GRAB_BREAK_WINDOW breaks it (the player's answer: a grab is beaten by
+## reacting, not by guarding beforehand); then the throw.
+func _step_grab_hold(delta: float) -> void:
+	_grab_t += delta
+	var victim := _grab_victim
+	if victim == null or not is_instance_valid(victim):
+		_end_grab_hold()
+		act = Act.RECOVER
+		_act_time = 0.0
+		return
+	if _grab_broken:
+		_end_grab_hold()
+		_grab_was_broken()
+		return
+	if _grab_t >= OpponentMoves.GRAB_HOLD:
+		_throw(victim)
+
+
+## The held player's movement while it holds them (Player.take_movement).
+func _held_grabbed(delta: float) -> void:
+	var p := _grab_victim as Player
+	if p == null or not is_instance_valid(p):
+		return
+	if _grab_t <= OpponentMoves.GRAB_BREAK_WINDOW and not _grab_broken \
+			and (Input.is_action_just_pressed(&"guard") or Input.is_action_just_pressed(&"attack")):
+		_grab_broken = true
+	var spot := global_position + _forward_of(self) * 0.75
+	var to := spot - p.global_position
+	to.y = 0.0
+	p.velocity = Vector3(to.x * 10.0, -0.5 if p.is_on_floor() else p.velocity.y - 20.0 * delta, to.z * 10.0)
+	p.move_and_slide()
+	var d := global_position - p.global_position
+	p.face(lerp_angle(p.visual.rotation.y, atan2(d.x, d.z), 1.0 - exp(-10.0 * delta)))
+
+
+func _end_grab_hold() -> void:
+	var p := _grab_victim as Player
+	if p and is_instance_valid(p):
+		p.release_movement(_held_grabbed)
+	_grab_victim = null
+
+
+## The throw: a turn of the hips and they go over and down, launched by
+## THROW_KNOCKBACK (their receiver floors them on it).
+func _throw(victim: Node3D) -> void:
+	_end_grab_hold()
+	var combat: Object = victim.get(&"combat")
+	var direction := _forward_of(self)
+	var strike := Strike.new()
+	strike.attacker = self
+	strike.attacker_density = flow.density(R.RIGHT_ARM)
+	strike.base_damage = OpponentMoves.THROW_DAMAGE
+	strike.strength = aura.physical_multiplier * aura.physical_multiplier
+	strike.impulse = 0.0
+	strike.direction = direction
+	strike.point = victim.global_position + Vector3.UP * 1.0
+	strike.caption = "THROW"
+	# PlayerCombat tells a throw from a fresh grab by its move (Kind.THROW).
+	strike.move = _shared_move(&"throw_move")
+	_fill_strike(strike, Move.GRAB, direction, true)
+	var result: DamageModel.Result = null
+	if combat and combat.has_method(&"receive_strike"):
+		result = combat.receive_strike(strike)
+	if result and broke_free(result):
+		# Their Grapple refused it: they broke the hold a moment ago.
+		strike_resolved.emit(null, _target, _move)
+		_grab_was_broken()
+		return
+	NenSfx.play(&"grab_throw", strike.point, 0.0)
+	if result:
+		DamageNumber.spawn(get_tree().current_scene, strike.point + Vector3.UP * 0.2, result, "THROW")
+		notebook.throw_landed()
+		# The landing, a beat later where they come down.
+		var land := victim.global_position + direction * 1.6
+		get_tree().create_timer(0.42, false).timeout.connect(func() -> void:
+			NenSfx.play(&"throw_land", land, 0.0)
+			if is_inside_tree():
+				FeelFx.dust(get_tree().current_scene, land, direction, 1.0))
+	_forward_trauma(0.9)
+	strike_resolved.emit(result, _target, _move)
+	act = Act.RECOVER
+	_act_time = 0.0
+	_release_ryu()
+
+
+## Its grab was broken: shoved off, a beat off balance.
+func _grab_was_broken() -> void:
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = 0.45
+	velocity -= _forward_of(self) * 2.5
+	_flinch_vel.x += 120.0
+	NenSfx.play(&"grab_break", global_position + Vector3.UP * 1.2, -2.0)
+	NenEffectCaption.spawn(self, global_position + Vector3.UP * 2.0, "BROKEN", Color(1, 1, 1), false)
+
+
+## Grabbed by someone (their grab strike landed): it breaks out if it reacts
+## inside the window and has the skill (OpponentBrain.breaks_grab), else it
+## is held, pulled in front of them, until the throw (or until they let go).
+func _take_grab(strike: Strike) -> DamageModel.Result:
+	var result := DamageModel.Result.new()
+	result.damage = 0.0
+	result.region = R.TORSO
+	result.outcome = GuardState.Outcome.HIT
+	var reaction := profile.reaction * _rng.randf_range(0.8, 1.2)
+	if act == Act.STRIKE or act == Act.TELL:
+		reaction += 0.15 # Mid-swing: harder to answer.
+	if act == Act.STAGGER or act == Act.PARRIED or not NenEffects.can_act_of(self):
+		reaction = INF
+	if phase == Phase.FIGHTING or phase == Phase.DRILL:
+		if brain.breaks_grab(reaction):
+			# Both spellings: PlayerCombat reads grab_break (and answers with
+			# its own on_grab_broken), older receivers grab_broken.
+			result.set_meta(&"grab_break", true)
+			result.set_meta(&"grab_broken", true)
+			_cancel_move()
+			act = Act.SLIP
+			_act_time = 0.0
+			_stagger_time = 0.3
+			_burst_free = 1.0
+			aura_view.burst(0.35)
+			NenSfx.play(&"grab_break", global_position + Vector3.UP * 1.2, 0.0)
+			NenEffectCaption.spawn(self, global_position + Vector3.UP * 2.0, "BROKE FREE", Color(1, 1, 1), true)
+			var attacker := strike.attacker as Node3D
+			if attacker and not (attacker is Player):
+				_call_on(attacker, &"on_grab_broken", self)
+			hit_taken.emit(result)
+			return result
+	_cancel_move()
+	act = Act.HELD
+	_act_time = 0.0
+	_held_t = 0.0
+	_held_by = strike.attacker as Node3D
+	NenSfx.play(&"grab", global_position + Vector3.UP * 1.2, -2.0)
+	hit_taken.emit(result)
+	return result
+
+
+## Its own grab was broken from the other side (the contract call): the
+## hold ends at the next step and it is shoved off.
+func on_grab_broken(_by: Node3D = null) -> void:
+	if act == Act.GRAB_HOLD:
+		_grab_broken = true
+
+
+## True if a receiver marked `result` as a grab it got out of.
+static func broke_free(result: DamageModel.Result) -> bool:
+	return result != null and (result.has_meta(&"grab_break") or result.has_meta(&"grab_broken"))
+
+
+## A's StrikeMove factory `name` when it exists (grab, throw_move), else null:
+## receivers read the move's kind and id from it.
+static func _shared_move(factory: StringName) -> StrikeMove:
+	var probe := StrikeMove.new()
+	if probe.has_method(factory):
+		return probe.call(factory) as StrikeMove
+	return null
+
+
+func _release_held() -> void:
+	_held_by = null
+	if act == Act.HELD:
+		act = Act.NONE
+		_act_time = 0.0
+
+
+## The player's parry of its blow (PlayerCombat calls it, as the contract
+## says; its own _land calls it too when a result comes back PARRY, so it is
+## idempotent for a beat): the blow turned aside, the arm flung wide, the
+## aura scattered off it. It reels for profile.parried_time: the counter window.
+func on_parried(by: Node3D) -> void:
+	if _time - _parried_at < 0.3:
+		return
+	_parried_at = _time
+	if act == Act.STRIKE and OpponentMoves.is_kick(_move):
+		_plant_kick()
+	if act == Act.GRAB_HOLD:
+		_end_grab_hold()
+	_cancel_move()
+	act = Act.PARRIED
+	_act_time = 0.0
+	_stagger_time = profile.parried_time
+	_reflex_in = -1.0
+	_parry_at = -1.0
+	flow.clear_ryu()
+	_flinch_vel += Vector3(150.0, 0.0, 0.0)
+	_head_snap_vel += 120.0
+	velocity -= _forward_of(self) * 1.2
+	# No aura_view.burst here: that is a Ren pressure wave (a shell sphere
+	# and a ground ring metres wide), not aura knocked off an arm.
+	if phase == Phase.FIGHTING:
+		notebook.parry_seen(true)
+	if by and in_bout:
+		barks.say(&"hit_hard")
+
+
+## Calls `method(arg)` on `node`, or on its `combat` (the player keeps its
+## fighting in PlayerCombat), whichever has it.
+static func _call_on(node: Node3D, method: StringName, arg: Variant) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node.has_method(method):
+		node.call(method, arg)
+		return
+	var combat: Variant = node.get(&"combat")
+	if combat is Object and (combat as Object).has_method(method):
+		(combat as Object).call(method, arg)
+
+
+static func _forward_of(node: Node3D) -> Vector3:
+	var body := node.get(&"visual") as Node3D
+	var f := (body.global_basis.z if body else node.global_basis.z)
+	f.y = 0.0
+	return f.normalized() if f.length_squared() > 1e-6 else Vector3.FORWARD
 
 
 ## The point on the target body a zone aims at (the lead leg for the legs).
@@ -1273,10 +1720,17 @@ func _plant_kick() -> void:
 	footwork.unlock(OpponentFootwork.RIGHT, at, footwork.home_yaw(OpponentFootwork.RIGHT, yaw))
 
 
+## The feint pulled back. If their guard came up for it (a parry bait
+## taken), it goes in at once while the guard can't open a new parry window
+## (GuardState.PARRY_REARM): a grab if close, a quick jab otherwise.
 func _feint_abort() -> void:
 	act = Act.FEINT_BACK
 	_act_time = 0.0
-	_feint_follow = _rng.randf() < 0.5
+	var combat: Object = opponent.get(&"combat") if opponent and is_instance_valid(opponent) else null
+	var bitten := combat != null and bool(combat.get(&"guarding"))
+	_feint_follow = bitten or _rng.randf() < 0.5
+	_feint_grab = bitten and profile.grab_chance > 0.1 and opponent \
+		and _flat_distance(opponent.global_position) < OpponentMoves.GRAB_REACH + 0.4
 	Sfx.play_at(FOLEY + "scuff/tatami", global_position, &"Body", -10.0)
 
 
@@ -1305,8 +1759,12 @@ func _cancel_move() -> void:
 		if barks:
 			barks.call_name("", -1.0)
 		aim_yaw = NAN
-	if act == Act.STRIKE and _move == Move.KICK:
+	if act == Act.STRIKE and OpponentMoves.is_kick(_move):
 		_plant_kick()
+	if act == Act.GRAB_HOLD:
+		_end_grab_hold()
+	if act == Act.HELD:
+		_held_by = null
 	if flow.ko_held or flow.ko_charge > 0.0:
 		flow.ko_held = false
 		flow.ko_charge = 0.0
@@ -1326,24 +1784,66 @@ func _release_ryu() -> void:
 
 func _connect_opponent(on: bool) -> void:
 	var combat: Object = opponent.get(&"combat") if opponent and is_instance_valid(opponent) else null
-	if combat == null or not combat.has_signal(&"strike_started"):
+	if combat == null:
 		return
-	if on and not combat.strike_started.is_connected(_on_opponent_strike):
-		combat.strike_started.connect(_on_opponent_strike)
-	elif not on and combat.strike_started.is_connected(_on_opponent_strike):
-		combat.strike_started.disconnect(_on_opponent_strike)
+	# strike_started (always), struck (did their blow find anything), and
+	# agent A's guard_broken (their guard gave: open) when it exists.
+	var hooks := {&"strike_started": _on_opponent_strike, &"struck": _on_opponent_struck,
+		&"guard_broken": _on_opponent_guard_broken}
+	for sig: StringName in hooks:
+		if not combat.has_signal(sig):
+			continue
+		var callable: Callable = hooks[sig]
+		if on and not combat.is_connected(sig, callable):
+			combat.connect(sig, callable)
+		elif not on and combat.is_connected(sig, callable):
+			combat.disconnect(sig, callable)
 
 
 func _on_opponent_strike(move: StrikeMove) -> void:
+	_their_move_id = move_id_of(move)
+	_their_active_at = _time + (move.active_start if move else 0.15)
+	_their_hit = false
 	if phase != Phase.FIGHTING:
 		return
-	notebook.strike_started()
+	notebook.strike_started(_their_move_id)
 	# Walked straight in from outside and swung first.
 	if opponent and _dist_slow > profile.outside - 0.2 and _flat_distance(opponent.global_position) < profile.reach + 0.9:
 		notebook.rush_seen()
 	# It needs time to see it: the reflex fires after its reaction time.
 	_reflex_in = profile.reaction * _rng.randf_range(0.85, 1.2)
-	_reflex_heavy = move.kind != StrikeMove.Kind.JAB
+	_reflex_heavy = (move != null and move.heavy) or _their_move_id in OpponentBrain.THEIR_HEAVY
+
+
+func _on_opponent_struck(_target: Object, _result: Variant) -> void:
+	_their_hit = true
+
+
+func _on_opponent_guard_broken() -> void:
+	_their_guard_broken_left = GuardState.BROKEN_TIME
+
+
+## A blow's id as the receivers read it: StrikeMove.id when the move has one
+## (agent A's moves), else the name of its kind.
+static func move_id_of(move: StrikeMove) -> StringName:
+	if move == null:
+		return &""
+	if &"id" in move:
+		var id: Variant = move.get(&"id")
+		if id is StringName and id != &"":
+			return id
+		if id is String and id != "":
+			return StringName(id)
+	return [&"jab", &"cross", &"ko", &"hook", &"heavy", &"uppercut"][move.kind] if move.kind >= 0 and move.kind < 6 else &""
+
+
+## The id of the blow a strike carries (its move's, or its kind for kicks
+## and grabs without a StrikeMove).
+static func strike_id(strike: Strike) -> StringName:
+	var id := move_id_of(strike.move)
+	if id == &"" or (strike.kind == &"grab" and id != &"throw"):
+		return strike.kind if strike.kind != &"punch" else id
+	return id
 
 
 func _do_reflex() -> void:
@@ -1352,11 +1852,13 @@ func _do_reflex() -> void:
 	# The name once begun is finished (her limitation): no bailing out of it.
 	if act == Act.HATSU_TELL or act == Act.HATSU:
 		return
+	if act == Act.PARRIED or act == Act.HELD or act == Act.GRAB_HOLD:
+		return
 	var seen := _seen()
 	seen.striking = true
 	seen.strike_heavy = _reflex_heavy
 	var in_reach := seen.distance < 1.95
-	var reflex := brain.reflex(seen, in_reach)
+	var reflex := brain.reflex(seen, in_reach, not guard.is_broken(_time))
 	if act == Act.TELL:
 		# Mid-tell: a trained partner bails out to defend; a novice trades.
 		if level == OpponentTier.Level.NOVICE or reflex == OpponentBrain.Reflex.NONE:
@@ -1365,6 +1867,20 @@ func _do_reflex() -> void:
 	match reflex:
 		OpponentBrain.Reflex.GUARD:
 			_raise_guard(0.55 + (0.25 if _reflex_heavy else 0.0))
+		OpponentBrain.Reflex.PARRY:
+			# Time the guard to arrive with the blow: raised fresh just before
+			# it lands, so it lands inside the parry window. Too late to time
+			# it: a plain guard (a block, if that).
+			var at := _their_active_at - 0.05
+			if at > _time + 0.02:
+				_parry_at = at
+				if act == Act.GUARD:
+					_drop_guard_quiet()
+			else:
+				_raise_guard(0.55)
+		OpponentBrain.Reflex.CHECK:
+			act = Act.CHECK
+			_act_time = 0.0
 		OpponentBrain.Reflex.SLIP:
 			act = Act.SLIP
 			_act_time = 0.0
@@ -1375,8 +1891,11 @@ func _do_reflex() -> void:
 ## Raises the guard for `seconds`, aura into both forearms (Ryu), the way the
 ## player's guard does.
 func _raise_guard(seconds: float) -> void:
+	if guard.is_broken(_time):
+		return # A broken guard can't come up yet.
 	if act != Act.GUARD:
 		NenSfx.play(&"guard_up", self, -3.0)
+		guard.set_guarding(true, _time)
 	act = Act.GUARD
 	_act_time = 0.0
 	_guard_left = seconds
@@ -1418,9 +1937,17 @@ func _seen() -> OpponentBrain.Seen:
 			seen.bound = their_fx.strength_of(&"bind")
 		seen.slowed = their_fx.has(&"slow") and their_fx.source_of(&"slow") == self
 	var combat: Object = player.get(&"combat")
+	seen.guard_time = _their_guard_time
+	seen.turtling = _their_guard_time > OpponentBrain.TURTLE_TIME
+	seen.guard_broken = _their_guard_broken_left > 0.0
+	seen.whiffed = _whiff_left > 0.0
+	seen.their_move = _their_move_id if _since_their_strike < 0.05 else &""
 	if combat:
 		seen.guarding = bool(combat.get(&"guarding"))
 		seen.striking = bool(combat.get(&"striking"))
+		var broken: Variant = combat.get(&"guard_broken_now")
+		if broken == true:
+			seen.guard_broken = true
 		var max_h: float = combat.get(&"max_health") if combat.get(&"max_health") != null else 100.0
 		seen.health = float(combat.get(&"health")) / maxf(max_h, 1.0)
 	var nen: Object = player.get(&"nen")
@@ -1443,6 +1970,10 @@ func _seen() -> OpponentBrain.Seen:
 	# Ren is pressure on the skin: felt even when it can't be seen.
 	seen.ren = (their_aura.ren_power if their_aura.mode == AuraState.Mode.REN else 0.0) * maxf(visible, 0.6)
 	seen.ko = their_flow.ko_charge * visible
+	# Their Ryu split, as far as its eyes read it (AuraFlow.read_bias).
+	if their_flow.has_method(&"bias_profile") or "bias" in their_flow:
+		var hidden := seen.in_strength > 0.3 and eyes < 0.3
+		seen.bias = AuraFlow.read_bias(their_flow, eyes > 0.3, hidden)
 	if visible > 0.5:
 		for region: int in [R.HEAD, R.TORSO, R.LEFT_ARM, R.RIGHT_ARM, R.LEFT_LEG, R.RIGHT_LEG]:
 			seen.densities[region] = their_flow.density(region)
@@ -1623,11 +2154,28 @@ func _read_opponent(player: Node3D, distance: float, delta: float) -> void:
 	var guarding := combat != null and bool(combat.get(&"guarding"))
 	_since_their_strike = 0.0 if striking else _since_their_strike + delta
 	_since_their_end += delta
+	# Their guard held without a blow: turtling (a grab's cue).
+	if guarding and not striking:
+		_their_guard_time += delta
+		if _their_guard_time > 0.6:
+			notebook.turtled(delta)
+	else:
+		_their_guard_time = 0.0
 	if _their_striking and not striking:
 		_since_their_end = 0.0
 		_their_guard_seen = guarding
 		_after_pending = true
 		_end_distance = distance
+		# A big blow that found nothing: their recovery is the window.
+		if not _their_hit and _their_move_id in OpponentBrain.THEIR_COMMITTED and distance < profile.reach + 1.6:
+			_whiff_left = 0.55
+			notebook.whiff_seen()
+			if autonomous and act == Act.NONE and NenEffects.can_act_of(self) and distance < profile.reach + 0.9 \
+					and _rng.randf() < profile.punish_chance:
+				var high := level >= OpponentTier.Level.STEADY and _rng.randf() < profile.high_low * 0.35
+				_start_move(Move.HIGH_KICK if high else Move.HEAVY, R.HEAD if high else R.TORSO, false)
+				_tell *= 0.45
+				_bias_want = 0.6 * profile.bias_skill
 		# Their guard keeps dropping after they swing: be there when it does.
 		if autonomous and act == Act.NONE and NenEffects.can_act_of(self) and brain.counter_after_strike(_seen()):
 			_start_move(Move.JAB, R.HEAD, false)
@@ -1779,20 +2327,44 @@ func make_card(outcome: String) -> Dictionary:
 # --- Taking blows -----------------------------------------------------------------------
 
 ## Resolves a blow against the region it touched, the same rule as the player:
-## a raised guard facing the blow catches head and body shots on the forearm.
+## a raised guard facing the blow catches head and body shots on the forearm,
+## through GuardState: parried (nothing lands, the striker reels), blocked
+## (BLOCK_FACTOR, the guard wears), or broken (the aura bursts off the
+## forearms and the blow lands clean). A raised knee (CHECK) takes a low kick
+## on the shin. Grabs go round a guard; a throw of whoever holds it lands.
+## The result's `outcome` says which (GuardState.Outcome).
 func take_strike(strike: Strike) -> DamageModel.Result:
 	if _down_t >= DOWN_FALL * 0.6:
 		return DamageModel.Result.new() # Down: nobody hits a body on the floor here.
+	var id := strike_id(strike)
+	var is_throw := id == &"throw" or (strike.kind == &"grab" and act == Act.HELD and strike.knockback.length_squared() > 1.0)
+	if strike.kind == &"grab" and not is_throw:
+		return _take_grab(strike)
+	if is_throw:
+		_held_by = null
+		if act == Act.HELD:
+			act = Act.NONE
 	var region := region_at(strike.point)
 	var blocked := false
+	var outcome := GuardState.Outcome.HIT
 	var forward := visual.global_basis.z
-	if act == Act.GUARD and forward.dot(-strike.direction) > 0.3 and region != R.LEFT_LEG and region != R.RIGHT_LEG:
+	var facing := forward.dot(-strike.direction) > 0.3
+	var low := region == R.LEFT_LEG or region == R.RIGHT_LEG
+	var guard_density := flow.density(R.LEFT_ARM)
+	if act == Act.GUARD and facing and not low and not is_throw:
+		outcome = guard.resolve(strike.guard_wear, _time, guard_density, strike.unblockable) as GuardState.Outcome
+	elif act == Act.CHECK and facing and low and not strike.unblockable:
+		outcome = GuardState.Outcome.BLOCK # Taken on the raised shin.
+	if outcome == GuardState.Outcome.PARRY:
+		return _parried_their_blow(strike, guard_density)
+	if outcome == GuardState.Outcome.BLOCK:
 		blocked = true
-		region = R.LEFT_ARM
+		region = R.LEFT_ARM if act == Act.GUARD else R.LEFT_LEG
 	var fx := NenEffects.find(self)
 	var defence := flow.density(region) * (fx.defence_scale() if fx else 1.0)
 	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, defence, strike.strength, blocked)
 	result.region = region
+	result.outcome = outcome
 	last_taken = result
 	if fx:
 		fx.notify_struck(strike)
@@ -1803,24 +2375,81 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	if hatsu and phase == Phase.FIGHTING:
 		var attacker := strike.attacker as Node3D if strike.attacker is Node3D else opponent
 		riposte = hatsu.on_struck(attacker)
-	if result.damage > 9.0 and phase == Phase.FIGHTING:
+	if result.damage > 12.0 and phase == Phase.FIGHTING:
 		barks.say(&"hit_hard")
 	_regen_wait = 3.0
 	aura.strain = maxf(aura.strain, clampf(0.4 + result.damage / 30.0, 0.0, 1.0))
 	var extra := strike.caption
 	if extra == "" and strike.ko_charge > 0.0:
 		extra = "KO"
+	if outcome == GuardState.Outcome.BREAK:
+		_guard_shattered(strike)
+		extra = "GUARD BROKEN" if extra == "" else extra
 	DamageNumber.spawn(get_tree().current_scene, strike.point, result, extra)
 	_react(strike, result)
 	# A blow that springs her Riposte doesn't floor her: she was braced for
 	# it, and the pool blooms round her feet with the striker still in it
 	# (floored, she'd slide off and carry it away from them).
-	if not riposte and Strike.floors(strike, result, 24.0) and (phase == Phase.FIGHTING or phase == Phase.DRILL or phase == Phase.WAITING):
-		_knock_down(strike.direction * maxf(strike.impulse / BODY_MASS, 3.5))
+	var floored := Strike.floors(strike, result, 24.0) or is_throw \
+		or (not blocked and strike.knockback.y > 2.2)
+	# A clean low kick hard enough sweeps the legs.
+	if low and not blocked and id == &"low_kick" and result.damage >= 9.0:
+		floored = true
+	if not riposte and floored and (phase == Phase.FIGHTING or phase == Phase.DRILL or phase == Phase.WAITING):
+		_thrown = is_throw
+		_knock_down(strike.direction * maxf(minf(strike.impulse / BODY_MASS, MAX_SHOVE), 3.5) + _flat(strike.knockback))
 	hit_taken.emit(result)
 	if in_bout and phase == Phase.FIGHTING and health <= profile.max_health * profile.yield_at and _down_t < 0.0:
 		_yield()
 	return result
+
+
+## Their blow met a guard raised on time: turned aside for nothing, a sharp
+## flash, and the striker reels (on_parried, theirs). It answers at once.
+func _parried_their_blow(strike: Strike, guard_density: float) -> DamageModel.Result:
+	var result := DamageModel.Result.new()
+	result.damage = 0.0
+	result.blocked = true
+	result.region = R.LEFT_ARM
+	result.attacker_density = strike.attacker_density
+	result.defender_density = guard_density
+	result.outcome = GuardState.Outcome.PARRY
+	last_taken = result
+	var scene := get_tree().current_scene
+	FeelFx.parry_flash(scene, strike.point, -strike.direction)
+	NenSfx.play(&"parry", strike.point, 0.0, _rng.randf_range(0.97, 1.05))
+	_flinch_vel += Vector3(-40.0, 0.0, 0.0)
+	if phase == Phase.FIGHTING:
+		notebook.parry_seen(false)
+	var attacker := strike.attacker as Node3D
+	if attacker and attacker != self:
+		_call_on(attacker, &"on_parried", self)
+	# The counter: guard down and straight in while they reel.
+	if phase == Phase.FIGHTING and autonomous:
+		_drop_guard_quiet()
+		_start_move(Move.HEAVY if level >= OpponentTier.Level.STEADY else Move.JAB, R.TORSO, false)
+		_tell *= 0.4
+		_bias_want = 0.6 * profile.bias_skill
+	hit_taken.emit(result)
+	return result
+
+
+## The guard gave: the aura bursts off the forearms, the arms are knocked
+## down and it reels, open, for GUARD_BREAK_REEL.
+func _guard_shattered(strike: Strike) -> void:
+	var arms := legs.world_point("LeftForeArm") if legs.points_ready else strike.point
+	FeelFx.guard_shatter(get_tree().current_scene, arms.lerp(strike.point, 0.5))
+	NenSfx.play(&"guard_break", strike.point, 0.0)
+	flow.clear_ryu()
+	_cancel_move()
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = GUARD_BREAK_REEL
+	_forward_trauma(0.5)
+
+
+static func _flat(v: Vector3) -> Vector3:
+	return Vector3(v.x, 0.0, v.z)
 
 
 ## Body region nearest a world point (from the posed bones).
@@ -1852,11 +2481,18 @@ func region_at(point: Vector3) -> int:
 	return best
 
 
-## The body's answer to a blow: a directional flinch, a shove, and if it was
-## hard enough a stagger that breaks off whatever it was winding up.
+## The body's answer to a blow: a directional flinch by region and kind, a
+## shove (capped: a Ren blow doesn't fire a body across the mat), the
+## launch of a clean hit (`strike.knockback`), and if it was hard enough a
+## stagger that breaks off whatever it was winding up.
+## - head: the head snaps back; a roundhouse to it spins the body round
+## - body: folds forward (a heavy deeper)
+## - legs: the knee buckles on the side hit (a low kick deeper)
+## - uppercut: the head and chest lift with the launch; axe kick: driven down
 func _react(strike: Strike, result: DamageModel.Result) -> void:
 	var local := visual.global_basis.inverse() * strike.direction
-	var force := clampf(result.damage / 20.0, 0.15, 1.6)
+	var force := clampf(result.damage / 18.0, 0.15, 1.6)
+	var id := strike_id(strike)
 	if result.blocked:
 		force *= 0.45
 	# Pushed from the front: bend back; from a side: bend away from it.
@@ -1866,16 +2502,39 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 			_head_snap_vel += 260.0 * force
 		R.TORSO:
 			if not result.blocked:
-				_flinch_vel.x -= 230.0 * force # A body shot folds it forward.
+				_flinch_vel.x -= (300.0 if id in [&"heavy", &"cross", &"dash_strike"] else 230.0) * force # A body shot folds it forward.
 		R.LEFT_LEG, R.RIGHT_LEG:
 			_hip_push.y -= 2.5 * force
+			if not result.blocked:
+				_buckle_side = 0 if result.region == R.LEFT_LEG else 1
+				_buckle_vel += (260.0 if id == &"low_kick" else 160.0) * force
+	if not result.blocked:
+		match id:
+			&"roundhouse":
+				# Turned by it: the whole body spins away from the kick.
+				_spin_vel += (420.0 if result.region == R.HEAD else 240.0) * force * (1.0 if local.x >= 0.0 else -1.0)
+			&"uppercut":
+				_head_snap_vel += 320.0 * force
+				_flinch_vel.x += 140.0 * force
+			&"axe_kick", &"air_stomp":
+				_head_snap_vel -= 240.0 * force
+				_flinch_vel.x -= 160.0 * force
+				_hip_push.y -= 4.0 * force
 	var push := strike.direction * strike.impulse / BODY_MASS
-	velocity += Vector3(push.x, 0.0, push.z) * (0.6 if result.blocked else 1.0)
+	push = Vector3(push.x, 0.0, push.z).limit_length(MAX_SHOVE)
+	# A guard holds its ground better the denser its forearms (pushback reads).
+	velocity += push * (0.6 if result.blocked else 1.0)
+	if not result.blocked and result.outcome != GuardState.Outcome.PARRY and strike.knockback.length_squared() > 0.01:
+		var k := strike.knockback
+		velocity += Vector3(k.x, 0.0, k.z)
+		if k.y > 0.3 and is_inside_tree():
+			velocity.y = maxf(velocity.y, k.y)
+			_airborne = true
 	if push.length() > 1.6 and is_inside_tree():
 		FeelFx.dust(get_tree().current_scene, global_position, push, clampf(push.length() / 6.0, 0.2, 0.6))
 	footwork.urgency = 1.8
-	if not result.blocked and result.damage > 7.0 and act != Act.STAGGER:
-		if act == Act.STRIKE and _move == Move.KICK:
+	if not result.blocked and (result.damage > 7.0 or (strike.counter and result.damage > 0.0)) and act != Act.STAGGER:
+		if act == Act.STRIKE and OpponentMoves.is_kick(_move):
 			_plant_kick()
 		_cancel_move()
 		act = Act.STAGGER
@@ -1883,6 +2542,15 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 		_stagger_time = clampf(0.22 + result.damage / 45.0, 0.25, 0.8)
 	if result.damage > 10.0:
 		Sfx.play_at(FOLEY + "body/thump", strike.point, &"Body", -10.0 + minf(result.damage / 4.0, 8.0))
+
+
+## Back on the floor after a launch: knees take it, a puff of dust.
+func _on_landed_from_launch() -> void:
+	if not is_inside_tree():
+		return
+	FeelFx.dust(get_tree().current_scene, global_position, velocity, 0.5)
+	Sfx.play_at(FOLEY + "land/tatami", global_position, &"Body", -8.0)
+	_hip_push.y -= 4.0
 
 
 func _yield() -> void:
@@ -1955,22 +2623,31 @@ func _step_body(delta: float) -> void:
 	var telling := act == Act.TELL
 	_goal.tell_jab = 1.0 if telling and _move == Move.JAB else 0.0
 	_goal.tell_heavy = 1.0 if telling and (_move == Move.HEAVY or _move == Move.FEINT) else 0.0
-	_goal.tell_kick = 1.0 if telling and _move == Move.KICK else 0.0
+	_goal.tell_kick = 1.0 if telling and OpponentMoves.is_kick(_move) else 0.0
+	_goal.tell_grab = 1.0 if telling and _move == Move.GRAB else 0.0
+	_goal.parried = 1.0 if act == Act.PARRIED else 0.0
+	_goal.broken = 1.0 if guard.is_broken(_time) and act == Act.STAGGER else 0.0
+	_goal.held = 1.0 if act == Act.HELD else 0.0
+	_goal.clinch = 1.0 if act == Act.GRAB_HOLD or (act == Act.STRIKE and _move == Move.GRAB) else 0.0
+	_goal.check = 1.0 if act == Act.CHECK else 0.0
+	# A parry coming shows a beat early (its honesty is profile.parry_tell).
+	_goal.cue = profile.parry_tell if _parry_at >= 0.0 else 0.0
 	_goal.guard = 1.0 if act == Act.GUARD else 0.0
 	var tell_pose := _hatsu_tell_pose(_hatsu_id) if act == Act.HATSU_TELL else &""
 	_goal.spin = 1.0 if tell_pose == &"spin" else 0.0
 	_goal.cocoon = 1.0 if tell_pose == &"cocoon" else 0.0
 	_burst_free = move_toward(_burst_free, 0.0, delta * 2.2)
-	var kicking := act == Act.STRIKE and _move == Move.KICK
+	var kicking := act == Act.STRIKE and OpponentMoves.is_kick(_move)
 	_goal.kick = 1.0 if kicking else 0.0
 	# The heavy blow winds up in the Ko coil, its charge rising with the tell.
 	var coiling := telling and (_move == Move.HEAVY or _move == Move.FEINT)
 	_coil = lerpf(_coil, _tell_u if coiling else 0.0, 1.0 - exp(-14.0 * delta))
 	if kicking:
-		var k0: float = KICK_TIMES[0]
-		var k1: float = KICK_TIMES[1]
-		var k2: float = KICK_TIMES[2]
-		var k3: float = KICK_TIMES[3]
+		var kt: Array = _kick_times()
+		var k0: float = kt[0]
+		var k1: float = kt[1]
+		var k2: float = kt[2]
+		var k3: float = kt[3]
 		var t := _act_time
 		_kick_chamber = _smooth(t / k0) * (1.0 - _smooth((t - k0 - k1 - k2) / k3))
 		_kick_extend = (1.0 - pow(1.0 - clampf((t - k0) / k1, 0.0, 1.0), 3.0)) * (1.0 - _smooth((t - k0 - k1 - k2) / (k3 * 0.6)))
@@ -1980,7 +2657,9 @@ func _step_body(delta: float) -> void:
 			"seiza": rate = 2.4
 			"bow": rate = 4.0
 			"guard": rate = 16.0
-			"tell_jab", "tell_heavy", "tell_kick", "kick": rate = 18.0
+			"tell_jab", "tell_heavy", "tell_kick", "kick", "tell_grab": rate = 18.0
+			"parried", "broken", "clinch", "cue", "check": rate = 20.0
+			"held": rate = 12.0
 			"spin", "cocoon": rate = 10.0
 			"ik": rate = 7.0
 			"post": rate = 3.0
@@ -2009,6 +2688,11 @@ func _step_body(delta: float) -> void:
 	if held and held.has(&"bind"):
 		pose.tremble = 0.55 * clampf(held.strength_of(&"bind") / NenEffects.FULL_HOLD, 0.0, 1.0) # Straining against it.
 	pose.tremble = maxf(pose.tremble, 0.4 * _struggle_w)
+	# A worn guard shakes: the forearms are close to giving.
+	if act == Act.GUARD:
+		pose.tremble = maxf(pose.tremble, 0.45 * clampf(1.0 - guard.meter / 0.6, 0.0, 1.0))
+	if act == Act.PARRIED or act == Act.HELD or _goal.broken > 0.5:
+		pose.guard = 0.0
 	pose.gyo = flow.gyo_strength
 	pose.exhausted = 1.0 if aura.is_exhausted else 0.0
 	pose.zetsu = 1.0 if aura.mode == AuraState.Mode.ZETSU and not aura.is_exhausted else 0.0
@@ -2064,6 +2748,11 @@ func _step_body(delta: float) -> void:
 	_flinch += _flinch_vel * delta
 	_head_snap_vel += (-320.0 * _head_snap - 2.0 * sqrt(320.0) * 0.5 * _head_snap_vel) * delta
 	_head_snap += _head_snap_vel * delta
+	# The spin of a roundhouse rings out slower (a whole body turning back).
+	_spin_vel += (-90.0 * _spin - 2.0 * sqrt(90.0) * 0.6 * _spin_vel) * delta
+	_spin += _spin_vel * delta
+	_buckle_vel += (-140.0 * _buckle - 2.0 * sqrt(140.0) * 0.7 * _buckle_vel) * delta
+	_buckle += _buckle_vel * delta
 
 	# Kneeling lowers the whole body onto the heels, as for the mentor.
 	model.position.y = -StoryPoses.SEIZA_DROP * _smooth(_w.seiza)
@@ -2088,7 +2777,16 @@ func _overlay(p: ProceduralPose, _delta: float) -> void:
 	OpponentPoses.tell_jab(p, _w.tell_jab, _tell_u)
 	OpponentPoses.tell_heavy(p, _w.tell_heavy, _tell_u)
 	OpponentPoses.tell_kick(p, _w.tell_kick, _tell_u)
-	OpponentPoses.kick(p, _w.kick, _kick_chamber, _kick_extend)
+	OpponentPoses.kick(p, _w.kick, _kick_chamber, _kick_extend, OpponentMoves.KICK_HEIGHT.get(_move, 0.0))
+	OpponentPoses.tell_grab(p, _w.tell_grab, _tell_u)
+	OpponentPoses.clinch(p, _w.clinch)
+	OpponentPoses.check(p, _w.check)
+	OpponentPoses.parry_cue(p, _w.cue)
+	ReactionPoses.parried(p, _w.parried)
+	ReactionPoses.guard_broken(p, _w.broken)
+	ReactionPoses.held(p, _w.held, _time)
+	ReactionPoses.spin(p, _spin)
+	ReactionPoses.buckle(p, _buckle_side, _buckle)
 	OpponentPoses.spin_tell(p, _w.spin, _tell_u, _time)
 	OpponentPoses.cocoon_tell(p, _w.cocoon, _tell_u)
 	OpponentPoses.struggle(p, _struggle_w, _struggle_local, _time)
@@ -2146,7 +2844,7 @@ func _on_planted(side: int, at: Vector3, hard: bool) -> void:
 	if act == Act.STAGGER:
 		db += 3.0
 	Sfx.play_at(FOLEY + "steps/%s_walk" % surface, at, &"Body", db, 1.0, 0.05, 2.5, 30.0)
-	if side == OpponentFootwork.RIGHT and act == Act.RECOVER and _move == Move.KICK:
+	if side == OpponentFootwork.RIGHT and act == Act.RECOVER and OpponentMoves.is_kick(_move):
 		Sfx.play_at(FOLEY + "scuff/%s" % surface, at, &"Body", -10.0)
 
 

@@ -14,13 +14,38 @@ extends RefCounted
 ## - Where the aura sits (Ryu) shows where a blow would land soft or hard: if it
 ##   reads it, it aims at the thinnest region (a guard on the forearms leaves
 ##   the legs and body thin). In hides that from it, until it looks with Gyo.
+##
+## Defence and the mix-up (GuardState on both sides):
+## - A guard held too long (turtling) is grabbed: guards don't stop hands.
+## - A heavy or a kick of theirs that whiffs leaves them open in its recovery:
+##   it steps in and punishes (trained fighters far more often).
+## - Once it knows they parry, it feints to bait the parry and hits as the
+##   guard comes down (GuardState gives no new window for PARRY_REARM).
+## - Kicks go high and low as well as at the thigh; a trained fighter strings
+##   a low kick into a blow to the head and back.
+## - Reflexes by their move: a light can be parried, a low kick checked on
+##   the shin, a grab stepped out of, a heavy slipped.
+## - The Ryu split (AuraFlow.set_bias): offence when they turtle or their
+##   guard is broken, defence when it is low, under their Ren, or when their
+##   Ko gathers out of its reach (choose_bias).
 
 enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO, HATSU }
-enum Move { JAB, HEAVY, KICK, FEINT }
-enum Reflex { NONE, GUARD, SLIP }
+enum Move { JAB, HEAVY, KICK, FEINT, LOW_KICK, HIGH_KICK, GRAB }
+enum Reflex { NONE, GUARD, SLIP, PARRY, CHECK }
 
 const R := AuraFlow.Region
-const MOVE_NAMES := ["jab", "heavy", "kick", "feint"]
+const MOVE_NAMES := ["jab", "heavy", "kick", "feint", "low kick", "high kick", "grab"]
+const REFLEX_NAMES := ["none", "guard", "slip", "parry", "check"]
+## Their moves (StrikeMove ids) that land low (a high guard doesn't cover the
+## legs), that grab (a guard doesn't stop them), that are heavy (better not
+## to be there), and that commit the body (a whiff is a punishable recovery).
+const THEIR_LOW := [&"low_kick"]
+const THEIR_GRABS := [&"grab", &"throw"]
+const THEIR_HEAVY := [&"heavy", &"uppercut", &"ko", &"roundhouse", &"axe_kick", &"dash_strike", &"air_stomp"]
+const THEIR_COMMITTED := [&"heavy", &"uppercut", &"ko", &"roundhouse", &"axe_kick", &"low_kick",
+	&"dash_strike", &"air_strike", &"air_stomp"]
+## A guard held this long (s) without throwing anything reads as turtling.
+const TURTLE_TIME := 1.1
 const ACTION_NAMES := ["hold", "circle", "approach", "retreat", "attack", "gyo", "hatsu"]
 const LINE := &"line"
 const COCOON := &"cocoon"
@@ -59,6 +84,19 @@ class Seen:
 	var pressing := false
 	## Keeping out of reach.
 	var kiting := false
+	## Seconds their guard has been up without a blow (0 when down), and
+	## whether that is turtling.
+	var guard_time := 0.0
+	var turtling := false
+	## Their guard is broken right now (GuardState), or their heavy or kick
+	## just whiffed: open, for a moment.
+	var guard_broken := false
+	var whiffed := false
+	## The move id of their blow in progress (&"" none): StrikeMove.id or
+	## the kind's name.
+	var their_move: StringName = &""
+	## Their Ryu split as read (AuraFlow.read_bias: honest only with Gyo).
+	var bias := 0.0
 
 
 ## Its own state.
@@ -94,6 +132,8 @@ class Plan:
 	var rhythm: Array[float] = []
 	## Keep the guard up while doing it (against their ranged Hatsu).
 	var guard := false
+	## The Ryu split to lean into while doing it (-1 defence .. +1 offence).
+	var bias := 0.0
 
 
 var profile: OpponentTier.Profile
@@ -115,8 +155,14 @@ static func hidden_from(seen: Seen, me: Own) -> bool:
 	return seen.in_strength > 0.3 and not me.gyo
 
 
-## The next thing to do in neutral.
+## The next thing to do in neutral, with the Ryu split to lean into for it.
 func decide(seen: Seen, me: Own) -> Plan:
+	var plan := _decide(seen, me)
+	plan.bias = choose_bias(seen, me, plan)
+	return plan
+
+
+func _decide(seen: Seen, me: Own) -> Plan:
 	var plan := Plan.new()
 	plan.circle = me.circle
 	if rng.randf() < 0.18:
@@ -165,6 +211,24 @@ func decide(seen: Seen, me: Own) -> Plan:
 		plan.action = Action.CIRCLE
 		plan.reason = "waiting out ren"
 		return plan
+	# Their guard just broke, or their big blow whiffed: open. Hit it now.
+	if (seen.guard_broken or seen.whiffed) and seen.distance < reach + 1.0 \
+			and rng.randf() < (0.9 if seen.guard_broken else profile.punish_chance):
+		plan.action = Action.ATTACK
+		plan.target = _thinnest(seen, [R.TORSO, R.HEAD])
+		plan.move = Move.HEAVY
+		if profile.level >= OpponentTier.Level.STEADY and rng.randf() < profile.high_low * 0.4:
+			plan.move = Move.HIGH_KICK
+			plan.target = R.HEAD
+		plan.reason = "guard broken" if seen.guard_broken else "punish whiff"
+		return plan
+	# Turtling behind a guard: hands go round a guard. Grab it.
+	if seen.turtling and seen.distance < reach + 0.7 and rng.randf() < profile.grab_chance + 0.3 * habit(&"turtles"):
+		plan.action = Action.ATTACK
+		plan.move = Move.GRAB
+		plan.target = R.TORSO
+		plan.reason = "grab the turtle"
+		return plan
 	# Too close: step out (unless it's time to hit).
 	if seen.distance < reach - 0.35:
 		plan.action = Action.RETREAT
@@ -208,6 +272,11 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 	if not read and seen.guarding:
 		# A raised guard covers head and body: go low, or through it.
 		plan.target = R.LEFT_LEG if rng.randf() < 0.6 else R.TORSO
+	# Bait: it knows they parry, so it shows a blow that isn't there.
+	if rng.randf() < profile.bait_chance * habit(&"parries"):
+		plan.move = Move.FEINT
+		plan.reason = "bait parry"
+		return
 	var feint := rng.randf() < profile.feint_chance * (1.6 if seen.ken or seen.guarding else 1.0)
 	if feint:
 		plan.move = Move.FEINT
@@ -215,11 +284,15 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 		return
 	match plan.target:
 		R.LEFT_LEG, R.RIGHT_LEG:
-			plan.move = Move.KICK
+			# The thigh kick, or (trained) a sweep at the shin under the guard.
+			plan.move = Move.LOW_KICK if rng.randf() < profile.high_low * 0.6 else Move.KICK
 		R.TORSO:
 			plan.move = Move.HEAVY if rng.randf() < 0.55 else Move.JAB
 		_:
 			plan.move = Move.JAB if rng.randf() < 0.65 else Move.HEAVY
+			# High: a roundhouse to the head now and then (never a novice's).
+			if rng.randf() < profile.kick_share * profile.high_low * 0.5:
+				plan.move = Move.HIGH_KICK
 	plan.ko = plan.move == Move.HEAVY and profile.uses_ko and me.reserve > 0.5 and rng.randf() < 0.35
 	plan.reason = "read %s" % AuraFlow.REGION_NAMES[plan.target] if read else "guess"
 	_add_combo(plan)
@@ -236,10 +309,17 @@ func _add_combo(plan: Plan) -> void:
 		Move.JAB:
 			var r := rng.randf()
 			follow.append(Move.JAB if r < 0.35 else (Move.HEAVY if r < 0.75 else Move.KICK))
-		Move.KICK:
+			# High then low: the jab draws the guard up, the sweep goes under.
+			if follow[0] == Move.KICK and rng.randf() < profile.high_low:
+				follow[0] = Move.LOW_KICK
+		Move.KICK, Move.LOW_KICK:
 			follow.append(Move.JAB)
+		Move.HIGH_KICK:
+			follow.append(Move.LOW_KICK if rng.randf() < profile.high_low else Move.JAB)
 		Move.HEAVY:
 			follow.append(Move.KICK if rng.randf() < 0.5 else Move.JAB)
+		_:
+			return
 	if profile.level >= OpponentTier.Level.ADEPT and follow[0] == Move.JAB and rng.randf() < 0.45:
 		follow.append(Move.HEAVY)
 	for m in follow:
@@ -318,14 +398,70 @@ static func _zone_density(densities: Dictionary, zone: int) -> float:
 	return densities.get(zone, 1.0)
 
 
-## A blow of theirs has started: guard, slip back, or get caught.
-## `in_reach` = it would land if nothing is done.
-func reflex(seen: Seen, in_reach: bool) -> Reflex:
+## A blow of theirs has started: guard, parry, check, slip back, or get
+## caught. `in_reach` = it would land if nothing is done. `seen.their_move`
+## says what it is: a grab is stepped out of (a guard doesn't stop hands),
+## a low kick checked on the shin or stepped back from, a light or a heavy
+## parried by a skilled fighter (a heavy less often: more to read, more to
+## lose), a heavy otherwise better slipped.
+func reflex(seen: Seen, in_reach: bool, guard_ready := true) -> Reflex:
 	if not in_reach:
 		return Reflex.NONE
 	if rng.randf() > profile.guard_chance:
 		return Reflex.NONE
+	var move := seen.their_move
+	if move in THEIR_GRABS:
+		return Reflex.SLIP if rng.randf() < 0.3 + 0.5 * profile.read_chance else Reflex.NONE
+	if move in THEIR_LOW:
+		if profile.level >= OpponentTier.Level.STEADY and rng.randf() < 0.6:
+			return Reflex.CHECK
+		return Reflex.SLIP if rng.randf() < 0.5 else Reflex.NONE
+	if not guard_ready:
+		return Reflex.SLIP if rng.randf() < 0.6 else Reflex.NONE
+	var parry := profile.parry_chance * (0.6 if seen.strike_heavy else 1.0) + 0.25 * habit(&"repeats")
+	if rng.randf() < parry:
+		return Reflex.PARRY
 	# A heavy blow is better not to be there for at all, if there's time.
 	if seen.strike_heavy and rng.randf() < 0.35 + 0.4 * profile.read_chance:
 		return Reflex.SLIP
 	return Reflex.GUARD
+
+
+## Grabbed: does it break out? Only if it reacts inside the window, and
+## then on its skill (a novice is mostly thrown).
+func breaks_grab(reaction: float, window := OpponentMoves.GRAB_BREAK_WINDOW) -> bool:
+	if reaction > window:
+		return false
+	return rng.randf() < profile.grab_break
+
+
+## The Ryu split to lean into (-1 all defence .. +1 all offence) for `plan`
+## in this situation, before the user's own limit (AuraFlow clamps to its
+## bias_limit). A trained fighter leans hard and with the moment; a novice
+## barely leans. Their read split (`seen.bias`) is answered too: someone
+## leaning all into offence is met with a guard that holds.
+func choose_bias(seen: Seen, me: Own, plan: Plan = null) -> float:
+	var want := profile.bias_lean
+	var attacking := plan != null and plan.action == Action.ATTACK
+	if seen.ko > 0.12:
+		# Their Ko: everything else of theirs is bare, but the fist is death.
+		# In reach and striking first: offence; otherwise brace.
+		want = 0.6 if attacking and seen.distance < profile.reach + 0.6 else -0.75
+	elif me.health < 0.35:
+		want = -0.6
+	elif seen.guard_broken or seen.turtling or seen.exhausted:
+		want = 0.65
+	elif seen.ren > 0.45:
+		want = -0.45
+	elif attacking:
+		want += 0.35 if plan.move != Move.FEINT else 0.0
+	elif plan != null and plan.action == Action.RETREAT:
+		want -= 0.3
+	elif seen.pressing:
+		want -= 0.2
+	# Their lean, as far as it is read: offence against offence is a race.
+	want -= 0.25 * clampf(seen.bias, 0.0, 1.0) * profile.read_chance
+	want *= profile.bias_skill
+	# A little of its own mood, so bouts don't repeat.
+	want += rng.randf_range(-0.08, 0.08) * (1.0 - profile.bias_skill * 0.5)
+	return clampf(want, -1.0, 1.0)

@@ -9,7 +9,7 @@ extends CharacterBody3D
 ## a flat bottom stays supported on a step edge, where a capsule would roll off.
 ## Pushing rigid bodies uses a force limit based on body weight, so light
 ## crates fly and heavy ones resist. Ledge grabbing lives in LedgeClimber,
-## strikes, guard and hits in PlayerCombat, the aura step / air dash, landing
+## strikes, kicks, grabs, guard and hits in PlayerCombat, the aura step / air dash, landing
 ## compression, rolls and knockdowns in PlayerMoves (both created here,
 ## stepped each tick). PlayerFootIK fits the feet to stairs and rocks.
 ## Standing still, a turn of the body (lock-on, a strike's aim) is stepped
@@ -239,6 +239,13 @@ func teleport(position_: Vector3, facing: float = 0.0) -> void:
 	camera_rig.snap_to_target()
 
 
+## An opponent parried this player's blow (receivers call it on the strike's
+## attacker, which is the Player): PlayerCombat staggers.
+func on_parried(by: Node3D) -> void:
+	if combat:
+		combat.on_parried(by)
+
+
 ## Converts stick/WASD input into a world-space direction on the ground plane.
 func camera_relative(input: Vector2) -> Vector3:
 	return camera_rig.get_planar_basis() * Vector3(input.x, 0.0, input.y)
@@ -270,7 +277,8 @@ func foot_ik_weight() -> float:
 	var pose := animator.pose
 	if pose == null:
 		return 0.0
-	return 1.0 - maxf(ReactionPoses.takeover(pose.roll, pose.fall, pose.rise), pose.air_dash)
+	# A kicking leg is posed in the air: the ground fit lets go while it kicks.
+	return (1.0 - maxf(ReactionPoses.takeover(pose.roll, pose.fall, pose.rise), pose.air_dash)) * (1.0 - pose.kick_weight)
 
 
 ## Shifts the model vertically by `dy`; it eases back to the body. Hides snaps.
@@ -374,6 +382,7 @@ func _apply_gravity(delta: float) -> void:
 	var gravity := rise_gravity if (_jump_rising and velocity.y > 0.0) else fall_gravity
 	velocity.y = maxf(velocity.y - gravity * moves.gravity_scale() * delta, -terminal_velocity)
 	velocity.y = moves.vertical_velocity(velocity.y)
+	velocity.y = combat.vertical_velocity(velocity.y)
 	if velocity.y <= 0.0:
 		_jump_rising = false
 
@@ -544,6 +553,9 @@ func _check_landing() -> void:
 	if on_floor and not _was_on_floor:
 		var impact := maxf(-_pre_slide_velocity.y, 0.0)
 		_visual_offset_y -= clampf(impact * land_dip_per_speed, 0.0, 0.18)
+		# An air attack takes the landing itself (stomp shock, landing recovery).
+		if combat.on_landed(impact):
+			impact = minf(impact, PlayerMoves.HARD_LANDING - 0.01)
 		moves.on_landed(impact)
 		landed.emit(impact)
 	_was_on_floor = on_floor

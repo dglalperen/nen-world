@@ -8,6 +8,12 @@ extends Node
 ## guard + Ten = Shu, guard + strike with an object in hand = throw.
 ## The same goes for the step and the heavy strike: guard + jump steps
 ## (PlayerMoves), guard + strike with empty hands throws a heavy (PlayerCombat).
+##
+## Kicks: `kick` (Z, which the left hand reaches beside WASD; the right
+## shoulder on a pad, so sprint lives on the left stick click there), guard +
+## kick for the axe kick. Strike + kick together grabs on every device; `grab`
+## is the same as its own (rebindable) key. Throwing a held object keeps
+## guard + strike and the middle mouse button, its own key moved to K.
 
 const KEYS := {
 	"move_forward": [KEY_W, KEY_UP],
@@ -27,7 +33,9 @@ const KEYS := {
 	"ken": [KEY_B],
 	"in": [KEY_H],
 	"shu": [KEY_Y],
-	"throw": [KEY_Z],
+	"throw": [KEY_K],
+	"kick": [KEY_Z],
+	"grab": [KEY_J],
 	"guard": [KEY_F],
 	"hatsu": [KEY_V],
 	"hatsu_select_1": [KEY_1],
@@ -50,6 +58,10 @@ const MOUSE_BUTTONS := {
 	"throw": [MOUSE_BUTTON_MIDDLE],
 	"heavy_attack": [MOUSE_BUTTON_XBUTTON1],
 	"lock_on": [MOUSE_BUTTON_XBUTTON2],
+	# Ryu bias between offence and defence; the wheel still zooms the camera
+	# unless guard is held (CameraRig skips the zoom then).
+	"ryu_bias_up": [MOUSE_BUTTON_WHEEL_UP],
+	"ryu_bias_down": [MOUSE_BUTTON_WHEEL_DOWN],
 }
 
 const JOY_AXES := {
@@ -67,7 +79,8 @@ const JOY_AXES := {
 
 const JOY_BUTTONS := {
 	"jump": [JOY_BUTTON_A],
-	"sprint": [JOY_BUTTON_LEFT_STICK, JOY_BUTTON_RIGHT_SHOULDER],
+	"sprint": [JOY_BUTTON_LEFT_STICK],
+	"kick": [JOY_BUTTON_RIGHT_SHOULDER],
 	"zetsu": [JOY_BUTTON_B],
 	"ten_toggle": [JOY_BUTTON_Y],
 	"attack": [JOY_BUTTON_X],

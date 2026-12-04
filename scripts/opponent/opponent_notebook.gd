@@ -16,6 +16,10 @@ extends RefCounted
 ##   kites        keeps out of reach for long stretches
 ##   rushes       walks straight in and swings first
 ##   ren          lives in Ren
+##   parries      parries her blows (a guard raised on time)
+##   turtles      hides behind a held guard for long stretches
+##   repeats      throws the same move again and again (readable: parry it)
+##   whiffs       swings heavies and kicks into the air
 
 ## Ranged reaches of HatsuParts.Reach (the rest by id).
 const R := HatsuParts.Reach
@@ -43,6 +47,16 @@ var her_guarded := 0
 var her_clean := 0
 ## She hid her Ryu with In this bout.
 var she_used_in := false
+## Their parries of her blows, her parries of theirs, seconds they spent
+## behind a held guard, their whiffed big blows, her grabs that threw them.
+var parried_her := 0
+var she_parried := 0
+var turtle_time := 0.0
+var whiffs := 0
+var throws := 0
+## Their last move ids (newest last) and how many in a row repeat.
+var _last_moves: Array[StringName] = []
+var repeats := 0
 
 
 func reset() -> void:
@@ -64,6 +78,13 @@ func reset() -> void:
 	her_guarded = 0
 	her_clean = 0
 	she_used_in = false
+	parried_her = 0
+	she_parried = 0
+	turtle_time = 0.0
+	whiffs = 0
+	throws = 0
+	_last_moves.clear()
+	repeats = 0
 
 
 ## Every frame of the bout: what they are doing right now.
@@ -75,8 +96,37 @@ func observe(delta: float, ren: bool, kiting: bool) -> void:
 		kite_time += delta
 
 
-func strike_started() -> void:
+func strike_started(move_id: StringName = &"") -> void:
 	strikes += 1
+	if move_id != &"":
+		if not _last_moves.is_empty() and _last_moves[-1] == move_id:
+			repeats += 1
+		else:
+			repeats = maxi(0, repeats - 1)
+		_last_moves.append(move_id)
+		if _last_moves.size() > 6:
+			_last_moves.pop_front()
+
+
+## They parried one of her blows (`by_them`), or she parried theirs.
+func parry_seen(by_them: bool) -> void:
+	if by_them:
+		parried_her += 1
+	else:
+		she_parried += 1
+
+
+## Seconds their guard stayed up without a blow (SparringPartner, per frame).
+func turtled(delta: float) -> void:
+	turtle_time += delta
+
+
+func whiff_seen() -> void:
+	whiffs += 1
+
+
+func throw_landed() -> void:
+	throws += 1
 
 
 ## A blow of theirs ended near her: did a guard come up in the beat after?
@@ -158,6 +208,16 @@ func habit(id: StringName) -> float:
 			if bout_time < 6.0:
 				return 0.0
 			return clampf((ren_time / bout_time - 0.2) / 0.25, 0.0, 1.0)
+		&"parries":
+			return clampf(parried_her / 2.0, 0.0, 1.0)
+		&"turtles":
+			if bout_time < 5.0:
+				return 0.0
+			return clampf((turtle_time / bout_time - 0.15) / 0.2, 0.0, 1.0)
+		&"repeats":
+			return clampf((repeats - 1) / 3.0, 0.0, 1.0)
+		&"whiffs":
+			return clampf((whiffs - 1) / 3.0, 0.0, 1.0)
 	return 0.0
 
 
@@ -188,7 +248,15 @@ func notes(count := 3) -> Array[String]:
 		found.append([0.6, "Being steered is horrible. I'll learn to break it."])
 	if habit(&"ren") > 0.4:
 		found.append([0.55, "You flare Ren a lot. I waited for it to cost you."])
+	if habit(&"turtles") > 0.3:
+		found.append([0.9 + throws * 0.2, "You hide behind your guard. A guard doesn't stop hands." if throws > 0 else "You hide behind your guard. It wears, you know."])
+	if habit(&"whiffs") > 0.3:
+		found.append([0.8 + whiffs * 0.1, "Your big swings miss and leave you open. I was there each time."])
+	if habit(&"repeats") > 0.5 and she_parried > 0:
+		found.append([0.85 + she_parried * 0.15, "You throw the same blow again and again. That's how I parried it."])
 	# The kind ones.
+	if parried_her > 0:
+		found.append([0.85 + parried_her * 0.2, "You parried me. My arm went numb to the shoulder." if parried_her == 1 else "You kept parrying me. Clean timing."])
 	if line_guarded > 0:
 		found.append([0.85 + line_guarded * 0.2, "You met my thread with your forearms. Good Ryu: it barely held."])
 	if line_dodged > 0:

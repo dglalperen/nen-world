@@ -60,7 +60,9 @@ func _test_shot_beats_ten_near_and_fades_far() -> void:
 	var far := DamageModel.resolve(AuraShotModel.BASE_DAMAGE, AuraShotModel.density_at(1.0, 1.0, 25.0), 1.0)
 	var jab := DamageModel.resolve(6.0, 1.0, 1.0)
 	_check(near.damage > jab.damage * 4.0, "a full shot at 3 m hits far harder than a jab (%.0f)" % near.damage)
-	_check(far.damage < near.damage * 0.4, "the same shot at 25 m has lost most of its bite (%.0f)" % far.damage)
+	# DamageModel compresses dense offence (diminishing returns above 1.5), so
+	# the ball's thinning costs less damage than it did: still a clear fall.
+	_check(far.damage < near.damage * 0.7, "the same shot at 25 m has lost a good part of its bite (%.0f)" % far.damage)
 	var guarded := DamageModel.resolve(AuraShotModel.BASE_DAMAGE, AuraShotModel.density_at(1.0, 1.0, 3.0), 3.0)
 	_check(guarded.damage < near.damage * 0.5, "a Ryu-guarded region takes much less of it")
 	_check(AuraShotModel.impulse_at(1.0, 1.0, 20.0) < AuraShotModel.impulse_at(1.0, 1.0, 2.0), "knock-back fades with distance too")

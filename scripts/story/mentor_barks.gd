@@ -3,7 +3,12 @@ extends RefCounted
 ## Oboro's few words in the graduation bout (OpponentBarks lines, the keys
 ## SparringPartner voices, plus the Hatsu's own: well, lantern). Dry, calm,
 ## a teacher's even in a real fight. The set pieces' longer lines are the
-## chapter's (StoryChapterGraduation).
+## chapter's (StoryChapterGraduation). SPLIT_REMARK is his aside on the
+## Ryu split, shown once by the HUD.
+
+## The first time the player moves the Ryu split (RyuSplitHud): what a
+## lean costs, in Oboro's words.
+const SPLIT_REMARK := "Seventy in the fists leaves thirty for your ribs. Lean knowing that."
 
 const LINES := {
 	&"bow_in": ["Don't hold anything back. I won't.", "Show me all of it."],

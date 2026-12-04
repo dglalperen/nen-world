@@ -21,6 +21,14 @@ extends RefCounted
 ## facing as 16 bits, small numbers as bytes, the rest as half floats), and a
 ## state that hasn't changed (but for the act's clock, which the puppet runs
 ## itself) is sent again only every RESEND s.
+##
+## Defence and grabs ride in the same state: the act carries PARRIED, HELD,
+## GRAB_HOLD and CHECK (an s8, room to spare) and the move LOW_KICK,
+## HIGH_KICK and GRAB, so the puppet poses them. The STRUCK and BLOW events
+## carry the guard's outcome (GuardState: block, parry, break) and STRUCK the
+## blow's id and launch, so a client sees the parry flash, the guard
+## shattering, the spin of a roundhouse and the throw. Older peers read the
+## first fields and ignore the rest (no wire-size change).
 
 const STATE_SIZE := 24
 ## How each state value travels: f float32, a angle (u16), i small int (s8),
@@ -155,6 +163,8 @@ static func apply_state(p: SparringPartner, state: PackedFloat32Array) -> void:
 		match move if act == SparringPartner.Act.TELL or act == SparringPartner.Act.STRIKE else -1:
 			SparringPartner.Move.JAB: p._strike = p._jab_move()
 			SparringPartner.Move.HEAVY: p._strike = p._heavy_move(state[21] > 0.5)
+			SparringPartner.Move.KICK, SparringPartner.Move.LOW_KICK, SparringPartner.Move.HIGH_KICK:
+				p._strike = p._kick_move(move)
 			_: p._strike = null
 	elif absf(p._act_time - state[18]) > 0.08:
 		p._act_time = state[18]
@@ -369,14 +379,17 @@ func _send_event(p: SparringPartner, kind: int, data: Array) -> void:
 
 func _on_hit_taken(result: DamageModel.Result, p: SparringPartner) -> void:
 	var strike_from := p.opponent.global_position if p.opponent and is_instance_valid(p.opponent) else p.global_position - p.visual.global_basis.z
+	# [7] outcome, [8] how it reacted (floored, held), [9] launch up (m/s).
+	var reaction := 2 if p.act == SparringPartner.Act.HELD else (1 if p.is_floored else 0)
 	_send_event(p, Kind.STRUCK, [result.damage, result.region, result.blocked, result.ratio, result.verdict,
-		strike_from.x, strike_from.z])
+		strike_from.x, strike_from.z, result.outcome, reaction, p.velocity.y if p.velocity.y > 0.3 else 0.0])
 
 
 func _on_strike_resolved(result: DamageModel.Result, target: int, _move: int, p: SparringPartner) -> void:
 	if result == null:
 		return
-	_send_event(p, Kind.BLOW, [result.damage, result.region, result.blocked, result.ratio, result.verdict, target])
+	_send_event(p, Kind.BLOW, [result.damage, result.region, result.blocked, result.ratio, result.verdict, target,
+		result.outcome])
 
 
 func _on_bout_started(p: SparringPartner) -> void:
@@ -408,7 +421,18 @@ func on_event(kind: int, id: int, data: Array) -> void:
 			var strike := Strike.new()
 			strike.point = point
 			strike.direction = direction
+			if data.size() >= 8:
+				result.outcome = int(data[7])
+			if result.outcome == GuardState.Outcome.PARRY:
+				# Turned aside: the flash, no number.
+				if root:
+					FeelFx.parry_flash(root, point, -direction)
+				NenSfx.play(&"parry", point, 0.0)
+				return
 			p._react(strike, result)
+			if result.outcome == GuardState.Outcome.BREAK and root:
+				FeelFx.guard_shatter(root, point)
+				NenSfx.play(&"guard_break", point, 0.0)
 			_show(root, point, direction, result)
 		Kind.BLOW:
 			if data.size() < 6:
@@ -421,7 +445,18 @@ func on_event(kind: int, id: int, data: Array) -> void:
 			direction.y = 0.0
 			direction = direction.normalized() if direction.length_squared() > 1e-4 else Vector3.FORWARD
 			var point := body.global_position + Vector3.UP * float(SparringPartner.ZONE_HEIGHT.get(int(data[5]), 1.2)) - direction * 0.2
-			_show(root, point, direction, _result(data))
+			var blow := _result(data)
+			if data.size() >= 7:
+				blow.outcome = int(data[6])
+			if blow.outcome == GuardState.Outcome.PARRY:
+				if root:
+					FeelFx.parry_flash(root, point, -direction)
+				NenSfx.play(&"parry", point, 0.0)
+				return
+			if blow.outcome == GuardState.Outcome.BREAK and root:
+				FeelFx.guard_shatter(root, point)
+				NenSfx.play(&"guard_break", point, 0.0)
+			_show(root, point, direction, blow)
 		Kind.BEGUN:
 			Net.notice.emit("%s and %s bow in" % [p.display_name, host_name])
 		Kind.ENDED:

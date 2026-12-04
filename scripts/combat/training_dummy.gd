@@ -125,6 +125,8 @@ void fragment() {
 
 @export_group("Health")
 @export var max_health := 300.0
+## Mass (kg) a clean hit's strike.knockback (m/s) is applied as, on top of the impulse.
+const KNOCKBACK_MASS := 18.0
 @export var regen_per_second := 10.0
 @export var regen_delay := 2.5
 ## Seconds the nodes stay shut after being knocked down.
@@ -336,6 +338,10 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	_health_flash = 1.0
 	_flare[region] = 1.0
 	apply_impulse(strike.point, strike.direction * strike.impulse, region)
+	# A clean hit's launch (kicks, launchers, throws) rocks the post further,
+	# as if a body of KNOCKBACK_MASS took it.
+	if strike.knockback.length_squared() > 0.01:
+		apply_impulse(strike.point, strike.knockback * KNOCKBACK_MASS, region)
 	var extra := strike.caption
 	if extra == "" and strike.ko_charge > 0.0:
 		extra = "KO"

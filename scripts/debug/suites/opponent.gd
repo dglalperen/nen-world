@@ -5,8 +5,16 @@ extends RefCounted
 ## Ryu glow read with Gyo and the bout HUD, and the yield. Also measures how
 ## well the feet stay planted (IK error, slide while planted) and the fps.
 ##
-## OPPONENT_ONLY=<parts> (comma list) limits it: look, moves, react, free, yield;
-## perf (only on request) compares the fps with the partner sparring and hidden.
+## The defence part: her low kick and roundhouse, a parry of the player's
+## jab (flash, the player reeling), the player parrying hers (she reels,
+## PARRIED), a worn guard broken by a jab (shatter, GUARD BROKEN), her grab
+## and throw on the player, and the player's grab and throw on her.
+##
+## OPPONENT_ONLY=<parts> (comma list) limits it: look, moves, react, defence,
+## free, yield; perf (only on request) compares the fps with the partner
+## sparring and hidden.
+
+const FREEZE_KEY := &"autotest_freeze"
 
 var t
 var player: Player
@@ -15,6 +23,8 @@ var partner: SparringPartner
 var _results: Array = []
 var _steps := 0
 var _ended := ""
+var _player_struck: DamageModel.Result
+var _player_grabbed := 0
 
 
 func run(t_) -> void:
@@ -36,6 +46,7 @@ func run(t_) -> void:
 			Vector2(d.x, d.z).length(), rad_to_deg(angle_difference(player.visual.rotation.y, atan2(d.x, d.z))),
 			SparringPartner.ACT_NAMES[partner.act]]))
 	player.combat.struck.connect(func(target: Node, result) -> void:
+		_player_struck = result
 		t.log_line("player struck %s: %s" % [target.name, "%.1f dmg blocked=%s" % [result.damage, result.blocked] if result else "-"]))
 	partner.footwork.planted.connect(func(_s: int, _p: Vector3, _h: bool) -> void: _steps += 1)
 	partner.bout_ended.connect(func(outcome: String) -> void: _ended = outcome)
@@ -46,6 +57,8 @@ func run(t_) -> void:
 		await _moves()
 	if only == "" or "react" in only:
 		await _react()
+	if only == "" or "defence" in only:
+		await _defence()
 	if only == "" or "free" in only:
 		await _free()
 	if only == "" or "yield" in only:
@@ -201,6 +214,157 @@ func _react() -> void:
 		"%.1f -> %.1f last=%s" % [before, partner.health, AuraFlow.REGION_NAMES[hit.region] if hit else "-"])
 	await t.wait(1.0)
 	partner.profile.guard_chance = OpponentTier.profile(partner.level).guard_chance
+
+
+# --- Defence: kicks, parries, guard break, grabs and throws ---------------------------------
+
+func _freeze_shot(label: String) -> void:
+	TimeScaleCoordinator.request(FREEZE_KEY, 0.0001)
+	await t.get_tree().process_frame
+	await t.shot(label)
+	await t.get_tree().process_frame
+	TimeScaleCoordinator.release(FREEZE_KEY)
+
+
+## Her profile set for one beat of the defence part (the rest kept).
+func _tune(values: Dictionary) -> void:
+	var fresh := OpponentTier.profile(partner.level)
+	for key: String in ["guard_chance", "parry_chance", "reaction", "grab_break"]:
+		partner.profile.set(key, values.get(key, fresh.get(key)))
+
+
+func _defence() -> void:
+	await _fight_setup(OpponentTier.Level.STEADY)
+	partner.autonomous = false
+	if player.combat.has_signal(&"grabbed"):
+		player.combat.grabbed.connect(func(_target: Object) -> void: _player_grabbed += 1)
+	var Move := OpponentBrain.Move
+	var R := AuraFlow.Region
+	_tune({"guard_chance": 0.0})
+	# Her kicks: the low kick at the shin and the roundhouse at the head.
+	var first := _results.size()
+	var kicks := [[Move.LOW_KICK, R.LEFT_LEG, "low_kick"], [Move.HIGH_KICK, R.HEAD, "roundhouse"]]
+	for i in kicks.size():
+		var k: Array = kicks[i]
+		player.combat.health = player.combat.max_health
+		_face_off(1.7)
+		_frame(50.0, 3.6, -6.0)
+		await t.wait(0.5)
+		partner.throw(k[0], k[1], 0.9)
+		await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.TELL, 1.0)
+		await t.wait(partner._tell * 0.6)
+		await _freeze_shot("op5%d_%s_tell" % [i * 2, k[2]])
+		await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.STRIKE, 2.5)
+		var times: Array = OpponentMoves.KICK_TIMES[k[0]]
+		await t.wait(times[0] + times[1] * 0.9)
+		await _freeze_shot("op5%d_%s_contact" % [i * 2 + 1, k[2]])
+		await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.NONE, 3.0)
+		await t.wait(0.6)
+	var kicked := 0
+	for j in range(first, _results.size()):
+		if _results[j] != null:
+			kicked += 1
+	_check("her low kick and roundhouse land", kicked >= 2, "%d of %d" % [kicked, _results.size() - first])
+	player.combat.health = player.combat.max_health
+	await t.wait(0.8)
+
+	# She parries the player's jab: a guard raised fresh as it lands.
+	_tune({"guard_chance": 1.0, "parry_chance": 1.0, "reaction": 0.04})
+	_face_off(1.15)
+	_frame(45.0, 3.4, -6.0)
+	await t.wait(0.5)
+	_player_struck = null
+	t.press_once("attack")
+	await t.wait_until(func() -> bool: return _player_struck != null, 1.0)
+	await _freeze_shot("op60_she_parries")
+	var turned := _player_struck
+	_check("she parries the jab", turned != null and turned.outcome == GuardState.Outcome.PARRY,
+		"outcome=%s" % (GuardState.Outcome.keys()[turned.outcome] if turned else "no hit"))
+	await t.wait(0.1)
+	await _freeze_shot("op61_player_reels")
+	await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.NONE, 3.0)
+	await t.wait(1.0)
+	player.combat.health = player.combat.max_health
+
+	# The player parries hers: guard raised as her jab comes out; she reels.
+	_tune({"guard_chance": 0.0})
+	_face_off(1.6)
+	_frame(70.0, 3.4, -6.0)
+	await t.wait(0.6)
+	partner.throw(Move.JAB, R.HEAD, 0.9)
+	await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.STRIKE, 2.5)
+	Input.action_press("guard")
+	await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.PARRIED, 0.6)
+	_check("the player's parry sends her reeling", partner.act == SparringPartner.Act.PARRIED,
+		SparringPartner.ACT_NAMES[partner.act])
+	await t.wait(0.12)
+	await _freeze_shot("op62_she_reels_parried")
+	Input.action_release("guard")
+	await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.NONE, 3.0)
+	await t.wait(0.8)
+
+	# A worn guard gives: up for a while (no parry window), all but spent.
+	_face_off(1.15)
+	_frame(55.0, 3.4, -6.0)
+	await t.wait(0.4)
+	partner._raise_guard(2.5)
+	await t.wait(0.4)
+	t.press_once("attack")
+	# Spent just as the jab comes: the held guard regains a little each frame.
+	partner.guard.meter = 0.005
+	await t.wait_until(func() -> bool: return partner.last_taken != null and partner.last_taken.outcome == GuardState.Outcome.BREAK, 1.0)
+	await t.wait(0.06)
+	await _freeze_shot("op63_guard_shatters")
+	var broke := partner.last_taken
+	_check("a jab breaks a worn guard", broke != null and broke.outcome == GuardState.Outcome.BREAK and partner.guard.is_broken(partner._time),
+		"outcome=%s" % (GuardState.Outcome.keys()[broke.outcome] if broke else "-"))
+	await t.wait(0.3)
+	await _freeze_shot("op64_guard_broken_reel")
+	await t.wait(1.6)
+	partner.guard.reset()
+	player.combat.health = player.combat.max_health
+
+	# Her grab: the hands close on a still player, a beat held, the throw.
+	_face_off(1.0)
+	_frame(75.0, 3.8, -8.0)
+	await t.wait(0.6)
+	var before := _results.size()
+	partner.throw(Move.GRAB, R.TORSO, 0.9)
+	await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.GRAB_HOLD, 2.5)
+	var held := partner.act == SparringPartner.Act.GRAB_HOLD
+	await t.wait(0.12)
+	await _freeze_shot("op65_she_holds")
+	await t.wait_until(func() -> bool: return partner.act != SparringPartner.Act.GRAB_HOLD, 1.5)
+	await t.wait(0.18)
+	await _freeze_shot("op66_she_throws")
+	var thrown := false
+	for j in range(before, _results.size()):
+		if _results[j] != null and _results[j].damage > 0.0:
+			thrown = true
+	_check("her grab holds and throws", held and thrown, "held=%s thrown=%s" % [held, thrown])
+	await t.wait(0.5)
+	await _freeze_shot("op67_player_landed")
+	await t.wait(2.0)
+	player.combat.health = player.combat.max_health
+
+	# The player's grab on her: held, then thrown down.
+	_tune({"guard_chance": 0.0, "grab_break": 0.0})
+	_face_off(0.85)
+	_frame(60.0, 3.4, -8.0)
+	await t.wait(0.6)
+	_player_grabbed = 0
+	t.press_once("grab")
+	await t.wait_until(func() -> bool: return partner.act == SparringPartner.Act.HELD, 1.0)
+	var she_held := partner.act == SparringPartner.Act.HELD or _player_grabbed > 0
+	await t.wait(0.08)
+	await _freeze_shot("op68_she_is_held")
+	await t.wait_until(func() -> bool: return partner.is_floored, 1.5)
+	_check("the player's grab throws her down", she_held and partner.is_floored,
+		"held=%s floored=%s" % [she_held, partner.is_floored])
+	await t.wait(0.15)
+	await _freeze_shot("op69_she_is_thrown")
+	await t.wait(2.6)
+	_tune({})
 
 
 # --- Free sparring: footwork and the AI -------------------------------------------------------

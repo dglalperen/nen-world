@@ -508,7 +508,7 @@ func _step_training(delta: float) -> void:
 	_train_clock -= delta
 	if act == Act.NONE and _train_clock <= 0.0:
 		_train_clock = _life_rng.randf_range(0.9, 2.0)
-		var moves := [Move.JAB, Move.JAB, Move.HEAVY, Move.KICK, Move.FEINT]
+		var moves := [Move.JAB, Move.JAB, Move.HEAVY, Move.KICK, Move.FEINT, Move.LOW_KICK, Move.HIGH_KICK] if level >= OpponentTier.Level.STEADY else [Move.JAB, Move.JAB, Move.HEAVY, Move.KICK, Move.FEINT]
 		var zones := [R.HEAD, R.TORSO, R.LEFT_LEG]
 		throw(moves[_life_rng.randi() % moves.size()], zones[_life_rng.randi() % zones.size()])
 		_tell_scale_override = -1.0

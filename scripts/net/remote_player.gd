@@ -23,7 +23,11 @@ extends Node
 ## YIELD: [1 = sinks down, 0 = stood up] (NetYield).
 ## SPOT: [TrainingSpots.KINDS index, -1 = none]: the training spot they use.
 ## EMOTE: [NetEmote.Kind].
-enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD, SPOT, EMOTE }
+## PARRIED: [victim peer id]: the sender parried that player's blow; the
+## victim's machine staggers its player (PlayerCombat.on_parried).
+## GRAB_BREAK: [grabber peer id]: the sender broke out of that player's grab;
+## the grabber's machine drops its hold (PlayerCombat.on_grab_broken).
+enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD, SPOT, EMOTE, PARRIED, GRAB_BREAK }
 
 const PLAYER_SCENE := preload("res://scenes/player/player.tscn")
 const NAMEPLATE_HEIGHT := 2.12
@@ -123,7 +127,9 @@ static func capture(player: Player, seq_: int, time_ms_: float) -> NetSnapshot:
 	s.health = combat.health / maxf(combat.max_health, 1.0)
 	if combat.seq.current:
 		s.strike_kind = combat.seq.current.kind
-		s.strike_time = combat.seq.time
+		# The pose's time: a whiffed move's stretched recovery fits the
+		# move's own length, so the puppet shows the same slow return.
+		s.strike_time = combat.seq.pose_time()
 	var p := player.animator.pose
 	s.strike_aim = p.strike_aim
 	for i in NetSnapshot.POSE_KEYS.size():
@@ -154,6 +160,7 @@ static func capture(player: Player, seq_: int, time_ms_: float) -> NetSnapshot:
 	s.in_held = nen.in_active
 	s.in_strength = nen.in_strength
 	s.aim = aim_point(player)
+	s.bias = flow.bias
 	return s
 
 
@@ -517,6 +524,8 @@ func _apply_aura(s: NetSnapshot) -> void:
 	flow.ko_held = s.ko_held
 	flow.ko_charge = s.ko_charge
 	flow.ko_region = s.ko_region as AuraFlow.Region
+	flow.bias = s.bias
+	flow.target_bias = s.bias
 	var veil := nen.veil
 	if veil:
 		veil.held = s.in_held
@@ -559,6 +568,16 @@ func _update_nameplate(s: NetSnapshot) -> void:
 			_bubble.visible = false
 
 
+## The swish a strike kind makes (StrikeMove.Kind): light, rear or heavy.
+static func swish_for(kind: int) -> StringName:
+	match kind:
+		StrikeMove.Kind.JAB, StrikeMove.Kind.LOW_KICK, StrikeMove.Kind.AIR, StrikeMove.Kind.GRAB:
+			return &"swish_jab"
+		StrikeMove.Kind.CROSS, StrikeMove.Kind.HOOK, StrikeMove.Kind.ROUNDHOUSE, StrikeMove.Kind.DASH:
+			return &"swish_cross"
+	return &"swish_ko"
+
+
 func _move_for(kind: int) -> StrikeMove:
 	return player.combat.seq.move_of_kind(kind)
 
@@ -582,8 +601,16 @@ func _fire(kind: int, data: Array) -> void:
 			NenSfx.play(&"ren_burst", player, NenSfx.strength_db(strength, 8.0), 1.06 - 0.1 * strength)
 		Event.STRIKE:
 			var kind_: int = int(data[0]) if data.size() > 0 else 0
-			var sound: StringName = [&"swish_jab", &"swish_cross", &"swish_ko"][clampi(kind_, 0, 2)]
-			NenSfx.play(sound, player)
+			NenSfx.play(swish_for(kind_), player)
+		Event.PARRIED, Event.GRAB_BREAK:
+			var victim := int(data[0]) if data.size() > 0 else 0
+			var local: Player = Net.local_player()
+			if local == null or victim != Net.my_id():
+				return
+			if kind == Event.PARRIED:
+				local.combat.on_parried(player)
+			else:
+				local.combat.on_grab_broken(player)
 		Event.KO_SPENT:
 			var charge := float(data[0]) if data.size() > 0 else 1.0
 			# KoVisual's release; NenController also books the cost on the

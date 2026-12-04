@@ -6,7 +6,8 @@ extends RefCounted
 ## stone reaches a puppet's NetHurtbox) and sends it (`_hit`) to the struck
 ## player's machine, which resolves it against that player's real aura,
 ## guard, Ryu, Ken and Nen shield (PlayerCombat.receive_strike): defence is
-## always decided by the defender. The defender then shows it and tells
+## always decided by the defender (parry window, guard wear and break, grab
+## break-outs: GuardState and Grapple there). The defender then shows it and tells
 ## everyone what came of it (`_hit_result`) for damage numbers and hit sparks.
 ## The attacker feels the hit at once (hit-stop, shake, spark) from the
 ## result the puppet's replicated aura predicts, exactly as on a dummy.
@@ -49,10 +50,14 @@ var _history: Array = []
 
 func install() -> void:
 	PlayerCombat.remote_strike_hook = _on_remote_strike
+	PlayerCombat.remote_parry_hook = _on_local_parry
+	PlayerCombat.remote_grab_break_hook = _on_local_grab_break
 
 
 func uninstall() -> void:
 	PlayerCombat.remote_strike_hook = Callable()
+	PlayerCombat.remote_parry_hook = Callable()
+	PlayerCombat.remote_grab_break_hook = Callable()
 	if _yield and is_instance_valid(_yield):
 		_yield.stop()
 	_yield = null
@@ -70,8 +75,11 @@ static func predict(puppet: Player, strike: Strike) -> DamageModel.Result:
 	var region := combat.region_at(strike.point)
 	var blocked := false
 	var forward := puppet.visual.global_basis.z
-	if combat.guarding and not combat.striking and forward.dot(-strike.direction) > 0.3 \
-			and region != R.LEFT_LEG and region != R.RIGHT_LEG:
+	var leg_shot := region == R.LEFT_LEG or region == R.RIGHT_LEG
+	# A parry can't be predicted (its timing is the defender's): a raised
+	# guard reads as a block until the defender's verdict comes back.
+	if combat.guarding and not combat.striking and not strike.unblockable and forward.dot(-strike.direction) > 0.3 \
+			and (not leg_shot or strike.kind == &"kick"):
 		blocked = true
 		region = PlayerCombat.GUARD_REGION
 	var effects := NenEffects.find(puppet)
@@ -79,7 +87,23 @@ static func predict(puppet: Player, strike: Strike) -> DamageModel.Result:
 	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density,
 		puppet.nen.density(region) * defence, strike.strength, blocked)
 	result.region = region
+	result.outcome = GuardState.Outcome.BLOCK if blocked else GuardState.Outcome.HIT
 	return result
+
+
+## The local player parried a blow from another player's puppet: that
+## player's machine staggers them (RemotePlayer.Event.PARRIED).
+func _on_local_parry(attacker: Node3D) -> void:
+	var ref: Array = Net.ref_of(attacker)
+	if Net.online and ref[0] == NetRef.PLAYER and ref[1] != Net.my_id():
+		Net.send_event(RemotePlayer.Event.PARRIED, [ref[1]])
+
+
+## The local player broke out of another player's grab (Event.GRAB_BREAK).
+func _on_local_grab_break(grabber: Object) -> void:
+	var ref: Array = Net.ref_of(grabber as Node)
+	if Net.online and ref[0] == NetRef.PLAYER and ref[1] != Net.my_id():
+		Net.send_event(RemotePlayer.Event.GRAB_BREAK, [ref[1]])
 
 
 ## PlayerCombat.remote_strike_hook: a blow on a puppet on this machine.
@@ -166,6 +190,11 @@ func on_hit(attacker_type: int, attacker_id: int, bytes: PackedByteArray, captio
 	var attacker: Node3D = Net.node_of(attacker_type, attacker_id)
 	var frame := NetHit.frame_of(local.global_position, local.visual.rotation.y)
 	var strike := hit.to_strike(frame, attacker)
+	# The move kind rides with the hit: the receiver contract (kick, grab,
+	# guard wear, unblockable, knockback) comes from the same move here.
+	strike.move = local.combat.seq.move_of_kind(hit.move_kind)
+	strike.take_contract(strike.move)
+	strike.counter = attacker_type == NetRef.PLAYER and caption == "COUNTER"
 	var result := local.combat.receive_strike(strike)
 	hits_taken += 1
 	# The shove rides on NenEffects so walking doesn't cancel it at once.

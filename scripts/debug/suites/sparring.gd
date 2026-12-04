@@ -44,6 +44,8 @@ func run(test: Node) -> void:
 	await t.shot("sp03_swing")
 	await t.wait(0.4)
 	t.log_line("open: health %.1f -> %.1f" % [health_before, player.combat.health])
+	var open_loss := health_before - player.combat.health
+	_check("an open counter lands", open_loss > 0.0, "%.1f" % open_loss)
 
 	# Guarded: raise the guard during the next wind-up.
 	await t.wait_until(func() -> bool: return dummy._spar == dummy.Spar.WINDUP, 5.0)
@@ -56,6 +58,9 @@ func run(test: Node) -> void:
 	await t.wait(0.4)
 	Input.action_release("guard")
 	t.log_line("guarded: health %.1f -> %.1f" % [health_before, player.combat.health])
+	var last: DamageModel.Result = _results.back() if not _results.is_empty() else null
+	_check("the guard takes the counter", last != null and last.blocked and health_before - player.combat.health < open_loss,
+		"outcome=%s" % (GuardState.Outcome.keys()[last.outcome] if last else "-"))
 
 	# Out of reach: it swings at air.
 	await t.wait_until(func() -> bool: return dummy._spar == dummy.Spar.WINDUP, 5.0)
@@ -64,3 +69,9 @@ func run(test: Node) -> void:
 	dummy.stop_sparring()
 	t.log_line("sparring=%s results=%d" % [dummy.sparring, _results.size()])
 	await t.wait(0.3)
+
+
+func _check(label: String, ok: bool, detail := "") -> void:
+	t.log_line("%s %s  %s" % ["PASS" if ok else "FAIL", label, detail])
+	if not ok:
+		push_error("[sparring] check failed: " + label)
