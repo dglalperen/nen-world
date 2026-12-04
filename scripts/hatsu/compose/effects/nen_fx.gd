@@ -471,6 +471,26 @@ static func sound(id: StringName, where: Variant = null, volume_offset := 0.0, p
 		sfx.call(&"play", id, where, volume_offset, pitch)
 
 
+static var _hatsu_sfx: Script
+
+
+## HatsuSfx.<method>(args...) (effects, their loops), loaded like NenSfx.
+## Skipped for a Node3D `where` that is out of the world.
+static func hatsu(method: StringName, args: Array) -> void:
+	if _sfx_script() == null:
+		return
+	if _hatsu_sfx == null:
+		_hatsu_sfx = load("res://scripts/audio/hatsu/hatsu_sfx.gd")
+	_hatsu_sfx.callv(method, args)
+
+
+## Gives a Nen user who isn't a Player its aura's voice on the body
+## (AuraVoice.attach), when the game's audio is there.
+static func aura_voice(body: Node3D) -> void:
+	if body != null and _sfx_script() != null:
+		load("res://scripts/audio/nen/aura_voice.gd").call(&"attach", body)
+
+
 ## NenSfx.strike_landed.
 static func strike_sound(strike: Strike, result: DamageModel.Result, power: float) -> void:
 	var sfx := _sfx_script()

@@ -236,7 +236,7 @@ func receive_strike(strike: Strike) -> DamageModel.Result:
 	var effects := NenEffects.find(_player)
 	var defence := effects.defence_scale() if effects else 1.0
 	if effects:
-		effects.notify_struck()
+		effects.notify_struck(strike)
 	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, _nen.density(region) * defence,
 		strike.strength, blocked)
 	result.region = region

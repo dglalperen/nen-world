@@ -24,6 +24,8 @@ const MOVE_NAMES := ["jab", "heavy", "kick", "feint"]
 const ACTION_NAMES := ["hold", "circle", "approach", "retreat", "attack", "gyo", "hatsu"]
 const LINE := &"line"
 const COCOON := &"cocoon"
+## A move for up close (a wanderer's field round the body; Tsumugi has none).
+const CLOSE := &"close"
 ## Target zones it chooses between (legs read as the lead leg).
 const ZONES := [R.HEAD, R.TORSO, R.LEFT_LEG]
 
@@ -274,6 +276,12 @@ func choose_hatsu(seen: Seen, me: Own) -> StringName:
 		var chance := 0.06 + 0.45 * habit(&"rushes") + (0.2 if seen.pressing else 0.0)
 		if rng.randf() < chance:
 			return COCOON
+	if CLOSE in me.hatsu_ready and seen.distance < profile.reach + 0.9:
+		var chance := profile.hatsu_chance + (0.2 if seen.pressing else 0.0) + 0.25 * habit(&"rushes")
+		if seen.guarding:
+			chance += 0.1 # A field doesn't care about forearms.
+		if rng.randf() < chance:
+			return CLOSE
 	return &""
 
 

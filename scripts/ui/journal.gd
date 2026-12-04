@@ -15,6 +15,9 @@ extends CanvasLayer
 ##   input or a click opens it: to review a sealed one, or in free training
 ##   to design one. In story mode only Oboro's trial writes it.
 ##
+## - Encountered (left / right arrows): the wanderers met in the valley,
+##   what Gyo showed of them and how the bouts went (WandererJournalPage).
+##
 ## Pauses the game like the settings menu (PROCESS_MODE_ALWAYS, blurred
 ## backdrop). Created once under the root by the player's NenController.
 
@@ -73,6 +76,12 @@ var _brush_font := SystemFont.new()
 var _serif := SystemFont.new()
 var _serif_italic := SystemFont.new()
 var _serif_bold := SystemFont.new()
+## The Encountered spread is showing, and who is chosen on it.
+var _encounters := false
+var _encounter_pick := 0
+## The Hatsu spread is showing (round 3: JournalHatsuPage, move mastery).
+## ← → turn training -> Hatsu (if there is a composed one) -> encountered.
+var _hatsu_spread := false
 
 
 func _ready() -> void:
@@ -113,6 +122,43 @@ func _input(event: InputEvent) -> void:
 	elif _open and (event.is_action_pressed("ui_cancel") or event.is_action_pressed("menu")):
 		close()
 		get_viewport().set_input_as_handled()
+	elif _open and (event.is_action_pressed("ui_right") or event.is_action_pressed("ui_left")):
+		_turn_spread(1 if event.is_action_pressed("ui_right") else -1)
+		get_viewport().set_input_as_handled()
+	elif _open and _encounters and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
+		_encounter_pick = maxi(0, _encounter_pick + (1 if event.is_action_pressed("ui_down") else -1))
+		get_viewport().set_input_as_handled()
+
+
+## Turns to the Encountered spread (or back to the training journal).
+func show_encounters(on: bool) -> void:
+	_encounters = on
+	_hatsu_spread = false
+	_encounter_pick = 0
+	_ink_in = 0.0
+
+
+## Turns to the Hatsu spread (JournalHatsuPage), or back.
+func show_hatsu(on: bool) -> void:
+	_encounters = false
+	_hatsu_spread = on and JournalHatsuPage.available(_nen())
+	_ink_in = 0.0
+
+
+## ← →: training, Hatsu (when there is a composed one), encountered, round.
+func _turn_spread(step: int) -> void:
+	var spreads: Array[StringName] = [&"training"]
+	if JournalHatsuPage.available(_nen()):
+		spreads.append(&"hatsu")
+	spreads.append(&"encountered")
+	var now := &"encountered" if _encounters else (&"hatsu" if _hatsu_spread else &"training")
+	var next := spreads[posmod(spreads.find(now) + step, spreads.size())]
+	if next == &"encountered":
+		show_encounters(true)
+	elif next == &"hatsu":
+		show_hatsu(true)
+	else:
+		show_encounters(false)
 
 
 func _process(delta: float) -> void:
@@ -228,9 +274,21 @@ func _draw_pages() -> void:
 	if nen == null:
 		return
 	var progress := nen.progress
+	if _encounters:
+		_encounter_pick = mini(_encounter_pick, maxi(0, WandererLog.shared().entries.size() - 1))
+		WandererJournalPage.draw(self, _encounter_pick)
+		_page.draw_string(_serif_italic, Vector2(0, BOOK_SIZE.y - 18), "%s  close" % Settings.hint(&"journal", "Tab"),
+			HORIZONTAL_ALIGNMENT_RIGHT, BOOK_SIZE.x - 36, 13, Color(INK_FAINT, 0.9))
+		return
+	if _hatsu_spread and JournalHatsuPage.available(nen):
+		JournalHatsuPage.draw(self, nen)
+		_page.draw_string(_serif_italic, Vector2(0, BOOK_SIZE.y - 18), "← →  turn   ·   %s  close" % Settings.hint(&"journal", "Tab"),
+			HORIZONTAL_ALIGNMENT_RIGHT, BOOK_SIZE.x - 36, 13, Color(INK_FAINT, 0.9))
+		return
 	_draw_left(nen, progress)
 	_draw_right(nen, progress)
-	var hint := "%s  close" % Settings.hint(&"journal", "Tab")
+	var hint := ("← →  your Hatsu · encountered   ·   %s  close" if JournalHatsuPage.available(nen) else "← →  encountered   ·   %s  close") \
+		% Settings.hint(&"journal", "Tab")
 	_page.draw_string(_serif_italic, Vector2(0, BOOK_SIZE.y - 18), hint, HORIZONTAL_ALIGNMENT_RIGHT, BOOK_SIZE.x - 36, 13,
 		Color(INK_FAINT, 0.9))
 
@@ -331,8 +389,11 @@ func _draw_type(nen: NenController, at: Vector2) -> void:
 		_page.draw_polyline(grid, Color(INK, 0.25 if level < 1.0 else 0.6), 1.0, true)
 	var shape := PackedVector2Array()
 	for i in 6:
-		shape.append(_hex(centre, i, radius * NenType.affinity(own, i) * _ease(_ink_in)))
-	_page.draw_colored_polygon(shape, Color(INK, 0.16))
+		# A floor keeps the hexagon a real polygon while it inks in (and for a
+		# zero affinity): collapsed points can't be triangulated.
+		shape.append(_hex(centre, i, maxf(radius * NenType.affinity(own, i) * _ease(_ink_in), 1.5)))
+	if _ease(_ink_in) > 0.02:
+		_page.draw_colored_polygon(shape, Color(INK, 0.16))
 	var outline := shape.duplicate()
 	outline.append(shape[0])
 	_page.draw_polyline(outline, Color(INK, 0.85), 2.0, true)

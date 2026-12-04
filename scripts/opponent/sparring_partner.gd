@@ -239,12 +239,20 @@ var _their_in := false
 var _their_gyo := false
 var _watched_hatsu: Object
 var _field_away := Vector3.ZERO
+## Who it is, for the HUD, the card and the banners. Wanderers (Wanderer, a
+## subclass) set their own before entering the tree; Tsumugi keeps hers.
+var display_name := NAME
+var display_kanji := KANJI
+var pronoun := "she"
+## Joins "sparring_partner" (the trials and the dummies look for Tsumugi there).
+var joins_partner_group := true
 
 const P_LOCOMOTION := &"parameters/locomotion/blend_position"
 
 
 func _ready() -> void:
-	add_to_group("sparring_partner")
+	if joins_partner_group:
+		add_to_group("sparring_partner")
 	add_to_group("strike_target")
 	add_to_group("nen_user")
 	add_to_group("in_hidden")
@@ -278,7 +286,7 @@ func _ready() -> void:
 	animator.pose = pose
 	camera_rig.user = self
 	_dress()
-	hatsu = OpponentHatsu.new()
+	hatsu = _make_hatsu()
 	hatsu.name = "Hatsu"
 	add_child(hatsu)
 	hatsu.contact_made.connect(_on_silk_contact)
@@ -300,10 +308,20 @@ func _ready() -> void:
 	place(home if home != Vector3.ZERO else global_position, home_yaw)
 
 
+## Its fighting habits for a level (a subclass may season them).
+func _make_profile(for_level: int) -> OpponentTier.Profile:
+	return OpponentTier.profile(for_level)
+
+
+## Its Hatsu driver (Tsumugi's Raw Silk; a subclass brings its own design).
+func _make_hatsu() -> OpponentHatsu:
+	return OpponentHatsu.new()
+
+
 ## Sets the partner's training (OpponentTier.Level) and resets its aura.
 func set_level(new_level: int) -> void:
 	level = clampi(new_level, 0, OpponentTier.Level.ADEPT) as OpponentTier.Level
-	profile = OpponentTier.profile(level)
+	profile = _make_profile(level)
 	brain = OpponentBrain.new(profile)
 	stats = profile.stats
 	aura = AuraState.new(stats)
@@ -469,17 +487,8 @@ func end_bout(outcome: String) -> void:
 	else:
 		bouts_lost += 1
 	hud.show_bout(false)
-	if outcome == "yielded" and level < OpponentTier.Level.ADEPT:
-		var before := level
-		set_level(level + 1)
-		health = 1.0 # Climbs back up as it recovers.
-		card["tier"] = [before, level]
-		var learnt: Array[String] = []
-		for move_id in OpponentHatsu.ids_for(level):
-			if not move_id in OpponentHatsu.ids_for(before):
-				learnt.append(OpponentHatsu.MOVE_IDS[move_id])
-		card["unlocked"] = learnt
-		barks.say(&"tier_up", true)
+	if outcome == "yielded":
+		_on_yielded(card)
 	last_card = card
 	if outcome != "abandoned":
 		hud.show_card(card)
@@ -490,6 +499,22 @@ func end_bout(outcome: String) -> void:
 		return
 	opponent = null
 	_walk_home()
+
+
+## It gave the bout: Tsumugi trains up a level (and her Hatsu may grow).
+func _on_yielded(card: Dictionary) -> void:
+	if level >= OpponentTier.Level.ADEPT:
+		return
+	var before := level
+	set_level(level + 1)
+	health = 1.0 # Climbs back up as it recovers.
+	card["tier"] = [before, level]
+	var learnt: Array[String] = []
+	for move_id in OpponentHatsu.ids_for(level):
+		if not move_id in OpponentHatsu.ids_for(before):
+			learnt.append(OpponentHatsu.MOVE_IDS[move_id])
+	card["unlocked"] = learnt
+	barks.say(&"tier_up", true)
 
 
 ## Trials: holds the partner at `spot`, squared up to `who`, in its stance,
@@ -1004,7 +1029,7 @@ func _step_act(delta: float) -> void:
 		Act.HATSU_TELL:
 			_tell_u = clampf(_act_time / maxf(_tell, 0.05), 0.0, 1.0)
 			hatsu.set_spin(_tell_u if _hatsu_id == LINE else 0.0)
-			barks.call_name(OpponentHatsu.MOVE_IDS.get(_hatsu_id, ""), _tell_u)
+			barks.call_name(hatsu.move_name(_hatsu_id), _tell_u)
 			if _tell_u >= 1.0:
 				_hatsu_go()
 		Act.HATSU:
@@ -1355,7 +1380,7 @@ func _own() -> OpponentBrain.Own:
 	own.since_hatsu = _since_hatsu
 	own.bout_time = bout_time
 	if hatsu:
-		for id: StringName in [LINE, COCOON]:
+		for id: StringName in [LINE, COCOON, OpponentHatsu.CLOSE]:
 			if hatsu.ready_to(id):
 				own.hatsu_ready.append(id)
 		own.cocoon_armed = hatsu.is_armed(COCOON)
@@ -1435,7 +1460,7 @@ func _hatsu_done() -> void:
 func _on_silk_contact(contact: HatsuContact, index: int) -> void:
 	if contact == null or contact.target != opponent or not contact.first:
 		return
-	var id: StringName = OpponentHatsu.ids_for(level)[index] if index < OpponentHatsu.ids_for(level).size() else &""
+	var id: StringName = hatsu.id_at(index)
 	if id == LINE and act == Act.HATSU and not _line_landed:
 		_line_landed = true
 		var guarded := hatsu.last_resist < 0.9
@@ -1651,13 +1676,13 @@ func make_card(outcome: String) -> Dictionary:
 	match outcome:
 		"yielded":
 			kanji = "勝"
-			title = "%s yields" % NAME
+			title = "%s yields" % display_name
 		"stopped":
 			kanji = "止"
-			title = "%s stops it: you are spent" % NAME
+			title = "%s stops it: you are spent" % display_name
 		"time":
 			kanji = "時"
-			title = "Time: you led" if you > her else ("Time: she led" if her > you else "Time: even")
+			title = "Time: you led" if you > her else ("Time: %s led" % pronoun if her > you else "Time: even")
 		_:
 			kanji = "止"
 			title = "Bout over"
@@ -1665,7 +1690,9 @@ func make_card(outcome: String) -> Dictionary:
 		"outcome": outcome, "kanji": kanji, "title": title,
 		"time": bout_time, "level": level,
 		"notes": notebook.notes(3),
-		"ability": OpponentHatsu.ABILITY if hatsu and hatsu.has_moves() else "",
+		"ability": hatsu.ability_name() if hatsu and hatsu.has_moves() else "",
+		"ability_kanji": hatsu.ability_kanji() if hatsu else "",
+		"name": display_name, "pronoun": pronoun,
 		"tier": [], "unlocked": [],
 	}
 
@@ -1687,7 +1714,7 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	result.region = region
 	last_taken = result
 	if fx:
-		fx.notify_struck()
+		fx.notify_struck(strike)
 	if phase != Phase.YIELDING:
 		health = maxf(0.0, health - result.damage)
 	# Cocoon lying in wait answers the blow.
@@ -1778,7 +1805,7 @@ func _yield() -> void:
 	flow.gyo = false
 	_set_goal({"guard": 0.0})
 	hatsu.cancel()
-	hud.banner("参った", "%s yields" % NAME)
+	hud.banner("参った", "%s yields" % display_name)
 	barks.say(&"yield", true)
 	print("[partner] yields at %.0f/%.0f" % [health, profile.max_health])
 	# Two steps back, hands coming down.
@@ -1841,8 +1868,9 @@ func _step_body(delta: float) -> void:
 	_goal.tell_heavy = 1.0 if telling and (_move == Move.HEAVY or _move == Move.FEINT) else 0.0
 	_goal.tell_kick = 1.0 if telling and _move == Move.KICK else 0.0
 	_goal.guard = 1.0 if act == Act.GUARD else 0.0
-	_goal.spin = 1.0 if act == Act.HATSU_TELL and _hatsu_id == LINE else 0.0
-	_goal.cocoon = 1.0 if act == Act.HATSU_TELL and _hatsu_id == COCOON else 0.0
+	var tell_pose := _hatsu_tell_pose(_hatsu_id) if act == Act.HATSU_TELL else &""
+	_goal.spin = 1.0 if tell_pose == &"spin" else 0.0
+	_goal.cocoon = 1.0 if tell_pose == &"cocoon" else 0.0
 	_burst_free = move_toward(_burst_free, 0.0, delta * 2.2)
 	var kicking := act == Act.STRIKE and _move == Move.KICK
 	_goal.kick = 1.0 if kicking else 0.0
@@ -1938,6 +1966,16 @@ func _step_body(delta: float) -> void:
 	# Kneeling lowers the whole body onto the heels, as for the mentor.
 	model.position.y = -StoryPoses.SEIZA_DROP * _smooth(_w.seiza)
 	_update_tails(delta)
+
+
+## The body's tell while a move's name is said: &"spin" (a filament drawn
+## between the hands), &"cocoon" (wraps crossed, gathering in) or &"" (none).
+func _hatsu_tell_pose(id: StringName) -> StringName:
+	if id == LINE:
+		return &"spin"
+	if id == COCOON:
+		return &"cocoon"
+	return &""
 
 
 func _overlay(p: ProceduralPose, _delta: float) -> void:
@@ -2083,7 +2121,11 @@ func _update_prompt() -> void:
 	if _prompt:
 		_prompt.visible = show
 		if show:
-			_prompt.text = "%s  bow in · %s (%s)" % [Settings.hint(&"interact"), NAME, OpponentTier.NAMES[level]]
+			_prompt.text = _prompt_text()
+
+
+func _prompt_text() -> String:
+	return "%s  bow in · %s (%s)" % [Settings.hint(&"interact"), display_name, OpponentTier.NAMES[level]]
 
 
 func _can_offer() -> bool:

@@ -174,6 +174,8 @@ func start_free_training() -> void:
 	ui.fade_target = 0.0
 	release_camera()
 	free_player()
+	if not Progress.autotest:
+		WorldTime.release()
 	_show_hud(true, true)
 	if station:
 		station.story_locked = false
@@ -231,6 +233,7 @@ func _run(from: int) -> void:
 		save_story()
 		print("[story] beat ", BEAT_NAMES[b], " | ", temperament.describe())
 		beat_started.emit(b)
+		_hold_story_hour(b)
 		match b:
 			Beat.ARRIVE: await _beat_arrive()
 			Beat.MEET: await _beat_meet()
@@ -242,6 +245,24 @@ func _run(from: int) -> void:
 			Beat.GYO: await StoryTrialGyo.new().run(self)
 			Beat.TRIALS: await _beat_trials()
 		_resumed = false
+
+
+## The day moves with the apprenticeship: morning at the gate, noon for the
+## first lessons, late afternoon for the divination and golden light for Gyo.
+## From the trials on the clock is the player's again (settings).
+const BEAT_HOURS := {
+	Beat.ARRIVE: 7.4, Beat.MEET: 7.8, Beat.AWAKEN: 8.6, Beat.SEE: 10.5,
+	Beat.ZETSU: 11.5, Beat.REN: 12.5, Beat.DIVINATION: 15.5, Beat.GYO: 17.6,
+}
+
+
+func _hold_story_hour(b: int) -> void:
+	if Progress.autotest:
+		return
+	if BEAT_HOURS.has(b):
+		WorldTime.hold(BEAT_HOURS[b], 0.0 if b == Beat.ARRIVE or resumed() else 20.0)
+	else:
+		WorldTime.release()
 
 
 func save_story() -> void:
@@ -329,6 +350,7 @@ func _beat_meet() -> void:
 	else:
 		await say("Hm. Straight through the gate and straight to me. Most people at least look at the view.")
 	await say("I'm Oboro. I teach the thing nobody in this valley can see.")
+	await say(AppearanceStore.current().mentor_remark())
 	var why := await ask("So. Why did you come all the way out here?", [
 		"To get stronger.",
 		"To understand how it works.",
@@ -545,6 +567,7 @@ func _beat_trials() -> void:
 		mentor.place(GYO_MENTOR, 0.0)
 	else:
 		await say("That's the foundation. Everything else, one thing at a time. Come and ask me when you think you're ready for more.")
+		await say("Between trials, the valley teaches too. The stone by the pond for breath. The falls up the stream for Ten. The boulders past the dojo for Ren. The candles at the shrine for a fine hand.")
 	finished_onboarding.emit()
 	ui.objective = "Ask Oboro for your next trial"
 	var id := _run_id
@@ -660,6 +683,42 @@ func bark(text: String, seconds := 3.2) -> void:
 	ui.dialogue.auto_advance = -1.0
 	ui.dialogue.show_line(StoryMentor.NAME, StoryMentor.KANJI, text)
 	_bark_left = seconds
+
+
+## A wanderer's bout ended (scripts/wanderers/wanderer.gd). `info`: name,
+## full_name, archetype, level (0 Novice .. 2 Adept), outcome ("yielded" =
+## they gave the bout, "stopped" = the player was spent, "time"), type,
+## ability. Oboro remarks on it when near and nothing else is being said.
+func on_wanderer_bout(info: Dictionary) -> void:
+	if mentor == null or player == null or _locked > 0 or has_meta("lesson") or ui == null:
+		return
+	if ui.dialogue.showing or _flat_distance(mentor.global_position, player.global_position) > 40.0:
+		return
+	var who := str(info.get("name", "them"))
+	var level := int(info.get("level", 0))
+	var ability := str(info.get("ability", ""))
+	var lines: Array[String] = []
+	match str(info.get("outcome", "")):
+		"yielded":
+			if level >= 2:
+				lines = ["%s gave the bout to you. People walk a long way to say they've done that." % who,
+					"An Adept bowed out first. Don't let it go to your head; let it go to your Ryu."]
+			elif level == 1:
+				lines = ["%s yielded. You read their aura before they used it. Good." % who,
+					"A clean win. Now remember what it cost you."]
+			else:
+				lines = ["%s was still learning. So are you; be kind about it." % who]
+		"stopped":
+			lines = ["You emptied yourself against %s. Rest, then think about where the aura went." % who,
+				"Losing to a stranger teaches faster than winning against me."]
+			if not ability.is_empty():
+				lines.append("%s. Hm. Next time watch it with Gyo before you walk into it." % ability)
+		"time":
+			lines = ["Neither of you gave ground. That's a bout worth remembering.",
+				"%s will remember you, too." % who]
+	if lines.is_empty():
+		return
+	bark(lines.pick_random(), 4.5)
 
 
 # --- Player control -----------------------------------------------------------------

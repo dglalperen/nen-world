@@ -329,7 +329,7 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	result.region = region
 	last_result = result
 	if fx:
-		fx.notify_struck()
+		fx.notify_struck(strike)
 	if not is_down:
 		health = maxf(0.0, health - result.damage)
 	_regen_wait = regen_delay

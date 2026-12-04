@@ -22,6 +22,13 @@ extends Node3D
 ## through NenSfx, which also hosts the hooks other scripts call.
 ##
 ## Levels: loops are mastered to the same loudness; `base_db` below is the mix.
+##
+## Positional mode (`positional`, set before the node enters the tree): for
+## a body that is not the listener's own (a remote player's puppet). Every
+## loop becomes 3D on the body, one-shots play on the body, and what only
+## the local player has is left out: Foresight on the buses, En pings and
+## Gyo reveals (the listener's own senses), strike swishes, hurt and the Ren
+## burst (the puppet's driver plays those from the owner's events).
 
 const LOOPS := "res://assets/audio/nen/loops/"
 const R := AuraFlow.Region
@@ -33,6 +40,10 @@ const PING_GAP := 0.07
 
 var player: Player
 var nen: NenController
+## 3D on the body instead of "my own body" (remote players). Local: false.
+var positional := false
+## Where positional loops sit (the chest).
+var _body_anchor: Node3D
 
 var _ten: AuraLoop
 var _leak: AuraLoop
@@ -75,7 +86,13 @@ var max_voices := 0
 func _ready() -> void:
 	player = get_parent() as Player
 	nen = player.get_node(^"Nen") as NenController
-	NenBuses.setup()
+	if positional:
+		_body_anchor = Node3D.new()
+		_body_anchor.name = "AuraVoiceAnchor"
+		_body_anchor.position = Vector3.UP * 1.1
+		add_child(_body_anchor)
+	else:
+		NenBuses.setup()
 	var settings := get_node_or_null(^"/root/Settings")
 	NenSfx.log_enabled = settings != null and settings.get(&"autotest") == true
 	_ten = _loop("ten_hum.ogg", -8.0)
@@ -106,11 +123,22 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	NenBuses.set_foresight(0.0)
+	if not positional:
+		NenBuses.set_foresight(0.0)
 
 
 func _loop(file: String, base_db: float) -> AuraLoop:
-	return AuraLoop.create(self, LOOPS + file, &"Nen", base_db)
+	if not positional:
+		return AuraLoop.create(self, LOOPS + file, &"Nen", base_db)
+	var loop := AuraLoop.create(self, LOOPS + file, &"Nen", base_db, true, 3.5, 35.0)
+	loop.anchor = _body_anchor
+	return loop
+
+
+## Where a one-shot of this body plays: its own (non-positional) for the
+## local player, on the body for a puppet.
+func _where() -> Variant:
+	return player if positional else null
 
 
 func _connect() -> void:
@@ -119,6 +147,8 @@ func _connect() -> void:
 	_connected = true
 	nen.aura.mode_changed.connect(_on_mode_changed)
 	nen.aura.exhausted.connect(_on_exhausted)
+	if positional:
+		return # Ren burst, swishes and hurt come from the puppet's driver.
 	nen.ren_burst.connect(_on_ren_burst)
 	if player.combat:
 		player.combat.strike_started.connect(_on_strike_started)
@@ -130,7 +160,8 @@ func _process(delta: float) -> void:
 		return
 	if not _connected:
 		_connect()
-	NenSfx.tick(delta)
+	if not positional:
+		NenSfx.tick(delta)
 	var aura := nen.aura
 	var flow := nen.flow
 	var intensity := aura.intensity
@@ -157,25 +188,28 @@ func _process(delta: float) -> void:
 	# Gyo, En, Ko.
 	_gyo.drive(flow.gyo_strength, 1.0)
 	if flow.gyo and not _was_gyo:
-		NenSfx.play(&"gyo_on")
+		NenSfx.play(&"gyo_on", _where())
 	elif not flow.gyo and _was_gyo and flow.gyo_strength > 0.2:
-		NenSfx.play(&"gyo_off")
+		NenSfx.play(&"gyo_off", _where())
 	_was_gyo = flow.gyo
 	var en_ratio := clampf(flow.en_radius / maxf(flow.stats.en_max_radius, 0.1), 0.0, 1.0)
 	_en.drive(smoothstep(0.0, 0.12, en_ratio) * (0.55 + 0.45 * en_ratio), 1.15 - 0.3 * en_ratio)
 	if flow.en_held and not _was_en and nen.techniques_available:
-		NenSfx.play(&"en_open")
+		NenSfx.play(&"en_open", _where())
 	_was_en = flow.en_held
 	_step_ko(flow.ko_charge)
 	_step_ryu()
 	_step_hatsu(delta)
-	_step_foresight()
-	_step_en_sense(delta)
-	_step_reveals(delta)
+	if not positional:
+		_step_foresight()
+		_step_en_sense(delta)
+		_step_reveals(delta)
 	_count_voices()
 
 
 func _physics_process(_delta: float) -> void:
+	if positional:
+		return
 	var combat := player.combat if player else null
 	if combat == null:
 		return
@@ -205,25 +239,25 @@ func _on_mode_changed(previous: AuraState.Mode, current: AuraState.Mode) -> void
 	match current:
 		M.ZETSU:
 			if not aura.is_exhausted:
-				NenSfx.play(&"zetsu_close")
+				NenSfx.play(&"zetsu_close", _where())
 		M.TEN:
 			if previous == M.ZETSU:
 				if _exhausted:
 					_exhausted = false
-					NenSfx.play(&"recover")
+					NenSfx.play(&"recover", _where())
 				else:
-					NenSfx.play(&"zetsu_open")
+					NenSfx.play(&"zetsu_open", _where())
 			elif previous == M.LEAK:
-				NenSfx.play(&"leak_gather")
+				NenSfx.play(&"leak_gather", _where())
 			elif previous == M.REN:
-				NenSfx.play(&"ren_release", null, NenSfx.strength_db(aura.ren_power, 10.0))
+				NenSfx.play(&"ren_release", _where(), NenSfx.strength_db(aura.ren_power, 10.0))
 		M.LEAK:
-			NenSfx.play(&"leak_start")
+			NenSfx.play(&"leak_start", _where())
 
 
 func _on_exhausted() -> void:
 	_exhausted = true
-	NenSfx.play(&"exhaust")
+	NenSfx.play(&"exhaust", _where())
 	# The hum gutters out with the exhaust sound rather than gliding away.
 	_ten.drive(0.0)
 	_ren_low.drive(0.0)
@@ -305,7 +339,8 @@ func _step_hatsu(_delta: float) -> void:
 			T.ENHANCER:
 				surge = _num(h, &"surge") * h.power()
 			T.EMITTER:
-				if int(_num(h, &"_state", -1.0)) == 1: # GATHERING
+				# A composed Hatsu's charge is HatsuSfx's (any category).
+				if int(_num(h, &"_state", -1.0)) == 1 and not h.has_method(&"carrier_of_move"): # GATHERING
 					var c := _num(h, &"charge")
 					gather = 0.35 + 0.65 * c
 					gather_pitch = 0.72 + 0.58 * c

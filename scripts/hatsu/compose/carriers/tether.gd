@@ -140,8 +140,10 @@ func tick(delta: float) -> void:
 				_throw()
 		State.FLY:
 			_fly(delta)
+			HatsuSfx.carrier_loop(self, 0.9, 1.0, _head, &"fly")
 		State.LATCHED:
 			_hold_on(delta)
+			HatsuSfx.carrier_loop(self, 0.45 + 0.55 * _tension, 0.9 + 0.25 * _tension, _head.lerp(_hand, 0.5))
 		State.SLACK:
 			if _t >= SLACK_TIME:
 				_state = State.IDLE
@@ -210,8 +212,7 @@ func _throw() -> void:
 	_links.visible = true
 	_head_node.visible = true
 	_glow.visible = true
-	NenSfx.play(&"swish_cross", player, 0.0, 0.7)
-	NenSfx.play(&"slab_condense", player, -8.0, 1.6)
+	HatsuSfx.carrier(self, &"throw")
 	player.camera_rig.add_trauma(0.08)
 	refresh_visibility()
 
@@ -224,7 +225,7 @@ func _fly(delta: float) -> void:
 		_head += step
 		if _head.distance_to(_hand) >= _max_length():
 			# Ran out of chain: it jerks taut and falls back.
-			NenSfx.play(&"cling_snap", _head, -2.0, 0.8)
+			HatsuSfx.carrier(self, &"snap", _head, 0.6, 1.15)
 			_go_slack(false)
 		return
 	_head = hit.point
@@ -272,8 +273,7 @@ func _latch(hit: Dictionary) -> void:
 		_anchor_node = scene_root() as Node3D
 	_anchor_offset = _anchor_node.global_transform.affine_inverse() * _head if _anchor_node else _head
 	_rest = _hand.distance_to(_head)
-	NenSfx.play(&"puppet_latch", _head, 0.0, 0.85)
-	NenSfx.play(&"hit_blocked", _head, -6.0, 1.3)
+	HatsuSfx.carrier(self, &"latch", _head)
 	AuraShotBurst.spawn(scene_root(), _head, _anchor_normal, 0.35, AuraShotBurst.Kind.FIZZLE, 0.5)
 	player.camera_rig.add_trauma(0.14)
 	if _anchor_target:
@@ -356,7 +356,7 @@ func _yank() -> void:
 		reach_full(_anchor_target, _head, _anchor_normal, dir, 1.0)
 	else:
 		player.velocity += -dir * 9.0 + Vector3.UP * 3.0
-	NenSfx.play(&"puppet_throw", player, 0.0, 0.85)
+	HatsuSfx.carrier(self, &"yank")
 	player.camera_rig.add_trauma(0.2)
 	_twang = 1.0
 	_go_slack(false)
@@ -364,8 +364,7 @@ func _yank() -> void:
 
 func _snap() -> void:
 	_snapped = true
-	NenSfx.play(&"cling_snap", _head.lerp(_hand, 0.5), 2.0, 0.65)
-	NenSfx.play(&"slab_dissolve_fast", _head.lerp(_hand, 0.5), -2.0, 1.2)
+	HatsuSfx.carrier(self, &"snap", _head.lerp(_hand, 0.5))
 	puff(scene_root(), _head.lerp(_hand, 0.5), 0.3, 20, 0.8, 0.5, 0.5)
 	player.camera_rig.add_trauma(0.22)
 	_go_slack(true)
@@ -382,7 +381,7 @@ func _go_slack(snapped: bool) -> void:
 	_smoke.emitting = true
 	_smoke.restart()
 	if not snapped:
-		NenSfx.play(&"slab_dissolve", _hand, -6.0, 1.3)
+		HatsuSfx.carrier(self, &"end", _hand)
 
 
 func _hand_world() -> Vector3:

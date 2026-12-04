@@ -71,7 +71,7 @@ var bulwark_panels := 3
 var bulwark_arc := 110.0
 var pillar_height := 2.3
 var pillar_force := 1.0
-var player: Player
+var player: Node3D
 var nen: NenController
 ## Affinity × conditions (what size and lifetime scale by).
 var potency := 1.0
@@ -286,7 +286,7 @@ func _plan_slab() -> Dictionary:
 		&"pillar": return _plan_pillar()
 	var chest := player.global_position + Vector3.UP * CHEST_HEIGHT
 	var origin := chest
-	var aim := player.visual.global_basis.z
+	var aim: Vector3 = player.visual.global_basis.z
 	var camera := get_viewport().get_camera_3d()
 	if camera:
 		var centre := get_viewport().get_visible_rect().size * 0.5
@@ -370,9 +370,11 @@ func _manifest(p: Dictionary) -> void:
 	var limit := count if designed else max_slabs
 	while live.size() > limit:
 		live.pop_front().dissolve()
+	HatsuSfx.carrier_id(form, &"form", property, (p.xform as Transform3D).origin)
 	if form == &"pillar":
 		_erupt(p)
-	player.camera_rig.add_trauma(0.08 if form == &"slab" else 0.16)
+	if player.get(&"camera_rig") != null:
+		player.camera_rig.add_trauma(0.08 if form == &"slab" else 0.16)
 	manifested.emit()
 
 
@@ -381,7 +383,7 @@ func _manifest(p: Dictionary) -> void:
 ## Panels on an arc round the body, centred on the aim's heading, each
 ## standing on the ground below it and facing outward.
 func _plan_bulwark() -> Dictionary:
-	var aim := player.visual.global_basis.z
+	var aim: Vector3 = player.visual.global_basis.z
 	var camera := get_viewport().get_camera_3d()
 	if camera:
 		aim = -camera.global_basis.z
@@ -413,7 +415,7 @@ func _plan_bulwark() -> Dictionary:
 func _plan_pillar() -> Dictionary:
 	var chest := player.global_position + Vector3.UP * CHEST_HEIGHT
 	var origin := chest
-	var aim := player.visual.global_basis.z
+	var aim: Vector3 = player.visual.global_basis.z
 	var camera := get_viewport().get_camera_3d()
 	if camera:
 		var centre := get_viewport().get_visible_rect().size * 0.5
@@ -513,7 +515,7 @@ func _erupt(p: Dictionary) -> void:
 			strike.shape = hit.shape
 			strike.caption = caption
 			var result: DamageModel.Result = target.take_strike(strike)
-			if player.combat:
+			if player.get(&"combat") != null:
 				player.combat.struck.emit(target, result)
 			HitEffect.spawn(get_tree().current_scene, strike.point, Vector3.DOWN, 0.9, true)
 		elif collider is RigidBody3D and not done.has(collider):
@@ -524,9 +526,10 @@ func _erupt(p: Dictionary) -> void:
 				deliver.call(rigid, rigid.global_position, Vector3.DOWN, Vector3.UP, clampf(0.4 + 0.3 * force, 0.0, 1.0), collider, hit.shape)
 			rigid.apply_torque_impulse(Vector3(randf_range(-1, 1), 0.0, randf_range(-1, 1)) * rigid.mass * 0.3)
 	AuraShotBurst.spawn(get_tree().current_scene, base + Vector3.UP * 0.02, Vector3.UP, 0.9, AuraShotBurst.Kind.SURFACE, 0.9)
-	var dist := player.camera_rig.camera.global_position.distance_to(base)
-	player.camera_rig.add_trauma(clampf(0.4 - dist / 40.0, 0.1, 0.35) + (0.1 if hit_any else 0.0))
-	NenSfx.play(&"surge_land", base, -2.0, 0.85)
+	if player.get(&"camera_rig") != null:
+		var dist: float = player.camera_rig.camera.global_position.distance_to(base)
+		player.camera_rig.add_trauma(clampf(0.4 - dist / 40.0, 0.1, 0.35) + (0.1 if hit_any else 0.0))
+	HatsuSfx.carrier_id(&"pillar", &"open", property, base)
 
 
 func _hide_extra_previews() -> void:

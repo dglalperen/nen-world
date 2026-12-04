@@ -30,6 +30,8 @@ const HIDDEN_BELOW_ROUNDS := [0.72, 0.67, 0.62]
 const HIDDEN_BELOW := 0.62
 const THIN_ABOVE := 0.42
 const NEEDED := 2
+## Share of a full reserve the trial waits for before a set of rounds.
+const BREATH_FIRST := 0.45
 
 var d: StoryDirector
 var eyes: MentorEyes
@@ -86,6 +88,15 @@ func run(director: StoryDirector) -> void:
 		if attempt > 1:
 			mentor.gesture("talk")
 			await d.say("Again. {in} draws it in, then keep still until the bar passes the line.")
+		# In costs aura every second it's held: coming in spent (straight from
+		# Ken, say), it would give out mid-round. Breathe first.
+		if nen.aura.is_exhausted or nen.aura.reserve < BREATH_FIRST * nen.aura.stats.reserve_max:
+			mentor.gesture("talk")
+			await d.say("You're running on empty. In costs aura while you hold it. Breathe first; I'll wait.")
+			await d.until(func() -> bool:
+				return not nen.aura.is_exhausted and nen.aura.reserve >= BREATH_FIRST * nen.aura.stats.reserve_max, 45.0)
+			if nen.aura.mode != AuraState.Mode.TEN and nen.aura.mode != AuraState.Mode.REN:
+				nen.aura.set_mode(AuraState.Mode.TEN)
 		d.ui.gauges.mode = StoryGauges.Mode.ROUNDS
 		d.ui.gauges.caption = "hide your aura before Oboro turns round"
 		d.ui.gauges.depth_label = "IN · HOW DEEP IT HAS SETTLED"

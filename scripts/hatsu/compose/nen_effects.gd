@@ -27,9 +27,31 @@ extends Node
 ##   compel drives them.
 ## - Everything is stepped in step(delta) (its own _physics_process), so it
 ##   follows game time, and is cleaned up when the body is freed.
+## - Diminishing returns on control (round 3 balance; see DR_GROUPS): a body
+##   held again and again learns to throw it off. Every fresh hold (bind,
+##   stun, a contact's compel) soon after the last one lasts for less
+##   (DR_STEPS), and a hold kept up without a break (a chain topping its
+##   bind up every pulse, a stun landed as a bind ends) breaks after
+##   HOLD_CAP seconds: the body bursts free in a puff of its own aura and
+##   shrugs off that kind of hold for a moment (BREAK_IMMUNITY). Seals have
+##   their own, slower track. Canon: aura fights an outside will, and a
+##   restraint that never lets go wears through. The duel simulator
+##   (scripts/hatsu/sim) showed why: two cheap hold moves alternating, or a
+##   tether refreshing bind + seal, kept an opponent unable to act for
+##   75-100 % of a bout and for its whole length at a stretch (Iron Vine:
+##   98 % held, 98 % sealed). With these rules the worst build seen holds a
+##   body ~45 % of a long fight, never more than HOLD_CAP (3.5 s) at a
+##   stretch; a chain topping a hold up every frame settles near 30 %
+##   (tests/test_hatsu_round3.gd).
 
 signal applied(effect: StringName, strength: float)
 signal ended(effect: StringName)
+## The body threw off a hold it had been kept in too long (`group`: &"hold"
+## or &"seal", see DR_GROUPS).
+signal broke_free(group: StringName)
+## A body under this one's covenant struck it (this NenEffects is the
+## protected one's) and paid the toll.
+signal pact_broken(breaker: Node3D)
 
 ## Multiplayer hooks (set by scripts/net/net_hatsu.gd, unset offline).
 ## Mirror: `func(effects: NenEffects, effect: StringName, entry: Dictionary)`
@@ -39,9 +61,16 @@ static var net_mirror_hook: Callable
 ## Steering a body another machine owns: `func(effects, direction, strength,
 ## source, hold) -> bool`; true takes the set_compel() call over.
 static var net_compel_hook: Callable
+## Set while a multiplayer mirror copies another machine's entry onto a
+## puppet (that machine already applied diminishing returns): apply() takes
+## the entry as it comes.
+static var mirroring := false
 
 ## Effect ids that last (the rest of HatsuParts.EFFECTS are one-offs).
-const LASTING: Array[StringName] = [&"shield", &"compel", &"mark", &"bind", &"seal", &"slow", &"stun", &"drain"]
+## Round 3: &"pact" (a Covenant: see notify_struck) and &"barb" (the hooks
+## a Barbed move leaves: a sting every BARB_TICK s, HatsuProperty.BARB_DPS).
+const LASTING: Array[StringName] = [&"shield", &"compel", &"mark", &"bind", &"seal", &"slow", &"stun", &"drain",
+	&"pact", &"barb"]
 ## Bind and compel at or above this hold the body completely (it can't act).
 const FULL_HOLD := 0.6
 ## Slow at strength 1 leaves this share of the body's speed.
@@ -56,6 +85,28 @@ const COMPEL_SPEED := 3.4
 const DRAIN_RATE := 14.0
 const DRAIN_YIELD := 0.8
 
+## Diminishing returns on control: which track a hold belongs to.
+const DR_GROUPS := {&"bind": &"hold", &"stun": &"hold", &"compel": &"hold", &"seal": &"seal"}
+## Share of its duration a fresh hold keeps: the first in full, then less
+## for each further one while the track hasn't been clear for DR_RESET s.
+const DR_STEPS: Array[float] = [1.0, 0.6, 0.35, 0.2]
+const DR_RESET := {&"hold": 6.0, &"seal": 10.0}
+## Seconds a track can hold the body without a break before it bursts free,
+## and how long it then shrugs that track off.
+## The immunity grows by BREAK_GROWTH of itself for each break since the
+## track was last clear for DR_RESET (up to BREAK_GROWTH_MAX times), so a
+## chain that keeps re-catching the body gets shorter holds (the cap shrinks
+## with DR_STEPS) and longer gaps: it settles near a quarter of the time.
+const HOLD_CAP := {&"hold": 3.5, &"seal": 4.5}
+const BREAK_IMMUNITY := {&"hold": 1.5, &"seal": 3.0}
+const BREAK_GROWTH := 0.6
+const BREAK_GROWTH_MAX := 2.5
+## A blow reported without its Strike (notify_struck()) is put on the
+## nearest body under this one's covenant within this many metres.
+const PACT_REACH := 3.0
+## Seconds between a Barbed move's stings.
+const BARB_TICK := 0.5
+
 const VISUALS := {
 	&"bind": preload("res://scripts/hatsu/compose/effects/bind_visual.gd"),
 	&"slow": preload("res://scripts/hatsu/compose/effects/slow_visual.gd"),
@@ -65,6 +116,8 @@ const VISUALS := {
 	&"drain": preload("res://scripts/hatsu/compose/effects/drain_visual.gd"),
 	&"compel": preload("res://scripts/hatsu/compose/effects/compel_visual.gd"),
 	&"mark": preload("res://scripts/hatsu/compose/effects/mark_visual.gd"),
+	&"pact": preload("res://scripts/hatsu/compose/effects/pact_visual.gd"),
+	&"barb": preload("res://scripts/hatsu/compose/effects/barb_visual.gd"),
 }
 
 ## Effect ids (HatsuParts.EFFECTS) that last; one-off effects (impact,
@@ -93,6 +146,11 @@ var _clock := 0.0
 var _touch := {}
 var _dwell := {}
 var _pending := {}
+## Diminishing returns: group -> {"count", "clear", "held", "immune"} (see DR_GROUPS).
+var _dr := {}
+## Set while set_compel() steers: a puppet's steering is its carrier's own
+## hold (it has its own duration), not a fresh hold to diminish.
+var _steering := false
 
 
 ## The NenEffects of `node`, made if it has none.
@@ -142,6 +200,15 @@ func _physics_process(delta: float) -> void:
 func apply(effect: StringName, strength: float, duration: float, source: Node3D, shade := Color(0, 0, 0, 0)) -> void:
 	if not effect in LASTING or duration <= 0.0 or strength <= 0.0:
 		return
+	var tracked := DR_GROUPS.has(effect) and not mirroring
+	if tracked:
+		var group: StringName = DR_GROUPS[effect]
+		var dr := _dr_state(group)
+		if float(dr.immune) > 0.0:
+			return # Just thrown off: this kind of hold slides off for a moment.
+		if not _group_on(group) and not _steering:
+			duration *= DR_STEPS[mini(int(dr.count), DR_STEPS.size() - 1)]
+			dr.count = int(dr.count) + 1
 	if shade.a > 0.0:
 		tint = Color(shade.r, shade.g, shade.b)
 	var fresh := not active.has(effect)
@@ -156,6 +223,8 @@ func apply(effect: StringName, strength: float, duration: float, source: Node3D,
 	entry.strength = maxf(old_strength, strength)
 	entry.left = maxf(old_left, duration)
 	entry.duration = maxf(float(entry.duration), duration)
+	if tracked:
+		entry["held"] = true # Counts toward the hold cap (a puppet's steering too).
 	active[effect] = entry
 	if effect == &"mark" and source:
 		var id := source.get_instance_id()
@@ -199,6 +268,7 @@ func clear_all() -> void:
 	for effect: StringName in active.keys():
 		clear(effect)
 	_marks.clear()
+	_dr.clear()
 
 
 func has(effect: StringName) -> bool:
@@ -269,6 +339,34 @@ func defence_scale() -> float:
 	return 1.0 + SHIELD_GAIN * strength_of(&"shield")
 
 
+## True while the body shrugs off `effect` (it just burst free of that kind
+## of hold): applying it now does nothing.
+func resists(effect: StringName) -> bool:
+	if not DR_GROUPS.has(effect) or mirroring:
+		return false
+	var dr: Dictionary = _dr.get(DR_GROUPS[effect], {})
+	return float(dr.get("immune", 0.0)) > 0.0
+
+
+## Share of its duration a fresh `effect` applied now would keep (1 for
+## effects without diminishing returns), for HUDs, the simulator and tests.
+func dr_scale(effect: StringName) -> float:
+	if not DR_GROUPS.has(effect):
+		return 1.0
+	var group: StringName = DR_GROUPS[effect]
+	if resists(effect):
+		return 0.0
+	if _group_on(group):
+		return 1.0
+	var dr: Dictionary = _dr.get(group, {})
+	return DR_STEPS[mini(int(dr.get("count", 0)), DR_STEPS.size() - 1)]
+
+
+## Seconds the body has been held without a break on `group`'s track.
+func held_for(group: StringName) -> float:
+	return float(_dr.get(group, {}).get("held", 0.0))
+
+
 # --- Compel (the puppet carrier's steering) -------------------------------------
 
 ## Steers the body: call every physics frame while steering. `direction` is
@@ -279,12 +377,16 @@ func defence_scale() -> float:
 func set_compel(direction: Vector3, strength: float, source: Node3D = null, hold := 0.25) -> void:
 	if net_compel_hook.is_valid() and net_compel_hook.call(self, direction, strength, source, hold):
 		return # Multiplayer: steered on its owner's machine (net_compel_hook).
+	if resists(&"compel"):
+		return # Just burst free: the will slides off for a moment.
 	var flat := Vector3(direction.x, 0.0, direction.z)
 	_compel_direction = flat.normalized() if flat.length_squared() > 1e-6 else Vector3.ZERO
 	_compel_strength = clampf(strength, 0.0, 1.0)
 	_compel_hold = maxf(_compel_hold, hold)
 	if _compel_strength > 0.0:
+		_steering = true
 		apply(&"compel", _compel_strength, hold, source)
+		_steering = false
 
 
 ## Lets go of the steering at once.
@@ -356,10 +458,84 @@ func accumulate(contact: HatsuContact, what: StringName, amount: float, interval
 
 
 ## A blow landed on the body while effects hold (the shield lights up).
-func notify_struck() -> void:
+## With the Strike, a striker under this body's covenant (a Covenant this
+## body laid on it) breaks it and pays; without one, the nearest body under
+## its covenant within PACT_REACH is taken for the striker (a blow is close).
+func notify_struck(strike: Strike = null) -> void:
 	var visual := _visuals.get(&"shield") as NenEffectVisual
 	if visual and is_instance_valid(visual):
 		visual.flash()
+	var me := body as Node3D
+	if me == null or not me.is_inside_tree():
+		return
+	var breaker: Node3D = null
+	if strike and strike.attacker is Node3D and strike.attacker != me:
+		var theirs := find(strike.attacker as Node3D)
+		if theirs and theirs.pact_source() == me:
+			breaker = strike.attacker as Node3D
+	elif strike == null:
+		var best := PACT_REACH * PACT_REACH
+		for node in me.get_tree().get_nodes_in_group(&"strike_target"):
+			var other := node as Node3D
+			if other == null or other == me:
+				continue
+			var theirs := find(other)
+			if theirs == null or theirs.pact_source() != me:
+				continue
+			var d := other.global_position.distance_squared_to(me.global_position)
+			if d < best:
+				best = d
+				breaker = other
+	if breaker:
+		find(breaker).break_pact()
+		pact_broken.emit(breaker)
+
+
+## Who this body's covenant protects (null if it is under none).
+func pact_source() -> Node3D:
+	if not active.has(&"pact"):
+		return null
+	var source: Variant = active[&"pact"].get("source")
+	return source as Node3D if is_instance_valid(source) else null
+
+
+## The covenant's toll tunable (0..1), set by HatsuEffects with the pact.
+func set_pact_toll(toll: float) -> void:
+	if active.has(&"pact"):
+		active[&"pact"]["toll"] = clampf(toll, 0.0, 1.0)
+
+
+## This body broke its covenant: the knot snaps back on it (a blow of the
+## protected one's aura, a moment held still) and the covenant is spent.
+func break_pact() -> void:
+	if not active.has(&"pact"):
+		return
+	var entry: Dictionary = active[&"pact"]
+	var source := pact_source()
+	var s := float(entry.strength)
+	var toll := float(entry.get("toll", 0.5))
+	var cord := _visuals.get(&"pact") as Node
+	if cord and is_instance_valid(cord):
+		cord.set_meta(&"quiet_end", true) # The break is heard instead of the lapse.
+	clear(&"pact")
+	var target := body as Node3D
+	if target == null or not NenTarget.alive(target):
+		return
+	var strike := Strike.new()
+	strike.attacker = source
+	strike.base_damage = lerpf(HatsuEffects.PACT_TOLL_DAMAGE.x, HatsuEffects.PACT_TOLL_DAMAGE.y, toll) * s
+	strike.attacker_density = 1.0 + 2.5 * s
+	strike.strength = 1.0
+	strike.impulse = 0.0
+	strike.direction = Vector3.UP
+	strike.point = NenTarget.center(target)
+	strike.caption = "COVENANT"
+	NenTarget.receive(target, strike)
+	apply(&"stun", clampf(s, 0.4, 1.2), lerpf(HatsuEffects.PACT_TOLL_STILL.x, HatsuEffects.PACT_TOLL_STILL.y, toll) * clampf(s, 0.5, 1.3), source)
+	var at := NenTarget.center(target)
+	NenEffectBurst.spawn(target, &"reveal", at, tint, 1.6)
+	NenEffectCaption.spawn(target, at + Vector3.UP * 0.5, "COVENANT BROKEN", NenFx.AURA_WHITE, true)
+	NenFx.hatsu(&"effect", [&"pact", &"break", target, s])
 
 
 func _key(contact: HatsuContact, what: StringName) -> String:
@@ -385,18 +561,76 @@ func step(delta: float) -> void:
 		_marks[id].left -= delta
 		if _marks[id].left <= 0.0 or not is_instance_valid(_marks[id].source):
 			_marks.erase(id)
+	_step_dr(delta)
 	for effect: StringName in active.keys():
 		var entry: Dictionary = active[effect]
 		entry.left -= delta
 		match effect:
 			&"seal": _hold_seal()
 			&"drain": _drain(entry, delta)
+			&"barb": _barb(entry, delta)
 		if target is RigidBody3D:
 			_steer_prop(target as RigidBody3D, effect, entry, delta)
 		if entry.left <= 0.0:
 			clear(effect)
 	if not active.has(&"compel") and _compel_hold <= 0.0:
 		_compel_strength = 0.0
+
+
+func _dr_state(group: StringName) -> Dictionary:
+	if not _dr.has(group):
+		_dr[group] = {"count": 0, "clear": 0.0, "held": 0.0, "immune": 0.0, "breaks": 0}
+	return _dr[group]
+
+
+## True while a hold of `group` that counts is on the body.
+func _group_on(group: StringName) -> bool:
+	for effect: StringName in DR_GROUPS:
+		if DR_GROUPS[effect] == group and active.has(effect) and active[effect].get("held", false):
+			return true
+	return false
+
+
+## Diminishing returns: count how long each track has held the body, burst
+## free at the cap, forget the count once the track has been clear a while.
+func _step_dr(delta: float) -> void:
+	for group: StringName in _dr:
+		var dr: Dictionary = _dr[group]
+		dr.immune = maxf(0.0, float(dr.immune) - delta)
+		if _group_on(group):
+			dr.clear = 0.0
+			dr.held = float(dr.held) + delta
+			# Each time it has had to burst free, it does so sooner.
+			var cap := float(HOLD_CAP[group]) * maxf(DR_STEPS[mini(int(dr.breaks), DR_STEPS.size() - 1)], 0.35)
+			if float(dr.held) >= cap:
+				_break_free(group)
+		else:
+			dr.held = 0.0
+			dr.clear = float(dr.clear) + delta
+			if float(dr.clear) >= float(DR_RESET[group]):
+				dr.count = 0
+				dr.breaks = 0
+
+
+## The body throws off every hold of `group` at once.
+func _break_free(group: StringName) -> void:
+	var dr := _dr_state(group)
+	dr.held = 0.0
+	dr.breaks = int(dr.breaks) + 1
+	dr.immune = float(BREAK_IMMUNITY[group]) * minf(1.0 + BREAK_GROWTH * (int(dr.breaks) - 1), BREAK_GROWTH_MAX)
+	for effect: StringName in DR_GROUPS:
+		if DR_GROUPS[effect] == group and active.has(effect) and active[effect].get("held", false):
+			if effect == &"compel":
+				release_compel()
+			else:
+				clear(effect)
+	broke_free.emit(group)
+	var target := body as Node3D
+	if target and target.is_inside_tree():
+		var at := NenTarget.center(target)
+		NenEffectBurst.spawn(target, &"reveal", at, NenFx.AURA_WHITE, 1.3)
+		NenEffectCaption.spawn(target, at + Vector3.UP * 0.4, "BROKE FREE", NenFx.AURA_WHITE, true)
+		NenFx.sound(&"zetsu_open", target, -2.0, 1.2)
 
 
 func _on_start(effect: StringName, _entry: Dictionary) -> void:
@@ -419,7 +653,6 @@ func _on_end(effect: StringName, _entry: Dictionary) -> void:
 				if back < 0 or back == AuraState.Mode.ZETSU or back == AuraState.Mode.DORMANT:
 					back = AuraState.Mode.TEN
 				aura.set_mode(back as AuraState.Mode)
-				NenFx.sound(&"zetsu_open", body if body is Node3D else null, -6.0)
 			_seal_previous = -1
 		&"compel":
 			_compel_strength = 0.0
@@ -436,6 +669,33 @@ func _hold_seal() -> void:
 		if aura.mode == AuraState.Mode.REN:
 			aura.end_ken()
 		aura.set_mode(AuraState.Mode.ZETSU)
+
+
+## Hooks left by a Barbed move: a small sting every BARB_TICK s.
+func _barb(entry: Dictionary, delta: float) -> void:
+	var due := float(entry.get("tick", BARB_TICK)) - delta
+	if due > 0.0:
+		entry["tick"] = due
+		return
+	entry["tick"] = due + BARB_TICK
+	var target := body as Node3D
+	if target == null or not NenTarget.alive(target):
+		return
+	var s := float(entry.strength)
+	var strike := Strike.new()
+	strike.attacker = entry.source as Node3D if is_instance_valid(entry.source) else null
+	strike.base_damage = HatsuProperty.BARB_DPS * BARB_TICK * s
+	strike.attacker_density = 1.0 + s
+	strike.strength = 1.0
+	strike.impulse = 0.0
+	strike.direction = Vector3.DOWN
+	strike.point = NenTarget.center(target)
+	strike.caption = ""
+	NenTarget.receive(target, strike)
+	var visual := _visuals.get(&"barb") as NenEffectVisual
+	if visual and is_instance_valid(visual):
+		visual.pulse = 1.0
+	NenFx.hatsu(&"effect", [&"barb", &"tick", target, s])
 
 
 func _drain(entry: Dictionary, delta: float) -> void:

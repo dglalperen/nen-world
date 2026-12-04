@@ -51,11 +51,11 @@ const PULL_STOP := 1.1
 const WORDS := {
 	&"shield": "SHIELDED", &"knockback": "THROWN", &"pull": "PULLED", &"compel": "COMPELLED",
 	&"mark": "MARKED", &"bind": "BOUND", &"seal": "SEALED", &"slow": "SLOWED", &"stun": "STUNNED",
-	&"drain": "DRAINED", &"swap": "SWAPPED", &"reveal": "REVEALED",
+	&"drain": "DRAINED", &"swap": "SWAPPED", &"reveal": "REVEALED", &"pact": "COVENANT",
 }
 ## Effects that only make sense on someone else.
 const NOT_ON_SELF: Array[StringName] = [&"impact", &"knockback", &"pull", &"compel", &"bind", &"seal",
-	&"slow", &"stun", &"drain", &"swap"]
+	&"slow", &"stun", &"drain", &"swap", &"pact"]
 
 ## Tunables. Their `cost` (all <= 1) is a share of the effect's base cost in
 ## HatsuParts (× SHARE_COST_SCALE): turning one all the way up costs that much.
@@ -88,7 +88,7 @@ const PARAMS := {
 		{"id": &"duration", "label": "Duration", "description": "How long it holds (1 to 4 s).", "cost": 0.4, "default": 0.5},
 	],
 	&"seal": [
-		{"id": &"duration", "label": "Duration", "description": "How long the nodes stay forced shut (2 to 7 s).", "cost": 0.6, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long the nodes stay forced shut (1.5 to 5.5 s).", "cost": 0.6, "default": 0.5},
 	],
 	&"slow": [
 		{"id": &"drag", "label": "Drag", "description": "How much speed the body loses (30% to 80%).", "cost": 0.4, "default": 0.5},
@@ -108,7 +108,23 @@ const PARAMS := {
 		{"id": &"radius", "label": "Radius", "description": "How far around the contact hidden things show (4 to 16 m).", "cost": 0.4, "default": 0.5},
 		{"id": &"duration", "label": "Duration", "description": "How long they stay shown (3 to 12 s).", "cost": 0.3, "default": 0.5},
 	],
+	&"pact": [
+		{"id": &"duration", "label": "Term", "description": "How long the covenant binds (5 to 15 s).", "cost": 0.3, "default": 0.5},
+		{"id": &"toll", "label": "Toll", "description": "How hard a broken covenant strikes back, and how long it holds the breaker still.", "cost": 0.5, "default": 0.5},
+	],
 }
+
+## Covenant (round 3, Manipulation): the price of breaking it, at toll 0 and
+## 1 (× strength): a blow of aura on the breaker (DamageModel units) and the
+## seconds it is held still (a stun: diminishing returns apply). Tuned in the
+## duel sim so a broken covenant costs the breaker about what two of its own
+## clean blows would cost the user, and buys the user a free exchange.
+## First pass (9..22) made it the strongest effect in random designs (lift
+## +0.93, second only to impact, which every damage build carries): the
+## opponent always swings, so the toll always paid. Trimmed to 7..17 and the
+## part made dearer (7 -> 8) so it stays a strong Manipulator pick, not a must.
+const PACT_TOLL_DAMAGE := Vector2(7.0, 17.0)
+const PACT_TOLL_STILL := Vector2(0.5, 1.3)
 
 
 ## Applies every effect of `contact.move` to `contact.target`. `potencies`
@@ -127,6 +143,12 @@ static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
 	NenFx.begin_contact(contact)
 	var dwell_dt := fx.dwell_step(contact)
 	var lasting := not (contact.first and contact.dwell <= 0.0)
+	# The property's own voice on what it reached (HatsuSfx), at most every TOUCH_INTERVAL.
+	if property != &"plain" and fx.touch_due(contact, &"property_sound", HatsuProperty.TOUCH_INTERVAL):
+		NenFx.hatsu(&"property_layer", [property, &"contact", contact.point, clampf(contact.strength, 0.3, 1.0), 1.0, -14.0 * NenFx.hidden])
+	# Mastery (HatsuParts.move_potencies hands it on): holds last longer.
+	var dur_gain := HatsuParts.mastery_factor(float(potencies[&"mastery"]), &"duration") if potencies.has(&"mastery") else 1.0
+	var hold_gain := HatsuProperty.hold_scale(property) # Barbed: the hooks keep the grip in.
 	var words: Array[String] = []
 	var big := false
 	for e: Variant in move.get("effects", []):
@@ -143,7 +165,8 @@ static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
 			continue
 		var potency := float(potencies.get(id, 1.0))
 		var was_on := fx.has(id)
-		var word := _apply_one(id, contact, fx, potency, level, shade, lasting, dwell_dt)
+		var gain := dur_gain * (hold_gain if id in CONTROL_EFFECTS or id == &"slow" else 1.0)
+		var word := _apply_one(id, contact, fx, potency, level, shade, lasting, dwell_dt, gain)
 		if word != "" and (not lasting or not was_on):
 			words.append(word)
 			big = big or id == &"swap" or id == &"seal"
@@ -186,6 +209,22 @@ static func duration_scale(potency: float, level: int) -> float:
 	return (0.55 + 0.45 * clampf(potency, 0.0, 1.5)) * (1.0 + 0.5 * (HatsuParts.level_strength(level) - 1.0))
 
 
+## Holds (bind, stun, seal, compel) last steeply with potency instead
+## (CONTROL_POTENCY_SLOPE; 1 at potency 1, so as set for the user's own
+## type). Round-3 balance: with the gentle curve a Node Seal from three steps
+## around the hexagon (potency 0.4) still lasted 82 % as long, and a
+## seal's worth is all in how long it lasts, so far-from-type holds lost
+## almost nothing while costing 2.4×. Now that seal lasts 58 % as long,
+## and a vow's or a master's gain reaches holds as it reaches damage.
+const CONTROL_POTENCY_SLOPE := 0.7
+const CONTROL_EFFECTS: Array[StringName] = [&"bind", &"stun", &"seal", &"compel"]
+
+
+static func control_duration_scale(potency: float, level: int) -> float:
+	return (1.0 - CONTROL_POTENCY_SLOPE + CONTROL_POTENCY_SLOPE * clampf(potency, 0.0, 1.5)) \
+		* (1.0 + 0.5 * (HatsuParts.level_strength(level) - 1.0))
+
+
 ## A Strike of the ability on the contact's target, for its receive path.
 static func make_strike(contact: HatsuContact, base_damage: float, density: float, impulse: float) -> Strike:
 	var strike := Strike.new()
@@ -212,22 +251,31 @@ static func duration_of(id: StringName, move: Dictionary, potency := 1.0, level 
 		&"compel": base = lerpf(1.0, 4.0, d)
 		&"mark": base = lerpf(15.0, 90.0, d)
 		&"bind": base = lerpf(1.0, 4.0, d)
-		&"seal": base = lerpf(2.0, 7.0, d)
+		# Round 3: 2..7 s -> 1.5..5.5 s. A sealed body takes about three times
+		# the damage, so in the duel sim a seal was worth more than any
+		# other control (+1.15 lift, the opponent sealed 70 % of a fight).
+		&"seal": base = lerpf(1.5, 5.5, d)
 		&"slow": base = lerpf(2.0, 6.0, d)
 		&"stun": base = lerpf(0.4, 1.6, d)
 		&"drain": base = lerpf(2.0, 6.0, d)
 		&"reveal": base = lerpf(3.0, 12.0, d)
 		&"swap": base = lerpf(0.0, 0.6, param(move, id, &"daze"))
+		&"pact": base = lerpf(5.0, 15.0, d)
+	if id in CONTROL_EFFECTS:
+		return base * control_duration_scale(potency, level)
 	return base * duration_scale(potency, level)
 
 
 static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, potency: float, level: int,
-		shade: Color, lasting: bool, dwell_dt: float) -> String:
+		shade: Color, lasting: bool, dwell_dt: float, dur_gain := 1.0) -> String:
 	var move := contact.move
 	var target := contact.target
 	var caster := contact.caster
 	var s := strength_of(potency, level, contact.strength)
-	var duration := duration_of(id, move, potency, level)
+	var duration := duration_of(id, move, potency, level) * dur_gain
+	if fx.resists(id):
+		# Just burst free of this kind of hold (NenEffects diminishing returns).
+		return "RESISTED" if not lasting else ""
 	match id:
 		&"impact":
 			_impact(contact, s, lasting, dwell_dt, fx)
@@ -237,7 +285,7 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 		&"shield":
 			var hard := clampf((0.4 + 0.6 * param(move, id, &"hardness")) * s, 0.1, 1.5)
 			if not fx.has(id):
-				NenFx.sound(&"slab_set", target, -6.0, 1.2)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, hard, duration, caster, shade)
 			return WORDS[id]
 		&"knockback":
@@ -251,7 +299,7 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 		&"compel":
 			var grip := clampf(lerpf(0.4, 1.0, param(move, id, &"grip")) * s, 0.1, 1.0)
 			if not fx.has(id):
-				NenFx.sound(&"puppet_latch", target, -4.0, 0.9)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			if HatsuParts.carrier_of(move) == &"puppet":
 				fx.compel_hosted = true # Its finger threads are the strings.
 			fx.apply(id, grip, duration, caster, shade)
@@ -261,35 +309,33 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 			return WORDS[id]
 		&"mark":
 			if not fx.is_marked_by(caster):
-				NenFx.sound(&"gyo_reveal", target, -8.0, 1.25)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, clampf(s, 0.1, 1.5), duration, caster, shade)
 			return WORDS[id]
 		&"bind":
 			var grip := clampf((0.5 + 0.5 * param(move, id, &"grip")) * s, 0.15, 1.2)
 			if not fx.has(id):
-				NenFx.sound(&"cling_attach", target, -2.0, 0.8)
-				NenFx.sound(&"slab_condense", target, -8.0, 1.3)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, grip, duration, caster, shade)
 			return WORDS[id]
 		&"seal":
 			if NenTarget.aura_state(target) == null:
 				return ""
 			if not fx.has(id):
-				NenFx.sound(&"zetsu_close", target, 0.0, 0.85)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, clampf(s, 0.2, 1.5), duration, caster, shade)
 			return WORDS[id]
 		&"slow":
 			var drag := clampf(lerpf(0.3, 0.8, param(move, id, &"drag")) * s, 0.1, 0.95)
 			if not fx.has(id):
-				NenFx.sound(&"cling_plant", target, 2.0, 0.7)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, drag / (1.0 - NenEffects.SLOW_FLOOR), duration, caster, shade)
 			return WORDS[id]
 		&"stun":
 			if not NenTarget.is_person(target):
 				return ""
 			if not fx.has(id):
-				NenFx.sound(&"ko_fizzle", target, 0.0, 1.3)
-				NenFx.sound(&"hit_tail", target, -6.0, 1.4)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, clampf(s, 0.2, 1.5), duration, caster, shade)
 			return WORDS[id]
 		&"drain":
@@ -297,7 +343,7 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 				return ""
 			var rate := clampf(lerpf(0.4, 1.5, param(move, id, &"rate")) * s, 0.1, 2.0)
 			if not fx.has(id):
-				NenFx.sound(&"leak_gather", target, 0.0, 0.8)
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
 			fx.apply(id, rate, duration, caster, shade)
 			return WORDS[id]
 		&"swap":
@@ -307,14 +353,22 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 			if duration > 0.05 and NenTarget.is_person(target):
 				fx.apply(&"stun", 0.5, duration, caster, shade)
 			return WORDS[id]
+		&"pact":
+			if not NenTarget.is_person(target) or not NenTarget.alive(caster):
+				return ""
+			if not fx.has(id):
+				NenFx.hatsu(&"effect", [id, &"on", target, s])
+			fx.apply(id, clampf(s, 0.2, 1.5), duration, caster, shade)
+			fx.set_pact_toll(param(move, id, &"toll"))
+			NenEffects.of(caster) # The protected one hears the breach (NenEffects.notify_struck).
+			return WORDS[id]
 		&"reveal":
 			if lasting and not fx.touch_due(contact, &"reveal", 1.0):
 				return ""
 			var radius := lerpf(4.0, 16.0, param(move, id, &"radius")) * sqrt(clampf(s, 0.2, 2.0))
 			NenRevealField.spawn(target, contact.point, radius, duration, clampf(s, 0.4, 1.0))
 			NenEffectBurst.spawn(target, &"reveal", contact.point, shade, radius)
-			NenFx.sound(&"gyo_reveal", contact.point, 2.0, 0.9)
-			NenFx.sound(&"en_open", contact.point, -6.0, 1.2)
+			NenFx.hatsu(&"effect", [id, &"on", contact.point, s])
 			return WORDS[id] if not lasting else ""
 	return ""
 
@@ -355,7 +409,7 @@ static func _heal(contact: HatsuContact, s: float, lasting: bool, dwell_dt: floa
 			return ""
 	var restored := NenTarget.heal(target, amount)
 	NenEffectBurst.spawn(target, &"heal", NenTarget.feet(target), shade, NenTarget.height_of(target) / NenTarget.BODY_HEIGHT)
-	NenFx.sound(&"recover", target, -2.0 if not lasting else -8.0, 1.1)
+	NenFx.hatsu(&"effect", [&"heal", &"tick" if lasting else &"on", target, s])
 	if lasting:
 		# Ticks of a lasting heal show as their own small numbers.
 		NenEffectCaption.spawn(target, NenTarget.center(target) + Vector3.UP * 0.7, "+%d" % roundi(restored), shade)
@@ -376,7 +430,7 @@ static func _knockback(contact: HatsuContact, s: float, lasting: bool, dwell_dt:
 		return
 	NenTarget.push(target, impulse, contact.point)
 	NenEffectBurst.spawn(target, &"knockback", contact.point, shade, 0.7 + 0.5 * clampf(s, 0.0, 1.5), dir)
-	NenFx.sound(&"shot_splash", contact.point, NenFx.strength_db(clampf(s, 0.0, 1.0), 8.0) - 2.0, 0.9)
+	NenFx.hatsu(&"effect", [&"knockback", &"on", contact.point, s])
 	if NenTarget.kind(target) == NenTarget.Kind.PLAYER:
 		NenTarget.shake(target, 0.25)
 
@@ -410,8 +464,7 @@ static func _pull(contact: HatsuContact, s: float, lasting: bool, dwell_dt: floa
 		impulse += Vector3.UP * mass * 1.5
 	NenTarget.push(target, impulse, NenTarget.center(target))
 	NenEffectBurst.spawn(target, &"pull", contact.point, shade, 1.0, -dir, {"a": target, "b": caster})
-	NenFx.sound(&"puppet_latch", target, 0.0, 1.0)
-	NenFx.sound(&"puppet_throw", caster, -4.0, 1.15)
+	NenFx.hatsu(&"effect", [&"pull", &"on", target, s])
 
 
 ## Caster and target trade places: a column of light at each spot, a thread
@@ -428,8 +481,8 @@ static func swap(caster: Node3D, target: Node3D, shade := NenFx.AURA_WHITE) -> v
 	NenTarget.place(caster, b, yaw_caster)
 	NenTarget.place(target, a, yaw_target if NenTarget.kind(target) in [NenTarget.Kind.PLAYER, NenTarget.Kind.PARTNER] else NAN)
 	NenEffectBurst.spawn(caster, &"swap", a, shade, 1.0, Vector3.FORWARD, {"point_b": b})
-	NenFx.sound(&"foresight_in", a, -2.0, 1.3)
-	NenFx.sound(&"shot_release", b, -6.0, 1.4)
+	NenFx.hatsu(&"effect", [&"swap", &"on", a, 1.0])
+	NenFx.hatsu(&"effect", [&"swap", &"on", b, 0.8, 1.12])
 	for body: Node3D in [caster, target]:
 		if NenTarget.kind(body) == NenTarget.Kind.PLAYER:
 			var rig: Node = body.get(&"camera_rig")

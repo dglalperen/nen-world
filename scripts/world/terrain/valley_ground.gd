@@ -140,6 +140,7 @@ func _build_boundary() -> void:
 
 
 func _make_material() -> ShaderMaterial:
+	WorldWeather.ensure_globals()
 	var m := ShaderMaterial.new()
 	m.shader = GROUND_SHADER
 	for layer: String in LAYERS:
@@ -161,6 +162,11 @@ func _make_material() -> ShaderMaterial:
 	m.set_shader_parameter("valley_radius", WorldLayout.VALLEY_RADIUS)
 	m.set_shader_parameter("height_map", _height_map())
 	m.set_shader_parameter("height_map_half", Mesher.ROOT_HALF)
+	# The training spots, the stream and its banks (WorldSites).
+	m.set_shader_parameter("site_mask", WorldSites.mask_texture())
+	var sr := WorldSites.MASK_RECT
+	m.set_shader_parameter("site_rect", Vector4(sr.position.x, sr.position.y, sr.size.x, sr.size.y))
+	m.set_shader_parameter("has_site_mask", true)
 	return m
 
 

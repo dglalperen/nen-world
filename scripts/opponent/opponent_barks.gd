@@ -37,6 +37,8 @@ const LINES := {
 	&"tier_up": ["Next time I won't go easy.", "I learned something too."],
 }
 
+## The lines it draws from (Tsumugi's LINES; a wanderer brings its own).
+var lines: Dictionary = LINES
 var _label: Label3D
 var _call: Label3D
 var _age := 99.0
@@ -86,7 +88,7 @@ func reset() -> void:
 
 ## True if a line for `key` would be voiced now.
 func can_say(key: StringName, force := false) -> bool:
-	if not LINES.has(key):
+	if not lines.has(key):
 		return false
 	if force:
 		return true
@@ -99,7 +101,7 @@ func can_say(key: StringName, force := false) -> bool:
 func say(key: StringName, force := false) -> String:
 	if not can_say(key, force):
 		return ""
-	var options: Array = LINES[key]
+	var options: Array = lines[key]
 	var line: String = options[_rng.randi() % options.size()]
 	_said[key] = _clock
 	_quiet = QUIET

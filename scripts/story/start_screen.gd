@@ -3,7 +3,8 @@ extends CanvasLayer
 ## The title over the live valley: the world keeps moving behind a soft blur
 ## (the pause menu's backdrop), the camera drifting slowly over the compound.
 ## Begin apprenticeship / Continue (with a story save) / Free training
-## (everything unlocked) / Settings / Quit. Styled like the pause menu.
+## (everything unlocked) / Appearance / Settings / Quit. Styled like the pause
+## menu. The first Begin opens the character creator (CreatorUI) first.
 
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
 const COLOR_DIM := Color(0.62, 0.66, 0.74)
@@ -27,6 +28,8 @@ var _time := 0.0
 var _player: Player
 ## Multiplayer: the host / join panel beside the menu (built on first use).
 var _net_panel: PanelContainer
+## The open character creator, if any.
+var _creator: CreatorUI
 
 
 func _ready() -> void:
@@ -69,7 +72,7 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _closing:
+	if _closing or _creator:
 		return
 	# The title owns Esc: there is nothing to pause yet.
 	if event.is_action_pressed("menu"):
@@ -86,6 +89,13 @@ func _choose(action: String) -> void:
 		return
 	if action == "settings":
 		SettingsMenu.open()
+		return
+	# The first apprenticeship starts with the character creator.
+	if action == "begin" and not AppearanceStore.has_saved():
+		_open_creator(true)
+		return
+	if action == "appearance":
+		_open_creator(false)
 		return
 	if action == "together":
 		_toggle_net_panel()
@@ -113,6 +123,20 @@ func _choose(action: String) -> void:
 			_player.camera_rig.set_view(0.0, deg_to_rad(-15))
 			director.start_free_training()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## The character creator (CreatorUI) over the title. Opened first time from
+## Begin apprenticeship, which then carries on once the look is chosen.
+func _open_creator(then_begin: bool) -> void:
+	if _creator and is_instance_valid(_creator):
+		return
+	var done := func(_look: Appearance, accepted: bool) -> void:
+		_creator = null
+		if accepted and then_begin:
+			_choose("begin")
+		else:
+			_begin.grab_focus.call_deferred()
+	_creator = CreatorUI.open(done, then_begin)
 
 
 ## Multiplayer: hosting or joining drops into free training first (the
@@ -206,6 +230,7 @@ func _build() -> void:
 		_button("Continue", "continue", column)
 	_button("Free training  ·  everything unlocked", "free", column)
 	_button("Play together  ·  host or join", "together", column)
+	_button("Appearance", "appearance", column)
 	column.add_child(_spacer(12))
 	_button("Settings", "settings", column)
 	_button("Quit", "quit", column)

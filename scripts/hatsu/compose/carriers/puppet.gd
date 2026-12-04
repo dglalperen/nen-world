@@ -154,6 +154,8 @@ func _tick(delta: float) -> void:
 				NenSfx.play(&"puppet_latch", _target, -2.0, 1.15)
 		Phase.HOLD:
 			_step_hold(delta)
+			if is_instance_valid(_target):
+				HatsuSfx.carrier_loop(self, 0.5 + 0.5 * _hold_ratio, 0.95 + 0.2 * clampf(_strain, 0.0, 1.0) + 0.1 * _steer.length(), _target)
 		Phase.LET_GO:
 			if _t >= LET_GO_TIME:
 				_end()

@@ -46,6 +46,10 @@ func _run() -> void:
 		print("[autotest] suite ", suite_name)
 		var suite: RefCounted = load(path).new()
 		await suite.run(self)
+	# Streams still playing at quit are reported as leaked resources: hush them first.
+	for p: Node in get_tree().root.find_children("*", "AudioStreamPlayer*", true, false):
+		p.call(&"stop")
+	await get_tree().create_timer(0.3).timeout
 	get_tree().quit()
 
 

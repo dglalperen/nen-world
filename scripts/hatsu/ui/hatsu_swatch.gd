@@ -5,7 +5,8 @@ extends RefCounted
 ## aura in it, behaving as the property makes it behave. Plain drifts as
 ## soft smoke; elastic stretches and snaps back; adhesive sags and drips;
 ## edged is honed to a turning blade with a glint; electric crackles;
-## heavy sinks, dense, and lands; mist thins to a drifting haze.
+## heavy sinks, dense, and lands; mist thins to a drifting haze; barbed
+## turns slowly, bristling with hooked thorns that catch and bead.
 ## Drawn with plain canvas calls so it costs nothing to show seven at once.
 
 const STONE := Color(0.06, 0.065, 0.085)
@@ -25,6 +26,7 @@ static func draw(ci: CanvasItem, centre: Vector2, radius: float, property: Strin
 		&"electric": _electric(ci, centre, r, t + seed)
 		&"heavy": _heavy(ci, centre, r, t + seed)
 		&"mist": _mist(ci, centre, r, t + seed)
+		&"barbed": _barbed(ci, centre, r, t + seed)
 		_: _plain(ci, centre, r, t + seed)
 	ci.draw_arc(centre, radius, 0.0, TAU, 40, Color(RIM, 0.9), maxf(1.2, radius * 0.07), true)
 	# A sheen on the stone.
@@ -157,3 +159,29 @@ static func _mist(ci: CanvasItem, c: Vector2, r: float, t: float) -> void:
 			continue
 		var alpha := 0.18 * sin(phase * PI)
 		ci.draw_circle(at, r * (0.12 + 0.06 * sin(i + t)), Color(AURA, alpha), true, -1.0, true)
+
+
+static func _barbed(ci: CanvasItem, c: Vector2, r: float, t: float) -> void:
+	# A slow knot of aura with hooked thorns; now and then a thorn beads.
+	var spin := t * 0.35
+	_blob(ci, c, Vector2.ONE * r * 0.3, 0.22, 0.06, t)
+	_blob(ci, c, Vector2.ONE * r * 0.2, 0.7, 0.04, t)
+	var width := maxf(1.0, r * 0.045)
+	for i in 6:
+		var a := spin + TAU * i / 6.0
+		var dir := Vector2(cos(a), sin(a))
+		var side := Vector2(-dir.y, dir.x)
+		var base := c + dir * r * 0.2
+		var tip := c + dir * r * 0.62
+		# The shaft, then the hook curling back against the turn.
+		ci.draw_line(base, tip, Color(AURA, 0.85), width, true)
+		var hook := PackedVector2Array()
+		for k in 5:
+			var u := k / 4.0
+			hook.append(tip + (-dir * 0.16 * u + side * 0.11 * sin(u * PI * 0.9)) * r)
+		ci.draw_polyline(hook, Color(AURA, 0.85), width, true)
+		# A bead of drawn aura gathers on the hook and falls away.
+		var k := fmod(t * 0.5 + i * 0.37, 1.0)
+		if k > 0.6:
+			var drop := hook[4] + Vector2(0, (k - 0.6) * r * 0.5)
+			ci.draw_circle(drop, r * 0.05, Color(AURA, 0.8 * (1.0 - k) / 0.4), true, -1.0, true)

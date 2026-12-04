@@ -5,6 +5,16 @@ extends RefCounted
 ## of the type it is written for, and shows a different way the parts fit:
 ## carriers of every category, every property, every trigger.
 ##
+## Niches (round 3, from the duel sim: scripts/hatsu/sim/duel_sim.gd): the
+## quick finishers (Tally Blade, Stone Bell, Second Thunder, Lamplighter,
+## Hook and Thorn, Oathkeeper) end a fight in ~5 s; Mending Knuckle and Debt
+## Collector win long fights on sustain; Iron Vine, Hollow Crown and Kite
+## Warden win on control; Anvil Fall is the cheapest single blow (best
+## capacity efficiency); Lantern Volley out-ranges Tsumugi; Handshake is the
+## cheapest hold; Rubber Snare and Tar Step are grapplers that hold a body
+## for their fists. Changeling Step and Sleepwalker are for what the duel
+## sim does not score: escaping a blow and seeing through In.
+##
 ## Each entry: {"id", "name", "type" (NenType.Type it is written for), "idea"
 ## (one line), "moves": [HatsuParts.make_move(...)], "conditions"}.
 
@@ -30,13 +40,36 @@ static func all() -> Array[Dictionary]:
 				P.make_move("Anvil", &"one_point", [{"id": &"impact", "level": 2}, &"knockback"], &"heavy", &"charge"),
 			],
 		},
+		{
+			# Round 3: the Echo. Niche: hitting a body that stands its ground
+			# twice per press (in the duel sim the brawler eats both halves).
+			"id": &"second_thunder", "name": "Second Thunder", "type": T.ENHANCER,
+			"idea": "A heavy shot thrown from the shoulder, and a breath later its echo, thinner and harder to see, along the same line.",
+			"moves": [
+				P.make_move("Thunderclap", &"shot", [{"id": &"impact", "level": 2}, &"knockback"], &"heavy", &"echo",
+					{&"trigger": {&"lag": 0.25, &"fidelity": 0.5}}),
+				P.make_move("Afterglow", &"body", [&"heal"], &"plain", &"charge"),
+			],
+		},
 		# --- Transmutation ----------------------------------------------------------
 		{
 			"id": &"rubber_snare", "name": "Rubber Snare", "type": T.TRANSMUTER,
 			"idea": "An elastic line that reels its catch in and holds it; fists that answer a blow with a jolt.",
 			"moves": [
 				P.make_move("Snap Back", &"tether", [&"pull", &"bind"], &"elastic"),
-				P.make_move("Live Wire", &"current", [&"stun"], &"plain", &"on_hit"),
+				# Round 3: a light Impact added. With a stun alone the snare held
+				# a body and had nothing to hurt it with (0 wins in the sim).
+				P.make_move("Live Wire", &"current", [&"stun", {"id": &"impact", "level": 0}], &"plain", &"on_hit"),
+			],
+		},
+		{
+			# Round 3: Barbed. Niche: attrition; the hooks keep stinging
+			# and every slow it lays lasts longer, so a runner is worn down.
+			"id": &"hook_and_thorn", "name": "Hook and Thorn", "type": T.TRANSMUTER,
+			"idea": "A lash of burr-hooked aura that drags its catch in and leaves thorns in it, and knuckles grown thorns of their own.",
+			"moves": [
+				P.make_move("Thorn Lash", &"tether", [&"pull", &"slow"], &"barbed"),
+				P.make_move("Burr Knuckles", &"strike", [&"impact", {"id": &"stun", "level": 0}], &"barbed"),
 			],
 		},
 		{
@@ -44,10 +77,22 @@ static func all() -> Array[Dictionary]:
 			"idea": "A pool of sticky aura that drags at every step taken in it, and hands that brand whatever they grip.",
 			"moves": [
 				P.make_move("Tar Pool", &"field", [&"slow", {"id": &"bind", "level": 0}], &"adhesive", &"proximity"),
-				P.make_move("Gecko Brand", &"cling", [&"mark"]),
+				# Round 3: the grip strikes as it brands (it held, but never hurt).
+				P.make_move("Gecko Brand", &"cling", [&"mark", {"id": &"impact", "level": 0}]),
 			],
 		},
 		# --- Emission ---------------------------------------------------------------
+		{
+			# Round 3: the Relay Burst. Niche: reach without line of sight;
+			# brand two bodies, then hit both from behind cover.
+			"id": &"lamplighter", "name": "Lamplighter", "type": T.EMITTER,
+			"idea": "Quick sparks that leave a wick of aura on whatever they touch; then every wick is lit at once, wherever it stands.",
+			"moves": [
+				P.make_move("Wick", &"shot", [&"mark", {"id": &"impact", "level": 0}], &"plain", &"press",
+					{&"carrier": {&"reach": 0.6}}),
+				P.make_move("Kindle", &"relay", [&"impact", &"knockback"]),
+			],
+		},
 		{
 			"id": &"grey_tide", "name": "Grey Tide", "type": T.EMITTER,
 			"idea": "A bank of mist that slows and tags everyone caught in it, then a slow orb that hunts down whoever it tagged.",
@@ -114,6 +159,16 @@ static func all() -> Array[Dictionary]:
 				P.make_move("Handshake", &"puppet", [&"slow"], &"plain", &"after_strike"),
 			],
 		},
+		{
+			# Round 3: the Covenant. Niche: punishing a brawler; a body that
+			# keeps hitting you pays for the first blow of each exchange.
+			"id": &"oathkeeper", "name": "Oathkeeper", "type": T.MANIPULATOR,
+			"idea": "A summons thrown like a writ: whoever it reaches is bound not to strike you, and the knot snaps shut on whoever does.",
+			"moves": [
+				P.make_move("Summons", &"shot", [&"pact", &"mark"]),
+				P.make_move("Clause", &"strike", [&"impact", &"slow"], &"plain", &"on_hit"),
+			],
+		},
 		# --- Specialization ---------------------------------------------------------
 		{
 			"id": &"changeling_step", "name": "Changeling Step", "type": T.SPECIALIST,
@@ -165,6 +220,239 @@ static func for_type(nen_type: int) -> Array[Dictionary]:
 		(own if p.type == nen_type else rest).append(p)
 	own.append_array(rest)
 	return own
+
+
+# --- Random designs (wandering Nen users, the duel simulator) -----------------------
+
+## Original words a random design is named from.
+const _ABILITY_FIRST := ["Pale", "Quiet", "Hollow", "Ninefold", "Lantern", "Ashen", "Sleeping", "Paper", "Crooked",
+	"Iron", "Low", "Salt", "Moth", "Winter", "Thread", "Borrowed", "Second", "Riverbed", "Unlit", "Grey"]
+const _ABILITY_SECOND := ["Ledger", "Orchard", "Bellows", "Weir", "Kiln", "Spindle", "Lattice", "Harbour", "Cairn",
+	"Tally", "Gauntlet", "Chorus", "Wicket", "Furrow", "Lantern", "Hinge", "Rookery", "Sluice", "Almanac", "Mooring"]
+const _MOVE_WORDS := {
+	&"body": ["Mend", "Bark Skin", "Settle", "Second Wind"], &"strike": ["Knuckle", "Heel", "Counting Fist", "Stamp"],
+	&"one_point": ["Nail", "Anvil", "Keystone"], &"cling": ["Gecko", "Lichen", "Burr"], &"current": ["Spark Line", "Eel", "Arc"],
+	&"shot": ["Pebble", "Lamp", "Flick", "Hailstone"], &"seeker": ["Moth", "Hound", "Lodestar"], &"mine": ["Sleeper", "Seed", "Tripwire"],
+	&"beam": ["Glare", "Sightline", "Long Light"], &"field": ["Tide Pool", "Mire", "Haze", "Commons"],
+	&"slab": ["Step", "Shelf", "Door"], &"bulwark": ["Rampart", "Hedge", "Palisade"], &"pillar": ["Bell", "Geyser", "Cairn"],
+	&"tether": ["Line", "Leash", "Hawser", "Vine"], &"weapon": ["Sickle", "Staff", "Maul", "Awl"],
+	&"puppet_line": ["Kite", "Marionette", "Pulley"], &"sentinel": ["Warden", "Watchstone", "Hound"],
+	&"puppet": ["Glove", "Hand-in-hand", "Rein"], &"foresight": ["Waking", "Augury", "First Sight"],
+	&"rewind": ["Ledger", "Unwind", "Backstep"], &"relay": ["Signal Fire", "Ferry", "Post Road"],
+}
+
+
+## A random, valid design for a user of `nen_type` that fits `budget` of
+## memory capacity: 1..3 moves, parts weighted toward the user's nature
+## (far-off carriers and effects come up rarely), now and then a condition.
+## Deterministic for a given `rng` state. For the wandering Nen users and
+## the duel simulator; the result is unsealed and validates for `nen_type`.
+## Never null: if nothing random fits, a plain home-type move.
+static func random_design(nen_type: int, rng: RandomNumberGenerator, budget := HatsuDesign.CAPACITY) -> HatsuDesign:
+	for attempt in 60:
+		var count := _pick_weighted(rng, [3.0, 4.5, 2.5]) + 1
+		var moves: Array = []
+		var names := {}
+		for i in count:
+			var move := _random_move(nen_type, rng, i == 0, moves)
+			if move.is_empty():
+				continue
+			var name := _move_name(P.carrier_of(move), rng)
+			while names.has(name.to_lower()):
+				name = _move_name(P.carrier_of(move), rng) + " " + ["II", "Again", "Too", "Echo"][rng.randi() % 4]
+			names[name.to_lower()] = true
+			move["name"] = name
+			moves.append(move)
+		if moves.is_empty():
+			continue
+		_give_relay_a_mark(moves, rng)
+		var design := HatsuDesign.composed(_ability_name(rng), moves)
+		# Over budget: drop the last moves, then the last effects, until it fits.
+		while design.capacity_used(nen_type) > budget and design.moves.size() > 1:
+			design.moves.pop_back()
+		if design.capacity_used(nen_type) > budget:
+			var first: Dictionary = design.moves[0]
+			while P.effects_of(first).size() > 1 and design.capacity_used(nen_type) > budget:
+				(first.effects as Array).pop_back()
+		if rng.randf() < 0.35:
+			_add_random_conditions(design, nen_type, rng)
+		if design.validate(nen_type).is_empty() and design.capacity_used(nen_type) <= budget:
+			return design
+	return _fallback_design(nen_type)
+
+
+## A Relay Burst goes nowhere without a mark: if no other move marks, the
+## first other move learns to (else a light branding shot is put first).
+## (A relay marking only itself never fires: it needs a mark to set off.)
+## Only a move that reliably reaches someone (touch or ranged) counts as the
+## marker: the sim showed relays fed by sentinels, mines and fields almost
+## never firing (carrier:relay lift -1.18 with any marker; see duel_sim).
+## The relay is put last, so trimming to budget drops it before its marker.
+static func _give_relay_a_mark(moves: Array, rng: RandomNumberGenerator) -> void:
+	var relay := -1
+	for i in moves.size():
+		if P.carrier_of(moves[i]) == &"relay":
+			relay = i
+	if relay < 0:
+		return
+	var relay_move: Dictionary = moves[relay]
+	moves.remove_at(relay)
+	moves.append(relay_move)
+	relay = moves.size() - 1
+	for i in relay:
+		if _reliable_marker(moves[i]) and P.has_effect(moves[i], &"mark"):
+			return
+	for i in relay:
+		var move: Dictionary = moves[i]
+		if not _reliable_marker(move):
+			continue
+		if P.has_effect(move, &"mark"):
+			return
+		if P.effects_of(move).size() >= P.MAX_EFFECTS:
+			(move.effects as Array).pop_back()
+		(move.effects as Array).append({"id": &"mark", "level": 0})
+		if P.move_problems(move).is_empty():
+			return
+		(move.effects as Array).pop_back()
+	# No move fit to carry it: a light branding shot goes in, in place of an unreliable one.
+	var brand := P.make_move(_move_name(&"shot", rng) + " Brand", &"shot", [{"id": &"mark", "level": 0}])
+	moves.insert(0, brand)
+	while moves.size() > P.MAX_MOVES:
+		moves.remove_at(1)
+
+
+static func _reliable_marker(move: Dictionary) -> bool:
+	var carrier := P.carrier_of(move)
+	var reach := P.reach(carrier)
+	return carrier != &"relay" and (reach == P.Reach.TOUCH or reach == P.Reach.RANGED)
+
+
+static func _random_move(nen_type: int, rng: RandomNumberGenerator, first: bool, others: Array) -> Dictionary:
+	# Carrier: weighted by affinity cubed (the first move keeps closer to home).
+	var carriers: Array[StringName] = []
+	var weights: Array = []
+	for id in P.ids(P.KIND_CARRIER):
+		var a := NenType.affinity(nen_type, P.category_of(P.KIND_CARRIER, id))
+		if a <= 0.0:
+			continue
+		carriers.append(id)
+		weights.append(pow(a, 5.0 if first else 3.0))
+	if carriers.is_empty():
+		return {}
+	var carrier: StringName = carriers[_pick_weighted(rng, weights)]
+	# Trigger: on press most often.
+	var triggers := P.triggers_for(carrier)
+	var trigger_weights: Array = []
+	for t in triggers:
+		trigger_weights.append(4.0 if t == &"press" else 1.0)
+	var trigger: StringName = triggers[_pick_weighted(rng, trigger_weights)]
+	# Property: plain half the time.
+	var property: StringName = &"plain"
+	if rng.randf() < (0.1 if P.reach(carrier) == P.Reach.SELF else 0.45):
+		var props: Array[StringName] = []
+		for id in P.PROPERTIES:
+			if id != &"plain":
+				props.append(id)
+		property = props[rng.randi() % props.size()]
+	# Effects: 1..3 that make sense on the carrier, weighted by affinity squared.
+	var possible: Array[StringName] = []
+	var effect_weights: Array = []
+	var reach := P.reach(carrier)
+	for id in P.effects_for(carrier):
+		var a := NenType.affinity(nen_type, P.category_of(P.KIND_EFFECT, id))
+		if a <= 0.0:
+			continue
+		# Mending and hardening only where they reach the user (no one writes
+		# a shot that heals the enemy).
+		if (id == &"heal" or id == &"shield") and not reach in [P.Reach.SELF, P.Reach.TOUCH, P.Reach.AREA]:
+			continue
+		possible.append(id)
+		effect_weights.append(a * a)
+	if possible.is_empty():
+		return {}
+	var wanted := _pick_weighted(rng, [4.5, 4.0, 1.5]) + 1
+	var effects: Array = []
+	var taken := {}
+	for n in wanted:
+		if possible.is_empty():
+			break
+		var k := _pick_weighted(rng, effect_weights)
+		var id: StringName = possible[k]
+		possible.remove_at(k)
+		effect_weights.remove_at(k)
+		if (id == &"pull" and (taken.has(&"knockback") or taken.has(&"swap"))) \
+				or (id == &"knockback" and taken.has(&"pull")) or (id == &"swap" and taken.has(&"pull")):
+			continue
+		taken[id] = true
+		effects.append({"id": id, "level": _pick_weighted(rng, [3.0, 5.0, 2.0])})
+	if effects.is_empty():
+		return {}
+	# Tunables: the carrier's own, nudged off their defaults.
+	var params := {}
+	var carrier_params := {}
+	for p in P.params_of(P.KIND_CARRIER, carrier):
+		if rng.randf() < 0.5:
+			carrier_params[p.id] = clampf(float(p.default) + rng.randf_range(-0.3, 0.3), 0.0, 1.0)
+	if not carrier_params.is_empty():
+		params[P.KIND_CARRIER] = carrier_params
+	var move := P.make_move("", carrier, effects, property, trigger, params)
+	if not P.move_problems(move).is_empty():
+		# Mist on the body, a property on a state of mind...: plain instead.
+		move.property = &"plain"
+	if carrier == &"puppet" and trigger == &"press":
+		var marks := false
+		for other: Dictionary in others:
+			marks = marks or P.has_effect(other, &"mark")
+		if not marks:
+			move.trigger = &"after_strike"
+	return move if P.move_problems(move).is_empty() else {}
+
+
+static func _add_random_conditions(design: HatsuDesign, nen_type: int, rng: RandomNumberGenerator) -> void:
+	var ids: Array = HatsuConditions.CATALOG.keys()
+	var count := 1 + (1 if rng.randf() < 0.3 else 0)
+	for n in count:
+		var id: StringName = ids[rng.randi() % ids.size()]
+		if design.condition_level(id) >= 0:
+			continue
+		var levels := HatsuConditions.levels(id).size()
+		design.conditions.append({"id": id, "level": rng.randi() % maxi(levels, 1)})
+		if not design.validate(nen_type).is_empty():
+			design.conditions.pop_back()
+
+
+## The plainest home move: a shot, a blow, a chain...
+static func _fallback_design(nen_type: int) -> HatsuDesign:
+	var carrier: StringName = P.carriers_of(nen_type)[0] if not P.carriers_of(nen_type).is_empty() else &"strike"
+	var effect: StringName = &"impact" if P.reach(carrier) != P.Reach.SELF else &"shield"
+	if nen_type == T.SPECIALIST:
+		carrier = &"foresight"
+		effect = &"reveal"
+	return HatsuDesign.composed("Plain Hand", [P.make_move("First Form", carrier, [effect])])
+
+
+static func _ability_name(rng: RandomNumberGenerator) -> String:
+	return "%s %s" % [_ABILITY_FIRST[rng.randi() % _ABILITY_FIRST.size()], _ABILITY_SECOND[rng.randi() % _ABILITY_SECOND.size()]]
+
+
+static func _move_name(carrier: StringName, rng: RandomNumberGenerator) -> String:
+	var words: Array = _MOVE_WORDS.get(carrier, ["Form"])
+	return words[rng.randi() % words.size()]
+
+
+## Index picked with probability proportional to `weights`.
+static func _pick_weighted(rng: RandomNumberGenerator, weights: Array) -> int:
+	var total := 0.0
+	for w: float in weights:
+		total += maxf(w, 0.0)
+	if total <= 0.0:
+		return 0
+	var roll := rng.randf() * total
+	for i in weights.size():
+		roll -= maxf(float(weights[i]), 0.0)
+		if roll <= 0.0:
+			return i
+	return weights.size() - 1
 
 
 ## A fresh, unsealed HatsuDesign of preset `id` (null if unknown).

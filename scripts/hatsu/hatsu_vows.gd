@@ -388,7 +388,7 @@ func _feedback(id: StringName, severity: float) -> void:
 	VowBreakEffect.spawn(player, severity)
 	player.camera_rig.add_trauma(0.45 + 0.25 * severity)
 	player.camera_rig.kick_fov(-4.0 * severity)
-	NenSfx.play(&"exhaust", player, NenSfx.strength_db(severity, 6.0), 0.92)
+	HatsuSfx.play(&"vow_break", player, NenSfx.strength_db(severity, 6.0), 1.04 - 0.08 * clampf(severity, 0.0, 1.25))
 	_label_text = "%s broken" % C.condition_name(id)
 	_label_vow = true
 	_label_fade = 1.0

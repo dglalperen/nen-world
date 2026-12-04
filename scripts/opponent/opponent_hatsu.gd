@@ -44,6 +44,8 @@ const NEN_TYPE := NenType.Type.TRANSMUTER
 const REASON := "Tsumugi grew up reeling silk off cocoons. Her aura came off her like a filament, so she made it one: raw silk, fine, strong and sticky."
 const LINE := &"line"
 const COCOON := &"cocoon"
+## A move used up close (a field round the body): none of hers, a wanderer's.
+const CLOSE := &"close"
 const MOVE_IDS := {LINE: "Spindle Line", COCOON: "Cocoon"}
 const L := OpponentTier.Level
 ## Seconds of the spoken name per tier (the Spoken Name condition's level).
@@ -90,6 +92,8 @@ var last_resist := 1.0
 ## The last contact's target and when (ms), for "did the line land".
 var last_contact_target: Node3D
 var last_contact_msec := -100000
+## Draw the filament between the hands while the name is said (her silk).
+var draw_thread := true
 
 var _ids: Array[StringName] = []
 var _carriers: Array = []
@@ -155,6 +159,7 @@ func setup(partner_: Node3D, aura_: AuraState, tier: int) -> void:
 	partner = partner_
 	aura = aura_
 	level = tier
+	NenFx.aura_voice(partner_) # Her aura heard on her body (positional loops).
 	nen.aura = aura
 	nen.hatsu = self
 	cancel()
@@ -180,6 +185,23 @@ func setup(partner_: Node3D, aura_: AuraState, tier: int) -> void:
 		_flight.append(0.0)
 		_cooldown.append(0.0)
 		_was_active.append(false)
+
+
+## The ability's name and kanji, a move's spoken name, the id of move `i`.
+func ability_name() -> String:
+	return ABILITY
+
+
+func ability_kanji() -> String:
+	return KANJI
+
+
+func move_name(id: StringName) -> String:
+	return MOVE_IDS.get(id, "")
+
+
+func id_at(i: int) -> StringName:
+	return _ids[i] if i >= 0 and i < _ids.size() else &""
 
 
 func has_moves() -> bool:
@@ -578,6 +600,8 @@ func _step_look(delta: float) -> void:
 	var armed := false
 	for a in _armed:
 		armed = armed or a
+	if partner: # The silk drawn off her wrist while she speaks the name; Cocoon lying in wait.
+		NenFx.hatsu(&"gather", [self, partner, _spin if _spin > 0.01 else -1.0, armed, &"adhesive"])
 	_armed_glow = move_toward(_armed_glow, 1.0 if armed else 0.0, delta * 3.0)
 	var spinning := _spin > 0.01
 	var any := spinning or _armed_glow > 0.01
@@ -594,8 +618,8 @@ func _step_look(delta: float) -> void:
 	for side in 2:
 		_wisps[side].global_position = hands[side]
 		_wisps[side].color.a = 0.5 * clampf(0.35 + 0.65 * maxf(_spin, _armed_glow), 0.0, 1.0)
-	_thread.visible = spinning
-	if not spinning:
+	_thread.visible = spinning and draw_thread
+	if not _thread.visible:
 		return
 	# Drawn from the right wrist toward the left hand, lengthening with the name.
 	var a := hands[1]

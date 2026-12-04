@@ -18,7 +18,7 @@ const GATHER_OUT := 14.0
 ## (the knuckles sit a little ahead of the palms' centre).
 const PALM_GAP := -0.2
 
-var player: Player
+var player: Node3D
 var gathering := false
 var charge := 0.0
 ## 0..1 through the thrust, < 0 when not thrusting.
@@ -32,7 +32,7 @@ var _overlay_on := false
 var _overlay := Callable(self, "pose_layer")
 
 
-func _init(player_: Player) -> void:
+func _init(player_: Node3D) -> void:
 	player = player_
 
 
@@ -94,7 +94,7 @@ static func aim_from(player_: Node3D, from: Vector3, range_: float) -> Vector3:
 
 ## Midpoint between the palms, a little forward, where a ball of `radius` sits.
 func palm_point(radius: float) -> Vector3:
-	var pose := player.animator.pose
+	var pose: ProceduralPose = player.animator.pose
 	var skeleton := pose.get_skeleton()
 	if skeleton == null or not pose.fists_ready:
 		return player.global_position + Vector3.UP * 1.2 + player.visual.global_basis.z * 0.35

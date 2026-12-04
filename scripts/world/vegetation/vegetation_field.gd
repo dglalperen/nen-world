@@ -129,5 +129,7 @@ static func bake() -> ImageTexture:
 			grass *= smoothstep(0.68, 0.86, up)
 			grass *= 1.0 - smoothstep(TREE_LINE.y - 6.0, TREE_LINE.y + 14.0, h)
 			grass *= 1.0 - smoothstep(140.0, 155.0, r)
+			# The training spots, the water and its banks (WorldSites).
+			grass *= 1.0 - WorldSites.grass_clear(x, z)
 			image.set_pixel(i, j, Color(h, clampf(grass, 0.0, 1.0), tallness(x, z, f), flowers(x, z, f)))
 	return ImageTexture.create_from_image(image)

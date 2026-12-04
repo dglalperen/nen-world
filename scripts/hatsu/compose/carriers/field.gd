@@ -101,7 +101,7 @@ func begin(_charge: float) -> void:
 		face(_centre - player.global_position)
 	else:
 		_centre = _ground(player.global_position)
-	NenSfx.play(&"leak_gather", player, -8.0, 0.9)
+	HatsuSfx.carrier(self, &"form")
 	set_overlay(true)
 
 
@@ -141,7 +141,9 @@ func tick(delta: float) -> void:
 			_hum_clock -= delta
 			if _hum_clock <= 0.0:
 				_hum_clock = 1.1
-				NenSfx.play(&"en_ping", _centre + Vector3.UP, -10.0, 0.7)
+				if not _dwell.is_empty():
+					HatsuSfx.carrier(self, &"contact", _centre + Vector3.UP)
+			HatsuSfx.carrier_loop(self, 0.4 + 0.6 * clampf(_life / GROW_TIME, 0.0, 1.0), 1.1 - 0.15 * _radius / maxf(_full_radius(), 0.1), _centre + Vector3.UP)
 			if _life >= _duration() or nen.aura.reserve <= 0.5:
 				_close()
 		State.CLOSE:
@@ -213,7 +215,7 @@ func _throw_seed() -> void:
 		else player.global_position + Vector3.UP * 1.0
 	_seed.visible = true
 	_seed.global_position = _seed_from
-	NenSfx.play(&"ryu_whoosh", player, -2.0, 0.8)
+	HatsuSfx.carrier(self, &"throw")
 
 
 func _bloom() -> void:
@@ -226,8 +228,7 @@ func _bloom() -> void:
 	_rim.emitting = true
 	_inside.emitting = true
 	_slam = 1.0
-	NenSfx.play(&"en_open", _centre + Vector3.UP * 0.5, 0.0, 0.85)
-	NenSfx.play(&"surge_land", _centre, -6.0, 1.3)
+	HatsuSfx.carrier(self, &"open", _centre + Vector3.UP * 0.5)
 	var dist: float = player.camera_rig.camera.global_position.distance_to(_centre) if player.camera_rig.camera else 8.0
 	player.camera_rig.add_trauma(clampf(0.35 - dist / 50.0, 0.08, 0.3))
 	AuraShotBurst.spawn(scene_root(), _centre + Vector3.UP * 0.03, Vector3.UP, 0.8, AuraShotBurst.Kind.SURFACE, 0.8)
@@ -243,7 +244,7 @@ func _close() -> void:
 	_inside.emitting = false
 	_dwell.clear()
 	puff(scene_root(), _centre + Vector3.UP * 0.6, _radius * 0.6, 24, 1.4, 0.8, 0.3)
-	NenSfx.play(&"ren_release", _centre + Vector3.UP, -4.0, 0.9)
+	HatsuSfx.carrier(self, &"end", _centre + Vector3.UP)
 
 
 func _reach_inside() -> void:

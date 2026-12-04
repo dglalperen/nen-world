@@ -70,12 +70,11 @@ static func spawn(parent: Node, peer_id_: int, display_name_: String) -> RemoteP
 	# Never take over the view. Must be cleared before entering the tree.
 	var camera := puppet.get_node(^"CameraRig/Yaw/Pitch/SpringArm3D/Camera3D") as Camera3D
 	camera.current = false
-	# The aura's own loops are non-positional sounds of "my body": a puppet
-	# gets a few positional one-shots from here instead.
+	# The aura's loops hum on the puppet's body (NenAudio's positional mode);
+	# its Ren burst and swishes are played from the owner's events here.
 	var audio := puppet.get_node_or_null(^"NenAudio")
 	if audio:
-		puppet.remove_child(audio)
-		audio.free()
+		audio.set(&"positional", true)
 	var driver := RemotePlayer.new()
 	driver.name = "Net"
 	driver.peer_id = peer_id_
@@ -224,6 +223,11 @@ func apply_profile(profile: Dictionary) -> void:
 	if profile.has("name"):
 		set_display_name(str(profile.name))
 	_apply_hatsu_profile(profile)
+	# The owner's Appearance (CharacterDresser), when their side sends one.
+	if profile.get("look") is Dictionary:
+		var look := player.get_node_or_null(^"Look") as PlayerLook
+		if look:
+			look.wear(Appearance.from_dict(profile.look))
 
 
 ## The owner's Hatsu: the same design (so the same carriers) and category.

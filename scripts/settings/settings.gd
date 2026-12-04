@@ -49,6 +49,14 @@ var shadow_quality := 2
 var ssao := true
 var glow := true
 
+# World (WorldTime, WorldWeather)
+## 0 = the day runs, then fixed dawn, noon, dusk, night (WorldTime.PRESET_HOURS).
+var time_of_day := 0
+## Index into WorldTime.DAY_LENGTHS (real minutes per day).
+var day_length := 1
+## 0 = changing, then fixed clear, overcast, light rain, mist.
+var weather := 0
+
 # Interface
 var hud_scale := 1.4
 var glyphs := Glyphs.XBOX
@@ -330,6 +338,7 @@ const _SAVED := {
 	"display": ["window_mode", "vsync", "fps_cap", "render_scale", "msaa", "shadow_quality", "ssao", "glow"],
 	"interface": ["hud_scale", "glyphs", "show_control_hints", "hints_expanded"],
 	"audio": ["volume_master", "volume_music", "volume_sfx", "volume_ambience", "volume_ui"],
+	"world": ["time_of_day", "day_length", "weather"],
 }
 
 

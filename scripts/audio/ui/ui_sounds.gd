@@ -15,6 +15,8 @@ const OPEN_QUIET := 0.2
 static var _last_hover := 0.0
 static var _last_tick := 0.0
 static var _quiet_until := 0.0
+## Roots given to attach() (freed ones are dropped as they are met).
+static var _roots: Array = []
 
 
 static func _now() -> float:
@@ -65,12 +67,29 @@ static func close() -> void:
 
 
 ## Connects every control under `root` (now and later) to the sounds above.
+## Later controls are caught by one static `node_added` handler that knows
+## the attached roots (no lambda capturing a root, so nothing calls back into
+## a menu once it is freed; freed roots are simply dropped from the list).
 static func attach(root: Node) -> void:
 	for node in root.find_children("*", "Control", true, false):
 		_wire(node)
-	root.get_tree().node_added.connect(func(node: Node) -> void:
-		if is_instance_valid(root) and node is Control and root.is_ancestor_of(node):
-			_wire(node))
+	if not root in _roots:
+		_roots.append(root)
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree and not tree.node_added.is_connected(_on_node_added):
+		tree.node_added.connect(_on_node_added)
+
+
+static func _on_node_added(node: Node) -> void:
+	if not node is Control:
+		return
+	for k in range(_roots.size() - 1, -1, -1):
+		var root: Variant = _roots[k]
+		if not is_instance_valid(root):
+			_roots.remove_at(k)
+		elif (root as Node).is_ancestor_of(node):
+			_wire(node)
+			return
 
 
 static func _wire(node: Node) -> void:

@@ -312,8 +312,10 @@ func on_fx(sender: int, target_type: int, target_id: int, effect: StringName, st
 	fx_received += 1
 	var fx := NenEffects.of(node)
 	_applying_mirror = true
+	NenEffects.mirroring = true # The owner already applied diminishing returns.
 	if strength <= 0.0:
 		fx.clear(effect)
 	else:
 		fx.apply(effect, strength, left, Net.node_of(source_type, source_id), tint)
+	NenEffects.mirroring = false
 	_applying_mirror = false

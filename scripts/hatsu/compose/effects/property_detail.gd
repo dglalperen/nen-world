@@ -7,6 +7,8 @@ extends Node3D
 ##   electric  jagged arcs crackling over it, re-struck many times a second
 ##   heavy     dense smoke sinking off it
 ##   mist      a faint haze spreading off it, barely there
+##   barbed    small hooked thorns of smoke standing out of it, flexing
+##             like a burr's (round 3)
 ## A child of the carrier's aura geometry: it follows it, in its frame
 ## (edged glints run round its local Y axis). `strength` fades it (0..1).
 
@@ -86,6 +88,12 @@ func _ready() -> void:
 				"velocity": Vector2(0.1, 0.3), "gravity": Vector3(0, -1.2, 0), "amount": 20, "lifetime": 1.1,
 				"alpha": 0.45, "size": Vector2(0.9, 1.6), "quad": radius * 0.9, "energy": 1.1, "damping": Vector2(0.2, 0.6)})
 			_particles.emitting = true
+		&"barbed":
+			_ribbons(2.4, 0.22)
+			for i in 7:
+				var v := _sphere_point()
+				_ends.append(v)
+				_twang.append(randf() * TAU)
 		&"mist":
 			_particles = NenFx.wisps(self, tint, {"radius": radius * 1.2, "spread": 180.0, "velocity": Vector2(0.05, 0.25),
 				"gravity": Vector3(0, 0.05, 0), "amount": 14, "lifetime": 1.8, "alpha": 0.1, "size": Vector2(1.4, 2.4),
@@ -119,6 +127,7 @@ func _process(delta: float) -> void:
 		&"adhesive": _draw_adhesive(xf, eye)
 		&"edged": _draw_edged(xf, eye)
 		&"electric": _draw_electric(delta, xf, eye)
+		&"barbed": _draw_barbed(xf, eye)
 	_mesh.surface_end()
 
 
@@ -143,6 +152,31 @@ func _draw_elastic(delta: float, xf: Transform3D, eye: Vector3) -> void:
 			points.append(a.lerp(b, s) + side * wobble * radius * 3.0)
 			widths.append(lerpf(0.016, 0.006 + 0.006 * (1.0 - stretch), sin(PI * s)) * maxf(radius / 0.3, 0.5))
 		NenFx.ribbon(_mesh, points, eye, 0.01, strength * 0.85, 0.0, float(i), widths)
+
+
+## Thorns: a short spine out of the surface, then a hook curling back,
+## tapering to a point; each flexes slowly on its own beat.
+func _draw_barbed(xf: Transform3D, eye: Vector3) -> void:
+	var size_k := maxf(radius / 0.3, 0.5)
+	for i in _ends.size():
+		var out := (xf.basis * _ends[i]).normalized()
+		var root := xf.origin + out * radius * 0.92
+		var side := out.cross(Vector3.UP)
+		if side.length_squared() < 1e-4:
+			side = Vector3.RIGHT
+		side = side.normalized().rotated(out, _twang[i])
+		var flex := 0.5 + 0.5 * sin(_time * 1.7 + _twang[i] * 3.0)
+		var length := radius * (0.38 + 0.12 * flex)
+		var points := PackedVector3Array()
+		var widths := PackedFloat32Array()
+		for k in 9:
+			var s := k / 8.0
+			# Straight out for the first half, then hooked back toward the surface.
+			var hook := maxf(0.0, s - 0.5) * 2.0
+			var p := root + out * length * (s - 0.55 * hook * hook) + side * length * (0.75 * hook * hook + 0.05 * flex * s)
+			points.append(p)
+			widths.append(lerpf(0.016, 0.002, s) * size_k)
+		NenFx.ribbon(_mesh, points, eye, 0.01, strength * 0.9, 0.0, float(i), widths)
 
 
 func _draw_adhesive(xf: Transform3D, eye: Vector3) -> void:

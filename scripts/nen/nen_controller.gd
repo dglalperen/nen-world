@@ -221,6 +221,10 @@ func select_hatsu(category: int) -> void:
 ## With `persist` false the design is only worn for now (the builder's "Try
 ## it"): progress and the save file keep the one the user really has.
 func apply_design(new_design: HatsuDesign, persist := true) -> void:
+	if persist and progress:
+		# A rewrite keeps what survives of each move's mastery (NenProgress.carry_mastery).
+		var old_moves: Array = HatsuDesign.from_dict(progress.hatsu_design).moves if not progress.hatsu_design.is_empty() else []
+		progress.carry_mastery(old_moves, new_design.moves if new_design else [])
 	design = new_design
 	if persist:
 		progress.hatsu_design = new_design.to_dict() if new_design else {}
@@ -552,6 +556,8 @@ func set_progress(data: NenProgress) -> void:
 		progress.proficiency_changed.disconnect(_on_proficiency_changed)
 		progress.quality_grew.disconnect(_on_quality_grew)
 		progress.awakened_changed.disconnect(_on_awakened_changed)
+		if progress.move_milestone.is_connected(_on_move_milestone):
+			progress.move_milestone.disconnect(_on_move_milestone)
 	progress = data
 	var saved := HatsuDesign.from_dict(data.hatsu_design) if not data.hatsu_design.is_empty() else null
 	if saved != design:
@@ -562,6 +568,7 @@ func set_progress(data: NenProgress) -> void:
 	progress.proficiency_changed.connect(_on_proficiency_changed)
 	progress.quality_grew.connect(_on_quality_grew)
 	progress.awakened_changed.connect(_on_awakened_changed)
+	progress.move_milestone.connect(_on_move_milestone)
 	_recompute_stats()
 	aura.reserve = aura.stats.reserve_max
 	_apply_gates(true)
@@ -848,6 +855,44 @@ func _report_training(delta: float) -> void:
 		p.tire(effort, delta)
 	if effort < NenProgress.STRAIN_FLOOR and mode != AuraState.Mode.ZETSU:
 		p.rest(delta, 0.1)
+
+
+# --- Hatsu move mastery (round 3) ---------------------------------------------------
+
+## A move of the user's own Hatsu reached something that mattered (reported by
+## ComposedHatsu): `strain` 0..1 how much (pressure, the limit), `seconds` how
+## long. Trains the move's mastery and Hatsu itself, and tires the body once.
+func report_hatsu_move(move: Dictionary, strain: float, seconds: float) -> void:
+	if progress == null or not progress.awakened:
+		return
+	progress.train_move(move, strain, seconds)
+	if progress.sandbox:
+		return # Free training refines moves but teaches and tires nothing else.
+	progress.train(T.HATSU, Q.OUTPUT, strain, seconds, false)
+	progress.tire(strain, seconds * 0.5)
+
+
+## A move crossed a mastery milestone: a growth slip (ProgressToast, the
+## same as a technique's) and the technique's own refinement moment.
+func _on_move_milestone(key: String, milestone: int) -> void:
+	var move := {}
+	if design:
+		for m in design.moves:
+			if NenProgress.move_key(m) == key:
+				move = m
+	if move.is_empty():
+		return
+	var name := HatsuParts.move_name(move)
+	var line := HatsuParts.milestone_line(move, milestone)
+	var title := "%s %s" % [name, line.trim_suffix(" now").trim_suffix(": mastered")]
+	if title.length() > 28:
+		title = name
+	var toast := get_tree().root.get_node_or_null(^"NenProgressUi/Toasts") if is_inside_tree() else null
+	if toast and toast.has_method(&"notify"):
+		toast.call(&"notify", "hatsu_move_" + key, "発", title, HatsuParts.MASTERY_GRADES[milestone],
+			progress.move_mastery(move))
+	if hatsu and is_instance_valid(hatsu) and hatsu.has_method(&"on_move_refined"):
+		hatsu.call(&"on_move_refined", move, milestone)
 
 
 func _on_ren_burst(strength: float) -> void:

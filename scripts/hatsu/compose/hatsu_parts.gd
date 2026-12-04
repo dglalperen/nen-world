@@ -45,6 +45,7 @@ const CARRIERS := {
 	&"mine": T.EMITTER,         # existing form: a trap on a surface
 	&"beam": T.EMITTER,         # a held ray
 	&"field": T.EMITTER,        # a zone around the user or thrown down
+	&"relay": T.EMITTER,        # round 3: a burst sent to every mark the user has left
 	&"slab": T.CONJURER,        # existing form
 	&"bulwark": T.CONJURER,     # existing form
 	&"pillar": T.CONJURER,      # existing form
@@ -59,7 +60,7 @@ const CARRIERS := {
 
 ## What the aura is like. All are Transmutation (their potency is the user's
 ## Transmutation affinity); &"plain" costs nothing.
-const PROPERTIES := [&"plain", &"elastic", &"adhesive", &"edged", &"electric", &"heavy", &"mist"]
+const PROPERTIES := [&"plain", &"elastic", &"adhesive", &"edged", &"electric", &"heavy", &"mist", &"barbed"]
 
 ## id -> category.
 const EFFECTS := {
@@ -77,9 +78,10 @@ const EFFECTS := {
 	&"drain": T.SPECIALIST,     # aura taken and given to the user
 	&"swap": T.SPECIALIST,      # user and target trade places
 	&"reveal": T.SPECIALIST,    # hidden things (In) shown as if by Gyo
+	&"pact": T.MANIPULATOR,     # round 3: a covenant: striking the user breaks it, and it strikes back
 }
 
-const TRIGGERS := [&"press", &"charge", &"after_strike", &"on_hit", &"proximity", &"delay"]
+const TRIGGERS := [&"press", &"charge", &"after_strike", &"on_hit", &"proximity", &"delay", &"echo"]
 
 ## Part kinds, and the move param keys of the parts that aren't effects.
 const KIND_CARRIER := &"carrier"
@@ -116,6 +118,21 @@ enum Reach {
 ## Seconds a DELAY trigger waits at param 0 and 1.
 const DELAY_RANGE := Vector2(0.4, 4.0)
 
+## Round-3 balance (scripts/hatsu/sim/duel_sim.gd, every preset and 240
+## random designs against a brawler, a skirmisher and Tsumugi). Each part's
+## "lift" (how much better the designs that use it fare than their type's
+## mean) showed the outliers; costs moved toward the middle:
+## - must-picks made dearer: Possession 17 -> 20 (a free hold on any body
+##   it touched), Conjured Arm 10 -> 12 (the best damage per AP of any
+##   carrier), Foresight 14 -> 16 (evading a share of every blow), Aura
+##   Mine 12 -> 13; Node Seal 11 -> 13 (below).
+## - dead weight made cheaper: Tacky Grip 10 -> 8, Seeker Orb 13 -> 11,
+##   Bulwark and Rising Pillar 12 -> 10, Sentinel 15 -> 12, Current 13 -> 12,
+##   One Point 11 -> 10; Command 10 -> 7, Exchange 10 -> 8, Brand and Drag
+##   5 -> 4, Mist 6 -> 4. They were sound but priced as if they won fights,
+##   and in the sim they mostly set up the moves that do.
+## Impact stays the strongest single pick: it is the one effect that ends a
+## fight by itself. Its rivals were brought up instead (Barbed, the Relay).
 const CARRIER_INFO := {
 	&"body": {
 		"name": "Whole Body",
@@ -134,21 +151,21 @@ const CARRIER_INFO := {
 	&"one_point": {
 		"name": "One Point",
 		"description": "Everything gathered into the right fist and nowhere else. The blow from it lands many times harder; the rest of the body goes thin.",
-		"cost": 11.0, "reach": Reach.TOUCH,
+		"cost": 10.0, "reach": Reach.TOUCH,
 		"noun": "all of your aura gathered into one fist", "target": "whatever that fist lands on",
 		"triggers": [&"press", &"charge"],
 	},
 	&"cling": {
 		"name": "Tacky Grip",
 		"description": "Palms and soles turned tacky as a gecko's. Climb any face, hang from ceilings, and whatever you take hold of feels it.",
-		"cost": 10.0, "reach": Reach.TOUCH,
+		"cost": 8.0, "reach": Reach.TOUCH,
 		"noun": "tacky aura on palms and soles", "target": "whatever you take hold of",
 		"triggers": [&"press"],
 	},
 	&"current": {
 		"name": "Current",
 		"description": "The aura on the fists turned to a live current. Every blow that lands discharges into its target and arcs on.",
-		"cost": 13.0, "reach": Reach.TOUCH,
+		"cost": 12.0, "reach": Reach.TOUCH,
 		"noun": "aura run through the fists as a current", "target": "whatever the blows discharge into",
 		"triggers": [&"press", &"charge", &"on_hit"],
 	},
@@ -157,19 +174,19 @@ const CARRIER_INFO := {
 		"description": "A ball gathered between the palms and thrust away along the aim. It thins with every metre it flies.",
 		"cost": 8.0, "reach": Reach.RANGED,
 		"noun": "ball of aura thrust from the palms", "target": "whatever it strikes",
-		"triggers": [&"press", &"charge", &"after_strike", &"on_hit", &"delay"],
+		"triggers": [&"press", &"charge", &"after_strike", &"on_hit", &"delay", &"echo"],
 	},
 	&"seeker": {
 		"name": "Seeker Orb",
 		"description": "A slow orb with a thread of will left in it. It turns after its target, and after a marked one first of all.",
-		"cost": 13.0, "reach": Reach.RANGED,
+		"cost": 11.0, "reach": Reach.RANGED,
 		"noun": "slow orb that turns after its target", "target": "whatever it reaches",
-		"triggers": [&"press", &"charge", &"after_strike", &"on_hit", &"delay"],
+		"triggers": [&"press", &"charge", &"after_strike", &"on_hit", &"delay", &"echo"],
 	},
 	&"mine": {
 		"name": "Aura Mine",
 		"description": "A charge of aura set down where you aim and left armed. Whoever comes close sets it off.",
-		"cost": 12.0, "reach": Reach.TRAP,
+		"cost": 13.0, "reach": Reach.TRAP,
 		"noun": "charge of aura left lying armed", "target": "whoever sets it off",
 		"triggers": [&"press", &"charge", &"proximity", &"delay"],
 	},
@@ -185,7 +202,14 @@ const CARRIER_INFO := {
 		"description": "Aura spread into a zone, around you or flung down ahead. Whoever stands inside it is steeped in what it carries.",
 		"cost": 13.0, "reach": Reach.AREA,
 		"noun": "zone of aura spread out from you", "target": "whoever stands inside",
-		"triggers": [&"press", &"charge", &"on_hit", &"proximity", &"delay"],
+		"triggers": [&"press", &"charge", &"on_hit", &"proximity", &"delay", &"echo"],
+	},
+	&"relay": {
+		"name": "Relay Burst",
+		"description": "A spark of aura sent down the thread every mark of yours still holds. It bursts at the mark, wherever it stands, and takes in whoever is close to it.",
+		"cost": 11.0, "reach": Reach.RANGED,
+		"noun": "spark of aura sent down the thread to every mark you have left", "target": "whoever stands at a mark",
+		"triggers": [&"press", &"charge", &"after_strike", &"on_hit", &"delay", &"echo"],
 	},
 	&"slab": {
 		"name": "Condensed Slab",
@@ -197,16 +221,16 @@ const CARRIER_INFO := {
 	&"bulwark": {
 		"name": "Bulwark",
 		"description": "A curved rampart of condensed panels raised around you, facing the aim. It stops what is thrown and shoves aside what stands in it.",
-		"cost": 12.0, "reach": Reach.CONSTRUCT,
+		"cost": 10.0, "reach": Reach.CONSTRUCT,
 		"noun": "rampart of aura raised around you", "target": "whatever strikes against it",
 		"triggers": [&"press", &"charge", &"on_hit", &"proximity"],
 	},
 	&"pillar": {
 		"name": "Rising Pillar",
 		"description": "A column of condensed aura that bursts up from the ground where you aim, striking and lifting what stands there.",
-		"cost": 12.0, "reach": Reach.TRAP,
+		"cost": 10.0, "reach": Reach.TRAP,
 		"noun": "column of aura that bursts up from the ground", "target": "whatever it lifts",
-		"triggers": [&"press", &"charge", &"after_strike", &"proximity", &"delay"],
+		"triggers": [&"press", &"charge", &"after_strike", &"proximity", &"delay", &"echo"],
 	},
 	&"tether": {
 		"name": "Tether",
@@ -218,7 +242,7 @@ const CARRIER_INFO := {
 	&"weapon": {
 		"name": "Conjured Arm",
 		"description": "A weapon of solid aura made in the hand, with weight and an edge of its own. It stays until you let it go.",
-		"cost": 10.0, "reach": Reach.TOUCH,
+		"cost": 12.0, "reach": Reach.TOUCH,
 		"noun": "weapon conjured into the hand", "target": "whatever it cuts",
 		"triggers": [&"press", &"charge"],
 	},
@@ -232,21 +256,21 @@ const CARRIER_INFO := {
 	&"sentinel": {
 		"name": "Sentinel",
 		"description": "A loose object soaked with an order and let go. It keeps at your shoulder and rams whatever comes near, on its own.",
-		"cost": 15.0, "reach": Reach.CONSTRUCT,
+		"cost": 12.0, "reach": Reach.CONSTRUCT,
 		"noun": "object soaked with an order to guard you", "target": "whatever it rams",
 		"triggers": [&"press", &"on_hit", &"proximity"],
 	},
 	&"puppet": {
 		"name": "Possession",
 		"description": "Your will forced into another body through a medium: one you have marked, or one you have just touched. For a while it moves as you say.",
-		"cost": 17.0, "reach": Reach.CONTROL,
+		"cost": 20.0, "reach": Reach.CONTROL,
 		"noun": "your will forced into a body you have touched or marked", "target": "the body taken over",
 		"triggers": [&"press", &"after_strike", &"on_hit"],
 	},
 	&"foresight": {
 		"name": "Foresight",
 		"description": "A reflex state: the world slows around you and another user's next guard shows before they take it.",
-		"cost": 14.0, "reach": Reach.SELF,
+		"cost": 16.0, "reach": Reach.SELF,
 		"noun": "a reflex state in which the world slows", "target": "you",
 		"triggers": [&"press", &"on_hit", &"proximity"],
 	},
@@ -285,8 +309,12 @@ const PROPERTY_INFO := {
 		"description": "Dense as wet stone. Slow to move, crushing when it arrives.",
 	},
 	&"mist": {
-		"name": "Mist", "cost": 6.0, "adjective": "misty", "postfix": "thinned to a haze",
+		"name": "Mist", "cost": 4.0, "adjective": "misty", "postfix": "thinned to a haze",
 		"description": "Thinned to a haze. Hard to see coming even without In.",
+	},
+	&"barbed": {
+		"name": "Barbed", "cost": 6.0, "adjective": "barbed", "postfix": "grown hooks that stay in the wound",
+		"description": "The aura grows small hooks that break off in what it touches: a lasting sting, and every hold it lays bites deeper and lets go later.",
 	},
 }
 
@@ -317,12 +345,12 @@ const EFFECT_INFO := {
 		"other": "is dragged toward you", "self": "",
 	},
 	&"compel": {
-		"name": "Command", "cost": 10.0,
+		"name": "Command", "cost": 7.0,
 		"description": "An order slipped in with the aura: for a moment the body moves as you steer it, not as it wants.",
 		"other": "moves as you steer it", "self": "",
 	},
 	&"mark": {
-		"name": "Brand", "cost": 5.0,
+		"name": "Brand", "cost": 4.0,
 		"description": "A trace of your aura left behind. You can find it anywhere, and your other moves home in on it.",
 		"other": "is marked for your other moves", "self": "",
 	},
@@ -332,12 +360,12 @@ const EFFECT_INFO := {
 		"other": "is held fast", "self": "",
 	},
 	&"seal": {
-		"name": "Node Seal", "cost": 11.0,
+		"name": "Node Seal", "cost": 13.0,
 		"description": "The aura nodes forced shut for a while: no Ten, no Ren, no Hatsu. A body in Zetsu is soft.",
 		"other": "has its nodes forced shut", "self": "",
 	},
 	&"slow": {
-		"name": "Drag", "cost": 5.0,
+		"name": "Drag", "cost": 4.0,
 		"description": "The aura on the limbs turned thick as tar: every step comes short.",
 		"other": "is slowed", "self": "",
 	},
@@ -352,7 +380,7 @@ const EFFECT_INFO := {
 		"other": "has its aura drawn into you", "self": "",
 	},
 	&"swap": {
-		"name": "Exchange", "cost": 10.0,
+		"name": "Exchange", "cost": 8.0,
 		"description": "You and what it reached trade places in an instant. From your own body, you trade places with whatever you have marked.",
 		"other": "trades places with you", "self": "you trade places with whatever you have marked",
 	},
@@ -360,6 +388,11 @@ const EFFECT_INFO := {
 		"name": "Unveiling", "cost": 5.0,
 		"description": "Hidden aura laid bare: what In conceals shows as if under Gyo.",
 		"other": "is laid bare to the eye", "self": "your eyes see through In",
+	},
+	&"pact": {
+		"name": "Covenant", "cost": 8.0,
+		"description": "A term pressed into the body with your aura: for a while it must not strike you. A blow that breaks the covenant comes back on the one who struck, and the knot of it holds them still.",
+		"other": "is bound by a covenant not to strike you", "self": "",
 	},
 }
 
@@ -394,6 +427,16 @@ const TRIGGER_INFO := {
 		"description": "Set, it goes off by itself after a fixed time.",
 		"lead": "Moments after it is set, ",
 	},
+	# Round 3. Priced at 3 with gain 1: the echo is a second use for one
+	# press, at ECHO_FIDELITY of the first (its lump AP too). In the duel sim
+	# an echoed shot or pillar came out about a third stronger per press,
+	# not twice: the echo lands where the first was aimed, so a body that
+	# stepped aside from the first is rarely there for the second.
+	&"echo": {
+		"name": "Echo", "cost": 3.0, "gain": 1.0,
+		"description": "It answers at once, then once more a moment later: a fainter, half-seen copy of the same move, cast from where the first was.",
+		"lead": "",
+	},
 }
 
 ## Tunables of triggers (the carrier and effect owners declare their own).
@@ -404,13 +447,21 @@ const TRIGGER_PARAMS := {
 	&"delay": [
 		{"id": &"delay", "label": "Fuse", "description": "How long after it is set it goes off (short to long).", "cost": 0.0, "default": 0.3},
 	],
+	&"echo": [
+		{"id": &"lag", "label": "Lag", "description": "How long after the first the echo follows (0.4 to 2 s).", "cost": 0.0, "default": 0.35},
+		{"id": &"fidelity", "label": "Fidelity", "description": "How much of the first the echo keeps (35% to 70%).", "cost": 8.0, "default": 0.4},
+	],
 }
+
+## Seconds an ECHO trigger's copy follows the first, and the share of it it keeps.
+const ECHO_LAG := Vector2(0.4, 2.0)
+const ECHO_FIDELITY := Vector2(0.35, 0.7)
 
 ## Which carriers can take which effects. Anything not listed is allowed.
 ## SELF carriers take only these effects:
 const SELF_EFFECTS := [&"heal", &"shield", &"reveal", &"swap"]
 ## Carriers that can't mend or harden anyone (traps and things that act alone).
-const NO_MENDING := [&"mine", &"pillar", &"slab", &"sentinel", &"puppet_line", &"puppet"]
+const NO_MENDING := [&"mine", &"pillar", &"slab", &"sentinel", &"puppet_line", &"puppet", &"relay"]
 ## Carriers whose blows are the user's own: a STRIKE trigger on them is redundant.
 const BLOW_CARRIERS := [&"strike", &"one_point", &"current"]
 
@@ -570,28 +621,161 @@ static func potency_of(design: HatsuDesign, kind: StringName, id: StringName, ne
 ## strength (potency_of × the trigger's gain), plus &"carrier", &"property"
 ## and &"trigger" keys for the move's other parts. The effect's level is not
 ## in it: HatsuEffects applies level_strength(level) itself.
-static func move_potencies(design: HatsuDesign, move: Dictionary, nen_type: int) -> Dictionary:
+##
+## `mastery` (0..1, see "Mastery" below; -1 = leave it out) scales the
+## effects and the carrier by how well the user knows this move, and is
+## handed on under &"mastery" (HatsuEffects stretches durations by it).
+static func move_potencies(design: HatsuDesign, move: Dictionary, nen_type: int, mastery := -1.0) -> Dictionary:
 	var trigger_gain := potency_of(null, KIND_TRIGGER, trigger_of(move), nen_type)
+	var effect_gain := mastery_factor(mastery, &"potency") if mastery >= 0.0 else 1.0
+	var steady := mastery_factor(mastery, &"steady") if mastery >= 0.0 else 1.0
 	var out := {
-		&"carrier": potency_of(design, KIND_CARRIER, carrier_of(move), nen_type) * trigger_gain,
+		&"carrier": potency_of(design, KIND_CARRIER, carrier_of(move), nen_type) * trigger_gain * steady,
 		&"property": potency_of(design, KIND_PROPERTY, property_of(move), nen_type),
 		&"trigger": trigger_gain,
 	}
 	for e in effects_of(move):
 		var id := StringName(e.get("id", &""))
-		out[id] = potency_of(design, KIND_EFFECT, id, nen_type) * trigger_gain
+		out[id] = potency_of(design, KIND_EFFECT, id, nen_type) * trigger_gain * effect_gain
+	if mastery >= 0.0:
+		out[&"mastery"] = clampf(mastery, 0.0, 1.0)
 	return out
+
+
+# --- Mastery ---------------------------------------------------------------------
+# Round 3. A move grows with use and understanding (NenProgress keeps how
+# well the user knows each move of their own Hatsu: 0 clumsy .. 1 mastered).
+# MASTERY_BASE is the move as written: the numbers every part was tuned at,
+# what free training (sandbox) and other users' abilities always use. Below
+# it a move is clumsy (weaker, dearer, slower to form, its holds shorter);
+# above it, refined. At the "skilled" and "mastered" milestones it is
+# refined visibly: the carrier's REFINEMENTS tunable reaches past what was
+# written (refined_move), the gather in the hands draws tight and clean.
+
+const MASTERY_BASE := 0.5
+## Milestones and their words (as the journal grades techniques).
+const MASTERY_MILESTONES: Array[float] = [0.25, 0.5, 0.75, 0.95]
+const MASTERY_GRADES: Array[String] = ["steady", "adept", "skilled", "mastered"]
+## How far past the written value the refined tunable reaches (skilled, mastered).
+const MASTERY_ROOM: Array[float] = [0.2, 0.35]
+## Each aspect at mastery 0 and 1 (1 at MASTERY_BASE, linear in between):
+##   potency  effect strength        steady  carrier potency (holds, flight)
+##   duration lasting effects        cost    AP every use and upkeep takes
+##   form     charge / forming speed
+## Tuned against the simulator: a clumsy move does ~70 % of its written
+## damage per AP (0.8 strength at 1.25 cost), a mastered one ~150 %; that
+## is felt but never decides a fight on its own (a type match is worth more).
+const MASTERY_ASPECTS := {
+	&"potency": Vector2(0.82, 1.15),
+	&"steady": Vector2(0.8, 1.12),
+	&"duration": Vector2(0.8, 1.2),
+	&"cost": Vector2(1.25, 0.78),
+	&"form": Vector2(0.75, 1.3),
+}
+## Carrier -> [tunable, what it does better]: the refinement shown at the
+## skilled and mastered milestones ("your Rubber Snare reels faster now").
+const REFINEMENTS := {
+	&"body": [&"focus", "pours deeper"], &"strike": [&"blows", "carries another blow"],
+	&"one_point": [&"gather", "gathers faster"], &"cling": [&"grip", "holds steeper faces"],
+	&"current": [&"arc", "arcs farther"], &"shot": [&"velocity", "flies faster"],
+	&"seeker": [&"tracking", "turns sharper"], &"mine": [&"blast", "bursts wider"],
+	&"beam": [&"reach", "reaches farther"], &"field": [&"radius", "spreads wider"],
+	&"slab": [&"size", "stands larger"], &"bulwark": [&"breadth", "rises wider"],
+	&"pillar": [&"height", "rises higher"], &"tether": [&"reel", "reels faster"],
+	&"weapon": [&"duration", "holds its shape longer"], &"puppet_line": [&"throw", "hurls harder"],
+	&"sentinel": [&"vigilance", "watches farther"], &"puppet": [&"reach", "takes hold from farther"],
+	&"foresight": [&"depth", "slows the world further"], &"rewind": [&"span", "reaches further back"],
+	&"relay": [&"radius", "bursts wider at the mark"],
+}
+
+
+## `aspect` of MASTERY_ASPECTS at `mastery` (1 at MASTERY_BASE).
+static func mastery_factor(mastery: float, aspect: StringName) -> float:
+	var ends: Vector2 = MASTERY_ASPECTS.get(aspect, Vector2.ONE)
+	var m := clampf(mastery, 0.0, 1.0)
+	if m <= MASTERY_BASE:
+		return lerpf(ends.x, 1.0, m / MASTERY_BASE)
+	return lerpf(1.0, ends.y, (m - MASTERY_BASE) / (1.0 - MASTERY_BASE))
+
+
+## Index of the highest milestone reached (-1 below the first).
+static func mastery_milestone(mastery: float) -> int:
+	var reached := -1
+	for i in MASTERY_MILESTONES.size():
+		if mastery >= MASTERY_MILESTONES[i] - 1e-6:
+			reached = i
+	return reached
+
+
+## "novice", "steady", "adept", "skilled", "mastered".
+static func mastery_grade(mastery: float) -> String:
+	var i := mastery_milestone(mastery)
+	return MASTERY_GRADES[i] if i >= 0 else "novice"
+
+
+## The next milestone above `mastery` (-1 once mastered).
+static func next_milestone(mastery: float) -> float:
+	for m in MASTERY_MILESTONES:
+		if mastery < m - 1e-6:
+			return m
+	return -1.0
+
+
+## [part key, tunable id, phrase] of the move's refinement.
+static func refinement(move: Dictionary) -> Array:
+	var r: Array = REFINEMENTS.get(carrier_of(move), [])
+	if r.is_empty():
+		return []
+	return [KIND_CARRIER, r[0], r[1]]
+
+
+## What reaching milestone `index` does for `move`, in a few words: "reels
+## faster now", "is mastered: reels faster still".
+static func milestone_line(move: Dictionary, index: int) -> String:
+	var r := refinement(move)
+	var phrase: String = r[2] if not r.is_empty() else "answers more cleanly"
+	match index:
+		0: return "forms without slipping now"
+		1: return "answers as it was written"
+		2: return phrase + " now"
+		3: return phrase + " still: mastered"
+	return ""
+
+
+## A copy of `move` as a user at `mastery` performs it: past "skilled" its
+## refinement tunable reaches MASTERY_ROOM beyond what was written (and may
+## read past 1: "mastery_room"). The written move is untouched (and priced
+## as written). Below "skilled" the move itself.
+static func refined_move(move: Dictionary, mastery: float) -> Dictionary:
+	var step := mastery_milestone(mastery) - 2
+	var r := refinement(move)
+	if step < 0 or r.is_empty():
+		return move
+	var room: float = MASTERY_ROOM[mini(step, MASTERY_ROOM.size() - 1)]
+	var copy := move.duplicate(true)
+	var params: Dictionary = copy.get("params", {})
+	var key: StringName = r[0]
+	var values: Dictionary = params.get(key, {}).duplicate()
+	values[StringName(r[1])] = param_value(move, key, r[1]) + room
+	params[key] = values
+	copy["params"] = params
+	copy["mastery_room"] = room
+	return copy
 
 
 ## A tunable of a move's part (0..1; the part's default if unset). Move
 ## params are stored as move.params[<part key>][<param id>], where the part
 ## key is &"carrier", &"property" or the effect id.
+##
+## A move refined by mastery (refined_move) may carry "mastery_room": its
+## refined tunable may then read past 1 by that much (the range extended).
 static func param_value(move: Dictionary, part_key: StringName, id: StringName) -> float:
 	var stored := _stored_params(move, part_key)
+	var top := 1.0 + clampf(float(move.get("mastery_room", 0.0)), 0.0, 0.5)
 	if stored.has(id):
-		return clampf(float(stored[id]), 0.0, 1.0)
+		return clampf(float(stored[id]), 0.0, top)
 	if stored.has(String(id)):
-		return clampf(float(stored[String(id)]), 0.0, 1.0)
+		return clampf(float(stored[String(id)]), 0.0, top)
 	for p in params_of(_kind_of_key(move, part_key), _id_of_key(move, part_key)):
 		if p.id == id:
 			return clampf(float(p.default), 0.0, 1.0)
@@ -601,6 +785,16 @@ static func param_value(move: Dictionary, part_key: StringName, id: StringName) 
 ## Seconds a DELAY trigger waits for this move.
 static func delay_seconds(move: Dictionary) -> float:
 	return lerpf(DELAY_RANGE.x, DELAY_RANGE.y, param_value(move, KIND_TRIGGER, &"delay"))
+
+
+## Seconds an ECHO trigger's copy follows the first (round 3).
+static func echo_lag(move: Dictionary) -> float:
+	return lerpf(ECHO_LAG.x, ECHO_LAG.y, param_value(move, KIND_TRIGGER, &"lag"))
+
+
+## Share of the first an ECHO trigger's copy keeps: its potency and its AP.
+static func echo_fidelity(move: Dictionary) -> float:
+	return lerpf(ECHO_FIDELITY.x, ECHO_FIDELITY.y, param_value(move, KIND_TRIGGER, &"fidelity"))
 
 
 ## Memory capacity one move takes for a user of `nen_type`.
@@ -699,6 +893,8 @@ static func move_problems(move: Dictionary) -> Array[String]:
 		problems.append("%s: trading places and dragging in pull against each other." % label)
 	if property == &"mist" and reach(carrier) == Reach.SELF:
 		problems.append("%s has nothing to hide: mist is for what leaves the body." % carrier_name)
+	elif property == &"barbed" and reach(carrier) == Reach.SELF:
+		problems.append("%s would only hook into you: barbs are for what it reaches." % carrier_name)
 	elif property != &"plain" and (carrier == &"foresight" or carrier == &"rewind"):
 		problems.append("%s is a state of the mind, not a substance: it takes no property." % carrier_name)
 	for key: Variant in _all_params(move):
@@ -736,6 +932,8 @@ static func design_problems(moves: Array) -> Array[String]:
 		var trigger := trigger_of(move)
 		if carrier == &"puppet" and not marks and trigger != &"after_strike" and trigger != &"on_hit":
 			problems.append("Possession needs a medium: a touch (Follow-through or Riposte) or a move that marks.")
+		if carrier == &"relay" and not marks:
+			problems.append("The Relay Burst has nowhere to go: it needs a move that marks.")
 		if reach(carrier) == Reach.SELF and not marks:
 			for e in effects_of(move):
 				if StringName(e.get("id", &"")) == &"swap":
@@ -787,9 +985,12 @@ static func describe(move: Dictionary) -> String:
 		rest.append("%s %s" % [info.target, _join_predicates(clauses)])
 	if not self_clauses.is_empty():
 		rest.append(_join(self_clauses))
+	var echo := ""
+	if trigger == &"echo":
+		echo = " A fainter echo of it follows %s later." % _seconds(echo_lag(move))
 	if rest.is_empty():
-		return _capitalise(sentence) + "."
-	return _capitalise(sentence) + ("; " if self_reach or not clauses.is_empty() else ": ") + ", and ".join(rest) + "."
+		return _capitalise(sentence) + "." + echo
+	return _capitalise(sentence) + ("; " if self_reach or not clauses.is_empty() else ": ") + ", and ".join(rest) + "." + echo
 
 
 ## "Bound and Drained": a short title of the move's effects.

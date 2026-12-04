@@ -35,6 +35,14 @@ extends HatsuTechnique
 ##
 ## What a carrier reaches goes to HatsuEffects.apply with the move's
 ## potencies (HatsuParts.move_potencies), then HatsuProperty.apply_contact.
+##
+## Mastery (round 3): every move is performed at the user's mastery of it
+## (NenProgress.move_mastery; MASTERY_BASE for users without progress, such
+## as Tsumugi): its potencies, the carrier's steadiness, AP (lump costs are
+## metered around every carrier call, upkeep through drain_per_second), the
+## speed of a charge, and past "skilled" a refined copy of the move
+## (HatsuParts.refined_move) for its carrier. Contacts that matter are
+## reported back (NenController.report_hatsu_move), so the move grows.
 
 signal move_changed(index: int, move: Dictionary)
 ## A move went off (its carrier began), for the HUD and tests.
@@ -75,6 +83,10 @@ const BANNER_TIME := 1.7
 const RIPOSTE_REACH := 3.0
 ## Seconds a short message stays on the status line.
 const FLASH_TIME := 1.6
+## Mastery training: seconds a one-off contact counts for, and how soon the
+## same move on the same body counts again (no farming a lingering hit).
+const CONTACT_SECONDS := 1.2
+const RETRAIN_GAP := 0.6
 
 ## Index of the selected move.
 var move_index := 0
@@ -109,6 +121,21 @@ var _combat_bound := false
 var _flash := ""
 var _flash_left := 0.0
 var _design_seen: HatsuDesign
+## Seconds since the user was last struck (pressure, for mastery).
+var _since_hurt := INF
+## "move|target" -> msec of the last contact that trained (RETRAIN_GAP).
+var _trained_at := {}
+## Echo trigger (round 3): pending echoes {index, left} and the echo
+## carriers out in the world {carrier, index, fidelity}. An echo is a second
+## instance of the move's carrier, cast a moment after the first at
+## HatsuParts.echo_fidelity of its strength and AP, and fainter to the eye
+## (ECHO_CONCEALMENT: it is thinner aura; Gyo sees it plainly).
+var _echo_wait: Array[Dictionary] = []
+var _echoes: Array[Dictionary] = []
+const ECHO_CONCEALMENT := 0.4
+## 0..1 a move's refinement flourish (milestone), and which move.
+var _refine_glow := 0.0
+var _refine_move := -1
 
 # Look
 var _gather: Node3D
@@ -242,6 +269,7 @@ func _move_state_text(index: int, only_busy := false) -> String:
 		&"on_hit": return "Press to arm, then take a blow"
 		&"proximity": return "Press to set it waiting"
 		&"delay": return "Press to light the fuse"
+		&"echo": return "Press: it answers twice"
 	return "Ready"
 
 
@@ -303,7 +331,7 @@ func _carrier(index: int) -> HatsuCarrier:
 	var c := node as HatsuCarrier
 	c.player = player
 	c.nen = nen
-	c.move = move
+	c.move = HatsuParts.refined_move(move, mastery_of(index))
 	c.property = HatsuParts.property_of(move)
 	c.potency = _potencies(index).get(&"carrier", 1.0)
 	c.concealment = concealment
@@ -318,11 +346,57 @@ func _carrier(index: int) -> HatsuCarrier:
 	return c
 
 
-## Effect id -> strength for move `index`, for this user now.
+## Effect id -> strength for move `index`, for this user now (at their mastery of it).
 func _potencies(index: int) -> Dictionary:
 	if design == null or index >= move_count():
 		return {}
-	return HatsuParts.move_potencies(design, moves()[index], nen.nen_type if nen else category)
+	return HatsuParts.move_potencies(design, moves()[index], nen.nen_type if nen else category, mastery_of(index))
+
+
+## 0..1 how well the user knows move `index` (HatsuParts.MASTERY_BASE without progress).
+func mastery_of(index: int) -> float:
+	if index < 0 or index >= move_count():
+		return HatsuParts.MASTERY_BASE
+	var progress: Variant = nen.get(&"progress") if nen else null
+	if progress is NenProgress:
+		return (progress as NenProgress).move_mastery(moves()[index])
+	return HatsuParts.MASTERY_BASE
+
+
+## A move crossed a mastery milestone (NenController): its carrier takes the
+## refined move, and the hands flare with it.
+func on_move_refined(move: Dictionary, _milestone: int) -> void:
+	for i in move_count():
+		if NenProgress.move_key(moves()[i]) != NenProgress.move_key(move):
+			continue
+		var c := carrier_of_move(i)
+		if c and not c.is_active():
+			c.move = HatsuParts.refined_move(moves()[i], mastery_of(i))
+		_refine_move = i
+		_refine_glow = 1.0
+		_puff_left = maxf(_puff_left, 0.6)
+		if player and not player.remote:
+			NenSfx.play(&"ko_full", player, -8.0, 0.8)
+		if i == move_index:
+			_show_banner()
+
+
+## Runs `call` (a carrier call) and scales the aura it spent at once by the
+## user's mastery of move `index` (a clumsy move pays more, a mastered less).
+func _metered(index: int, call: Callable) -> void:
+	var aura: AuraState = nen.aura if nen and nen.get(&"aura") is AuraState else null
+	var before := aura.reserve if aura else 0.0
+	call.call()
+	if aura == null:
+		return
+	var spent := before - aura.reserve
+	if spent <= 0.001:
+		return
+	var scale := HatsuParts.mastery_factor(mastery_of(index), &"cost")
+	if scale < 1.0:
+		aura.reserve = minf(aura.stats.reserve_max, aura.reserve + spent * (1.0 - scale))
+	elif scale > 1.0:
+		aura.spend(minf(spent * (scale - 1.0), aura.reserve))
 
 
 # --- Choosing a move ---------------------------------------------------------------
@@ -448,7 +522,7 @@ func _press() -> void:
 	match HatsuParts.trigger_of(move):
 		&"press":
 			c.potency = _potencies(i).get(&"carrier", 1.0)
-			c.begin(1.0)
+			_metered(i, c.begin.bind(1.0))
 			_input_move = i
 			move_fired.emit(i)
 		&"charge":
@@ -456,7 +530,7 @@ func _press() -> void:
 			_charge = 0.0
 			_charge_move = i
 			_charge_full_noted = false
-			NenSfx.play(&"leak_gather", player, -6.0, 1.15)
+			HatsuSfx.play(&"charge_in", player)
 		&"after_strike", &"on_hit":
 			if _armed[i]:
 				_armed[i] = false
@@ -465,9 +539,12 @@ func _press() -> void:
 				_armed[i] = true
 				_last_tap_effect = {"move": i, "kind": &"arm", "msec": Time.get_ticks_msec()}
 				_puff_left = 0.3
-				NenSfx.play(&"gyo_on", player, -8.0, 0.8)
+				HatsuSfx.play(&"armed_set", player)
 		&"proximity":
 			_go(i, 1.0, null)
+		&"echo":
+			_go(i, 1.0, null)
+			_echo_wait.append({"index": i, "left": HatsuParts.echo_lag(move)})
 		&"delay":
 			if _fuse[i] >= 0.0:
 				_fuse[i] = -1.0
@@ -482,10 +559,11 @@ func _hold(delta: float) -> void:
 	if _input_move >= 0:
 		var c := carrier_of_move(_input_move)
 		if c:
-			c.hold(delta)
+			_metered(_input_move, c.hold.bind(delta))
 	if _charging:
 		var move: Dictionary = moves()[_charge_move]
 		var rate := lerpf(0.6, 1.5, HatsuParts.param_value(move, HatsuParts.KIND_TRIGGER, &"gather"))
+		rate *= HatsuParts.mastery_factor(mastery_of(_charge_move), &"form")
 		rate *= lerpf(0.55, 1.0, clampf(_potencies(_charge_move).get(&"carrier", 1.0), 0.0, 1.0))
 		_charge = minf(1.0, _charge + rate * delta / CHARGE_TIME)
 		if _charge >= 1.0 and not _charge_full_noted:
@@ -499,9 +577,10 @@ func _release() -> void:
 		net_used.emit(&"release", _input_move if _input_move >= 0 else _charge_move, _charge, null)
 	if _input_move >= 0:
 		var c := carrier_of_move(_input_move)
+		var released := _input_move
 		_input_move = -1
 		if c:
-			c.release()
+			_metered(released, c.release)
 	if _charging:
 		if _charge < MIN_CHARGE:
 			_fizzle()
@@ -535,9 +614,94 @@ func _go(index: int, amount: float, trigger_target: Node3D) -> void:
 	elif c.has_meta(&"trigger_target"):
 		c.remove_meta(&"trigger_target")
 	net_used.emit(&"go", index, amount, trigger_target if is_instance_valid(trigger_target) else null) # Multiplayer.
-	c.begin(amount)
-	c.release()
+	_metered(index, func() -> void:
+		c.begin(amount)
+		c.release())
 	move_fired.emit(index)
+
+
+## Counts down pending echoes and casts them; ticks the echoes out in the world.
+func _step_echoes(delta: float) -> void:
+	for k in range(_echo_wait.size() - 1, -1, -1):
+		var w: Dictionary = _echo_wait[k]
+		w.left = float(w.left) - delta
+		if float(w.left) <= 0.0:
+			_echo_wait.remove_at(k)
+			_cast_echo(int(w.index))
+	for k in range(_echoes.size() - 1, -1, -1):
+		var e: Dictionary = _echoes[k]
+		if not is_instance_valid(e.carrier):
+			_echoes.remove_at(k)
+			continue
+		var c := e.carrier as HatsuCarrier
+		_metered_share(int(e.index), float(e.fidelity), c.tick.bind(delta))
+
+
+## The echo of move `index`: a second instance of its carrier, weaker and
+## fainter, cast from where the user stands now.
+func _cast_echo(index: int) -> void:
+	if index >= move_count() or nen == null or not nen.techniques_available:
+		return
+	var move: Dictionary = moves()[index]
+	var script := load(HatsuParts.carrier_script_path(HatsuParts.carrier_of(move))) as Script
+	if script == null or not script.can_instantiate():
+		return
+	var node: Variant = script.new()
+	if not node is HatsuCarrier:
+		if node is Node:
+			(node as Node).free()
+		return
+	var fidelity := HatsuParts.echo_fidelity(move)
+	var c := node as HatsuCarrier
+	c.player = player
+	c.nen = nen
+	c.move = HatsuParts.refined_move(move, mastery_of(index))
+	c.property = HatsuParts.property_of(move)
+	c.potency = float(_potencies(index).get(&"carrier", 1.0)) * fidelity
+	c.concealment = maxf(concealment, ECHO_CONCEALMENT)
+	c.name = "Move%d_echo" % (index + 1)
+	c.set_meta(&"hatsu_echo", fidelity) # Its sounds come fainter (HatsuSfx.hush_db).
+	add_child(c)
+	HatsuSfx.play(&"echo_return", player, NenSfx.strength_db(fidelity, 6.0))
+	c.on_concealment_changed()
+	c.contact.connect(_on_echo_contact.bind(index, fidelity))
+	c.finished.connect(func() -> void:
+		if is_instance_valid(c):
+			c.queue_free())
+	_echoes.append({"carrier": c, "index": index, "fidelity": fidelity})
+	_metered_share(index, fidelity, func() -> void:
+		c.begin(1.0)
+		c.release())
+	_puff_left = maxf(_puff_left, 0.2)
+
+
+## Like _metered, and the echo pays only `share` of what its carrier spent.
+func _metered_share(index: int, share: float, call: Callable) -> void:
+	var aura: AuraState = nen.aura if nen and nen.get(&"aura") is AuraState else null
+	var before := aura.reserve if aura else 0.0
+	_metered(index, call)
+	if aura == null:
+		return
+	var spent := before - aura.reserve
+	if spent > 0.001:
+		aura.reserve = minf(aura.stats.reserve_max, aura.reserve + spent * (1.0 - clampf(share, 0.0, 1.0)))
+
+
+func _on_echo_contact(contact: HatsuContact, index: int, fidelity: float) -> void:
+	if contact == null or design == null or index >= move_count():
+		return
+	var potencies := _potencies(index)
+	for key: Variant in potencies.keys():
+		if key != &"mastery":
+			potencies[key] = float(potencies[key]) * fidelity
+	contact = _redirect_swap(contact, potencies)
+	HatsuEffects.apply(contact, potencies)
+	var property := HatsuParts.property_of(contact.move)
+	if property != &"plain":
+		HatsuProperty.apply_contact(contact, potencies.get(&"property", 1.0))
+	contacts_made += 1
+	_train_mastery(contact, index)
+	contact_made.emit(contact, index)
 
 
 func _fizzle() -> void:
@@ -566,12 +730,17 @@ func tick(delta: float) -> void:
 		if _fuse[i] <= 0.0:
 			_fuse[i] = -1.0
 			_go(i, 1.0, null)
-	for c: Variant in _carriers:
+	_since_hurt += delta
+	_refine_glow = maxf(0.0, _refine_glow - delta * 0.6)
+	_step_echoes(delta)
+	for i in _carriers.size():
+		var c: Variant = _carriers[i]
 		if is_instance_valid(c):
-			(c as HatsuCarrier).tick(delta)
+			_metered(i, (c as HatsuCarrier).tick.bind(delta))
 	if _charging:
 		_face_aim()
 	_step_look(delta)
+	HatsuSfx.gather(self, player, _charge if _charging else -1.0, _any_armed(), HatsuParts.property_of(moves()[_charge_move]) if _charging and _charge_move >= 0 and _charge_move < move_count() else &"plain")
 
 
 func cancel() -> void:
@@ -591,6 +760,12 @@ func cancel() -> void:
 	for c: Variant in _carriers:
 		if is_instance_valid(c):
 			(c as HatsuCarrier).cancel()
+	_echo_wait.clear()
+	for e in _echoes:
+		if is_instance_valid(e.carrier):
+			(e.carrier as HatsuCarrier).cancel()
+			(e.carrier as Node).queue_free()
+	_echoes.clear()
 	_w_charge = 0.0
 	_puff_left = 0.0
 	_set_overlay(false)
@@ -606,19 +781,25 @@ func is_active() -> bool:
 	for c: Variant in _carriers:
 		if is_instance_valid(c) and (c as HatsuCarrier).is_active():
 			return true
+	if not _echo_wait.is_empty():
+		return true
 	return false
 
 
 func drain_per_second() -> float:
 	var total := 0.0
-	for c: Variant in _carriers:
+	for i in _carriers.size():
+		var c: Variant = _carriers[i]
 		if is_instance_valid(c):
-			total += (c as HatsuCarrier).drain_per_second()
+			total += (c as HatsuCarrier).drain_per_second() * HatsuParts.mastery_factor(mastery_of(i), &"cost")
+	for e in _echoes:
+		if is_instance_valid(e.carrier):
+			total += (e.carrier as HatsuCarrier).drain_per_second() * float(e.fidelity) * HatsuParts.mastery_factor(mastery_of(int(e.index)), &"cost")
 	for armed in _armed:
 		if armed:
 			total += ARMED_DRAIN
 	if _charging:
-		total += CHARGE_HOLD_COST if _charge >= 1.0 else CHARGE_COST
+		total += (CHARGE_HOLD_COST if _charge >= 1.0 else CHARGE_COST) * HatsuParts.mastery_factor(mastery_of(_charge_move), &"cost")
 	return total
 
 
@@ -661,7 +842,46 @@ func _on_contact(contact: HatsuContact, index: int) -> void:
 	if property != &"plain":
 		HatsuProperty.apply_contact(contact, potencies.get(&"property", 1.0))
 	contacts_made += 1
+	_train_mastery(contact, index)
 	contact_made.emit(contact, index)
+
+
+## Reports a contact that mattered to the user's progress (mastery of the
+## move): a person reached (a prop or a slab barely counts), more under
+## pressure (just struck, wounded) and near the limit (aura low, a full
+## charge); thin air never reaches here. Lasting contacts count per pulse.
+func _train_mastery(contact: HatsuContact, index: int) -> void:
+	if nen == null or not nen.has_method(&"report_hatsu_move") or index >= move_count():
+		return
+	var target := contact.target
+	var strain := 0.0
+	if target == player:
+		# Mending or hardening oneself matters while hurt or under fire.
+		var h := NenTarget.health_of(player)
+		var hurt := 1.0 - (h.x / h.y if h.y > 0.0 else 1.0)
+		strain = 0.3 + 0.5 * clampf(hurt * 2.0, 0.0, 1.0)
+	elif NenTarget.is_person(target):
+		strain = 0.5
+	else:
+		strain = 0.25
+	if _since_hurt < 4.0:
+		strain += 0.2 * (1.0 - _since_hurt / 4.0)
+	var h := NenTarget.health_of(player)
+	if h.y > 0.0 and h.x / h.y < 0.5:
+		strain += 0.1
+	var aura: AuraState = nen.aura if nen.get(&"aura") is AuraState else null
+	if aura and aura.reserve_ratio < 0.4:
+		strain += 0.25 * (1.0 - aura.reserve_ratio / 0.4)
+	strain *= lerpf(0.6, 1.0, clampf(contact.strength, 0.0, 1.0))
+	var lasting := not contact.first or contact.dwell > 0.0
+	var seconds := EcCarrier.PULSE if lasting else CONTACT_SECONDS
+	if not lasting:
+		var key := "%d|%d" % [index, target.get_instance_id() if target else 0]
+		var now := Time.get_ticks_msec()
+		if now - int(_trained_at.get(key, -100000)) < int(RETRAIN_GAP * 1000.0):
+			return
+		_trained_at[key] = now
+	nen.call(&"report_hatsu_move", moves()[index], clampf(strain, 0.0, 1.0), seconds)
 
 
 ## A swap from the user's own body (Whole Body, target = the caster) trades
@@ -757,6 +977,7 @@ func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 
 ## A blow landed on us: Riposte moves answer.
 func _on_hurt(_result: DamageModel.Result) -> void:
+	_since_hurt = 0.0
 	var attacker := _nearest_in_front()
 	for i in _armed.size():
 		if _armed[i] and HatsuParts.trigger_of(moves()[i]) == &"on_hit":
@@ -848,6 +1069,8 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 			c.begin(amount)
 			c.release()
 			move_fired.emit(index)
+			if HatsuParts.trigger_of(moves()[index]) == &"echo":
+				_echo_wait.append({"index": index, "left": HatsuParts.echo_lag(moves()[index])})
 
 
 # --- In --------------------------------------------------------------------------------
@@ -870,7 +1093,7 @@ func _apply_visibility(v: float) -> void:
 # --- The gather on the hands, and the pose ------------------------------------------
 
 func _step_look(delta: float) -> void:
-	var gathering := _charging or _puff_left > 0.0 or _any_armed()
+	var gathering := _charging or _puff_left > 0.0 or _any_armed() or _refine_glow > 0.0
 	_puff_left = maxf(0.0, _puff_left - delta)
 	_w_charge = lerpf(_w_charge, 1.0 if _charging else 0.0, 1.0 - exp(-(9.0 if _charging else 12.0) * delta))
 	if _charging:
@@ -889,20 +1112,28 @@ func _step_look(delta: float) -> void:
 	var c := _charge if _charging else 0.0
 	var armed := 0.35 if _any_armed() else 0.0
 	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.012)
+	# Mastery shows in the hands: a clumsy move gathers ragged and loose, a
+	# mastered one draws in tight and clean; a milestone flares (refine).
+	var m := mastery_of(_charge_move if _charging else move_index)
+	var clean := smoothstep(0.45, 1.0, m)
+	var ragged := 1.0 - smoothstep(0.0, 0.5, m)
+	var flare := _refine_glow * _refine_glow
 	for side in 2:
 		var wisp := _gather_wisps[side]
 		wisp.global_position = hands[side]
 		var glow := _gather_glows[side]
 		glow.global_position = hands[side]
-		var size := 0.1 + 0.3 * c + 0.08 * armed + (0.07 * pulse if c >= 1.0 else 0.0)
-		glow.scale = Vector3.ONE * size
+		var size := 0.1 + 0.3 * c + 0.08 * armed + (0.07 * pulse if c >= 1.0 else 0.0) + 0.22 * flare
+		glow.scale = Vector3.ONE * size * lerpf(1.0, 0.85, clean)
 		var pm := wisp.process_material as ParticleProcessMaterial
-		pm.emission_sphere_radius = lerpf(0.32, 0.14, c)
-		pm.radial_accel_min = -lerpf(1.2, 3.5, c)
-		pm.radial_accel_max = -lerpf(1.8, 5.0, c)
-		wisp.amount_ratio = clampf(0.35 + c * 0.65 + (1.0 if _puff_left > 0.0 else 0.0) + armed, 0.0, 1.0)
-	_gather_glow_mat.set_shader_parameter("strength", clampf(0.25 + 0.75 * c + armed, 0.0, 1.0) * visibility())
-	_gather_glow_mat.set_shader_parameter("roil", 0.3 + 0.5 * c)
+		pm.emission_sphere_radius = lerpf(0.32, 0.14, c) * lerpf(1.0, 1.35, ragged) * lerpf(1.0, 0.75, clean) + 0.25 * flare
+		pm.radial_accel_min = -lerpf(1.2, 3.5, c) * lerpf(1.0, 1.5, clean) + 2.5 * flare
+		pm.radial_accel_max = -lerpf(1.8, 5.0, c) * lerpf(1.0, 1.5, clean) + 3.0 * flare
+		pm.turbulence_noise_strength = lerpf(1.2, 2.6, ragged) * lerpf(1.0, 0.5, clean)
+		pm.gravity = Vector3(0.0, 0.25 + 1.6 * flare, 0.0)
+		wisp.amount_ratio = clampf(0.35 + c * 0.65 + (1.0 if _puff_left > 0.0 else 0.0) + armed + flare, 0.0, 1.0)
+	_gather_glow_mat.set_shader_parameter("strength", clampf(0.25 + 0.75 * c + armed + flare, 0.0, 1.0) * lerpf(0.8, 1.15, clean) * visibility())
+	_gather_glow_mat.set_shader_parameter("roil", (0.3 + 0.5 * c) * lerpf(1.4, 0.6, clean) + ragged * 0.3)
 
 
 func _any_armed() -> bool:
@@ -1086,8 +1317,15 @@ func _show_banner() -> void:
 		_banner = _MoveBanner.new()
 		layer.add_child(_banner)
 	var move := current_move()
+	var line := ""
+	var progress: Variant = nen.get(&"progress") if nen else null
+	if progress is NenProgress:
+		var m := mastery_of(move_index)
+		line = HatsuParts.mastery_grade(m)
+		if _refine_move == move_index and _refine_glow > 0.0:
+			line = "%s  ·  %s" % [line, HatsuParts.milestone_line(move, HatsuParts.mastery_milestone(m))]
 	_banner.show_move(HatsuParts.move_name(move), HatsuParts.effects_title(move),
-		HatsuParts.part_name(HatsuParts.KIND_CARRIER, HatsuParts.carrier_of(move)), move_index, move_count())
+		HatsuParts.part_name(HatsuParts.KIND_CARRIER, HatsuParts.carrier_of(move)), move_index, move_count(), line)
 
 
 ## A quiet line low on the screen: the move's name drawn out from a brush
@@ -1098,13 +1336,15 @@ class _MoveBanner extends Control:
 	var _index := 0
 	var _count := 1
 	var _age := INF
+	var _mastery := ""
 
 	func _init() -> void:
 		set_anchors_preset(Control.PRESET_FULL_RECT)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	func show_move(move_name: String, effects: String, carrier: String, index: int, count: int) -> void:
+	func show_move(move_name: String, effects: String, carrier: String, index: int, count: int, mastery := "") -> void:
 		_name = move_name
+		_mastery = mastery
 		_detail = "%s  ·  %s" % [carrier, effects] if not effects.is_empty() else carrier
 		_index = index
 		_count = count
@@ -1173,3 +1413,8 @@ class _MoveBanner extends Control:
 		var dw := font.get_string_size(_detail, HORIZONTAL_ALIGNMENT_LEFT, -1, detail_size).x
 		draw_string(font, Vector2(centre.x - dw * 0.5, y + 20.0), _detail, HORIZONTAL_ALIGNMENT_LEFT, -1, detail_size,
 			Color(0.82, 0.86, 0.9, 0.7 * a))
+		# How well it is known (mastery), and what a milestone just refined.
+		if not _mastery.is_empty():
+			var mw := font.get_string_size(_mastery, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			draw_string(font, Vector2(centre.x - mw * 0.5, y + 38.0), _mastery, HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
+				Color(1.0, 0.97, 0.9, 0.8 * a))

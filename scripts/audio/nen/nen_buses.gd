@@ -8,6 +8,11 @@ extends RefCounted
 ##   (Ambience, Music, Foley, Combat), driven by `set_foresight(depth)`. The
 ##   Nen bus (the user's own aura and body) is left alone, so it stays clear
 ##   while everything else slows and muffles. Effects are bypassed at depth 0.
+## - Mixing for busy fights (three users, many layers): a gentle glue
+##   compressor at the head of Nen and of SFX (before its limiter), a hard
+##   limiter on Master if nothing else put one there, and a duck on the
+##   world's buses (Ambience, Music, Foley) that big moments push down
+##   (HatsuSfx.duck -> HatsuLoopBank -> set_duck).
 ##
 ## Effects are found again by resource_name, so this survives other code
 ## reordering the bus layout.
@@ -18,12 +23,18 @@ const LIMITER := "nen_sfx_limiter"
 const FX_LOWPASS := "nen_foresight_lowpass"
 const FX_PITCH := "nen_foresight_pitch"
 const FX_DIP := "nen_foresight_dip"
+const NEN_GLUE := "nen_glue"
+const SFX_GLUE := "sfx_glue"
+const MASTER_LIMITER := "master_limiter"
+const FX_DUCK := "hatsu_duck"
+const DUCK_BUSES: Array[StringName] = [&"Ambience", &"Music", &"Foley"]
 ## At full Foresight: cutoff (Hz), pitch and level dip (dB) on the world buses.
 const FORESIGHT_CUTOFF := 650.0
 const FORESIGHT_PITCH := 0.74
 const FORESIGHT_DIP_DB := -5.0
 
 static var _depth := -1.0
+static var _duck_db := 0.0
 
 
 static func setup() -> void:
@@ -38,8 +49,79 @@ static func setup() -> void:
 		AudioServer.add_bus_effect(sfx, limiter)
 	for bus in WORLD_BUSES:
 		_ensure_foresight_fx(bus)
+	_ensure_mix()
 	_depth = -1.0
 	set_foresight(0.0)
+
+
+## Glue compressors, the Master limiter and the duck's amplifiers (once).
+static func _ensure_mix() -> void:
+	var nen := AudioServer.get_bus_index(&"Nen")
+	if nen >= 0 and _find(nen, NEN_GLUE) < 0:
+		var glue := AudioEffectCompressor.new()
+		glue.resource_name = NEN_GLUE
+		glue.threshold = -16.0
+		glue.ratio = 2.5
+		glue.attack_us = 3000.0
+		glue.release_ms = 160.0
+		glue.gain = 0.0
+		AudioServer.add_bus_effect(nen, glue, 0)
+	var sfx := AudioServer.get_bus_index(&"SFX")
+	if sfx >= 0 and _find(sfx, SFX_GLUE) < 0:
+		var glue := AudioEffectCompressor.new()
+		glue.resource_name = SFX_GLUE
+		glue.threshold = -12.0
+		glue.ratio = 3.0
+		glue.attack_us = 2000.0
+		glue.release_ms = 200.0
+		glue.gain = 0.0
+		AudioServer.add_bus_effect(sfx, glue, 0)
+	if not has_master_limiter():
+		var limiter := AudioEffectHardLimiter.new()
+		limiter.resource_name = MASTER_LIMITER
+		limiter.ceiling_db = -0.3
+		limiter.pre_gain_db = 0.0
+		limiter.release = 0.1
+		AudioServer.add_bus_effect(0, limiter)
+	for bus in DUCK_BUSES:
+		var index := AudioServer.get_bus_index(bus)
+		if index >= 0 and _find(index, FX_DUCK) < 0:
+			var amp := AudioEffectAmplify.new()
+			amp.resource_name = FX_DUCK
+			AudioServer.add_bus_effect(index, amp)
+			AudioServer.set_bus_effect_enabled(index, AudioServer.get_bus_effect_count(index) - 1, false)
+
+
+## The world's buses `db` down (<= 0) for a big moment; 0 lets them back.
+static func set_duck(db: float) -> void:
+	db = minf(db, 0.0)
+	if is_equal_approx(db, _duck_db):
+		return
+	_duck_db = db
+	for bus in DUCK_BUSES:
+		var index := AudioServer.get_bus_index(bus)
+		if index < 0:
+			continue
+		var at := _find(index, FX_DUCK)
+		if at < 0:
+			_ensure_mix()
+			at = _find(index, FX_DUCK)
+			if at < 0:
+				continue
+		(AudioServer.get_bus_effect(index, at) as AudioEffectAmplify).volume_db = db
+		AudioServer.set_bus_effect_enabled(index, at, db < -0.05)
+
+
+static func duck_db() -> float:
+	return _duck_db
+
+
+static func has_master_limiter() -> bool:
+	for i in AudioServer.get_bus_effect_count(0):
+		var effect := AudioServer.get_bus_effect(0, i)
+		if effect is AudioEffectHardLimiter or effect is AudioEffectLimiter:
+			return true
+	return false
 
 
 ## 0 = normal time, 1 = deep in Foresight.

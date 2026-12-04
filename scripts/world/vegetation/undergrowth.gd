@@ -46,7 +46,7 @@ func _ferns(rng: RandomNumberGenerator) -> void:
 			# Thickest at the forest's margin, patchy inside it.
 			var margin := 1.0 - absf(f - 0.35) / 0.65
 			var patch := 0.5 + 0.5 * VegetationField.detail().get_noise_2d(x * 1.3, z * 1.3)
-			if roll > clampf(margin, 0.0, 1.0) * smoothstep(0.38, 0.72, patch) * 0.75 or WorldLayout.blocked(x, z, 1.0):
+			if roll > clampf(margin, 0.0, 1.0) * smoothstep(0.38, 0.72, patch) * 0.75 or WorldLayout.blocked(x, z, 1.0) or WorldSites.keeps_clear(x, z, 0.5):
 				continue
 			var piece: Dictionary = pieces[kind]
 			var s: float = lerpf(1.1, 1.9, size) * piece.scale
@@ -78,7 +78,7 @@ func _deadwood(rng: RandomNumberGenerator) -> void:
 		var yaw := rng.randf() * TAU
 		var h := WorldLayout.height_at(x, z)
 		var n := WorldLayout.normal_at(x, z, 1.5)
-		if VegetationField.forest(x, z, h, n.y) < 0.45 or WorldLayout.blocked(x, z, 2.0):
+		if VegetationField.forest(x, z, h, n.y) < 0.45 or WorldLayout.blocked(x, z, 2.0) or WorldSites.keeps_clear(x, z, 1.0):
 			continue
 		var piece := log_ if is_log else stump
 		var s := rng.randf_range(0.9, 1.4) * (1.6 if is_log else 1.0)

@@ -15,6 +15,8 @@
 [ext_resource type="Texture2D" path="res://assets/hdri/kloofendal_38d_partly_cloudy_puresky_4k.hdr" id="13_hdri"]
 [ext_resource type="Script" path="res://scripts/story/story_director.gd" id="14_story"]
 [ext_resource type="Script" path="res://scripts/opponent/partner_spawner.gd" id="15_partner"]
+[ext_resource type="Script" path="res://scripts/world/world_systems.gd" id="r3_world"]
+[ext_resource type="Script" path="res://scripts/wanderers/wanderer_spawner.gd" id="w_wanderers"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_sky"]
 shader = ExtResource("12_sky")
@@ -147,3 +149,9 @@ script = ExtResource("14_story")
 
 [node name="SparringPartner" type="Node3D" parent="."]
 script = ExtResource("15_partner")
+
+[node name="World" type="Node3D" parent="."]
+script = ExtResource("r3_world")
+
+[node name="Wanderers" type="Node3D" parent="."]
+script = ExtResource("w_wanderers")

@@ -25,10 +25,10 @@ extends Node
 ## Protocol (PROTOCOL): client -> host `_hello(protocol, name)`; host -> all
 ## `_roster({id: name})` on every join and leave (or `_refuse(reason)`); every
 ## peer -> all `_snapshot(bytes)`, `_event(kind, time_ms, data)` and
-## `_profile({name, stats, design, design_key, hatsu_category})` (on join and
+## `_profile({name, stats, design, design_key, hatsu_category, look})` (on join and
 ## whenever they change). Protocol 2 adds: host -> all `_rules({pvp})`;
 ## `_hit` / `_hit_result` (NetPvp); `_effect`, `_compel`, `_fx` (NetHatsu);
-## `_world`, `_dummy_hit`, `_dummy_struck`, `_dummy_spar`, `_prop_push`
+## `_world`, `_wanderers`, `_dummy_hit`, `_dummy_struck`, `_dummy_spar`, `_prop_push`
 ## (NetWorld); `_notice_all(text)`.
 ##
 ## Offline costs nothing: no processing until a session starts.
@@ -117,6 +117,7 @@ func _ready() -> void:
 	var store := get_node_or_null(^"/root/Progress")
 	if store:
 		store.replaced.connect(_on_progress_replaced)
+	AppearanceStore.hub().changed.connect(func(_look: Appearance) -> void: _send_profile())
 
 
 var online: bool:
@@ -471,6 +472,12 @@ func _world(data: PackedByteArray) -> void:
 		world.on_state(data)
 
 
+@rpc("authority", "call_remote", "unreliable_ordered", 1)
+func _wanderers(data: PackedByteArray) -> void:
+	if world:
+		world.on_wanderers(data)
+
+
 @rpc("any_peer", "call_remote", "reliable", 2)
 func _dummy_hit(index: int, region: int, data: PackedByteArray, caption: String) -> void:
 	if world and is_host:
@@ -775,6 +782,8 @@ func _send_profile() -> void:
 
 func _my_profile() -> Dictionary:
 	var profile := {"name": player_name}
+	# How the player looks (Appearance.to_dict); older peers ignore the key.
+	profile["look"] = AppearanceStore.current().to_dict()
 	if _bind_local():
 		var stats := {}
 		var source := _local.nen.aura.stats

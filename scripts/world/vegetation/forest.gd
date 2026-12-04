@@ -167,7 +167,7 @@ func _place() -> void:
 				f = VegetationField.forest(x, z, h, WorldLayout.normal_at(x, z, 1.0).y)
 				if roll > f * 0.62:
 					continue
-			if WorldLayout.blocked(x, z, 2.5):
+			if WorldLayout.blocked(x, z, 2.5) or WorldSites.keeps_clear(x, z, 2.5):
 				continue
 			var id := _species(f, h, r, pick)
 			var spec: Dictionary = SPECIES[id]
@@ -212,7 +212,7 @@ func _place_bushes(rng: RandomNumberGenerator) -> void:
 		var clump := 0.5 + 0.5 * VegetationField.detail().get_noise_2d(x * 2.0 + 99.0, z * 2.0)
 		if roll > maxf(rim * 0.7, margin) * smoothstep(0.42, 0.68, clump):
 			continue
-		if WorldLayout.blocked(x, z, 2.0) or WorldLayout.path_amount(x, z) > 0.0:
+		if WorldLayout.blocked(x, z, 2.0) or WorldLayout.path_amount(x, z) > 0.0 or WorldSites.keeps_clear(x, z, 1.5):
 			continue
 		var h := WorldLayout.height_at(x, z)
 		var scale := lerpf(0.6, 1.35, size)

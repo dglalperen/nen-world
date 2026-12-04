@@ -17,6 +17,10 @@ extends RefCounted
 ## started on a client starts on the host's dummy with that client's puppet
 ## as the partner; its counters go to that client like any blow.
 ##
+## Wanderers (WandererSpawner): the host's are the real ones; with the
+## state it sends each wanderer's seed and net_state() (`_wanderers`), and a
+## client's spawner shows puppets made from the same seed.
+##
 ## Props: on a client they don't simulate (custom integrator, no gravity,
 ## held in place) and follow the host's transforms (~10 Hz, only the ones
 ## that moved, eased between updates). They stay unfrozen rigid bodies so
@@ -134,6 +138,9 @@ static func _under_player(node: Node) -> bool:
 
 ## Hands everything back (session over).
 func _release() -> void:
+	var spawner := _wanderer_spawner() if Net.is_inside_tree() else null
+	if spawner and spawner.has_method(&"net_clear"):
+		spawner.call(&"net_clear")
 	for dummy in dummies:
 		if is_instance_valid(dummy):
 			dummy.net_puppet = false
@@ -183,6 +190,7 @@ func tick(delta: float) -> void:
 		if _clock >= 1.0 / SEND_HZ and Net.roster.size() > 1:
 			_clock = 0.0
 			_send_state(_refresh >= REFRESH)
+			_send_wanderers()
 			if _refresh >= REFRESH:
 				_refresh = 0.0
 	else:
@@ -215,6 +223,26 @@ func _send_state(everything: bool) -> void:
 	last_size = bytes.size()
 	sent += 1
 	Net._world.rpc(bytes)
+
+
+## Host: every wanderer's seed and state to the clients.
+func _send_wanderers() -> void:
+	var spawner := _wanderer_spawner()
+	if spawner == null:
+		return
+	Net._wanderers.rpc(var_to_bytes(spawner.call(&"net_list")))
+
+
+## `_wanderers` (client): the host's wanderers, shown as puppets.
+func on_wanderers(bytes: PackedByteArray) -> void:
+	var spawner := _wanderer_spawner()
+	var list: Variant = bytes_to_var(bytes)
+	if spawner and list is Array:
+		spawner.call(&"net_apply", list)
+
+
+func _wanderer_spawner() -> Node:
+	return Net.get_tree().get_first_node_in_group(&"wanderer_spawner")
 
 
 ## `_world` (client): the host's dummies and props.

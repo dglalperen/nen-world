@@ -86,6 +86,8 @@ func _process(delta: float) -> void:
 	# Wind veers slowly and breathes.
 	var angle := deg_to_rad(-35.0) + 0.35 * sin(_time * 0.031) + 0.15 * sin(_time * 0.11)
 	var strength := WIND_STRENGTH * (0.8 + 0.2 * sin(_time * 0.07) + 0.1 * sin(_time * 0.23))
+	# The weather's wind: calm in the mist, gusting before rain (WorldWeather).
+	strength *= WorldWeather.wind_gain()
 	RenderingServer.global_shader_parameter_set("veg_wind", Vector4(cos(angle), sin(angle), strength, WIND_GUST_SPEED))
 
 	var ren_target := 0.0

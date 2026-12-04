@@ -117,7 +117,7 @@ func begin(_charge: float) -> void:
 	_orb = AuraShot.create(scene_root(), player, _power())
 	_orb.dress(property)
 	_orb.hold_at(_palm_world(), 0.0)
-	NenSfx.play(&"leak_gather", player, -6.0, 1.25)
+	HatsuSfx.carrier(self, &"form")
 	set_overlay(true)
 	refresh_visibility()
 
@@ -242,8 +242,7 @@ func _open() -> void:
 	_set_visible(true)
 	_shed.emitting = true
 	_core_mat.set_shader_parameter("energy", 2.4)
-	NenSfx.play(&"shot_release", _origin, 0.0, 0.72)
-	NenSfx.play(&"ren_burst", player, -10.0, 1.4)
+	HatsuSfx.carrier(self, &"open", _origin)
 	player.camera_rig.add_trauma(0.22)
 	player.camera_rig.kick_fov(4.0)
 	player.velocity += -Vector3(_direction.x, 0.0, _direction.z).normalized() * 1.6 * HatsuProperty.impact_scale(property)
@@ -262,7 +261,7 @@ func _stop() -> void:
 		_orb.dissipate()
 	_orb = null
 	_dwell.clear()
-	NenSfx.play(&"shot_fizzle", _origin, -2.0, 0.8)
+	HatsuSfx.carrier(self, &"end", _origin)
 	player.camera_rig.add_trauma(0.1)
 	_kick = 0.6
 
@@ -303,10 +302,10 @@ func _step_fire(delta: float) -> void:
 			AuraShotBurst.Kind.TARGET if _end_target else AuraShotBurst.Kind.SURFACE, 0.35 + 0.4 * _strength)
 	_sound_clock -= delta
 	if _sound_clock <= 0.0:
-		_sound_clock = 0.26
-		NenSfx.play(&"ryu_whoosh", _origin, -2.0, 0.6 + 0.1 * randf())
+		_sound_clock = 0.3
 		if _end_hit:
-			NenSfx.play(&"shot_splash", _end, NenSfx.strength_db(_strength, 10.0) - 8.0, 1.3 + 0.1 * randf())
+			HatsuSfx.carrier(self, &"contact", _end, _strength, 0.95 + 0.1 * randf())
+	HatsuSfx.carrier_loop(self, 0.55 + 0.45 * _strength, 0.9 + 0.15 * smoothstep(0.0, 0.12, _fire_time), _origin)
 	player.camera_rig.add_trauma(0.035 * delta * 60.0 * (0.5 + 0.5 * param(&"width")))
 	_draw(delta)
 

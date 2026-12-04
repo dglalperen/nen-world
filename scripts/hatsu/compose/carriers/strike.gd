@@ -81,7 +81,7 @@ func _begin(_charge: float) -> void:
 	_t = 0.0
 	_ensure_visuals()
 	_set_overlay(true)
-	NenSfx.play(&"surge_on", player, NenSfx.strength_db(shown(), 8.0) - 6.0, 1.25)
+	HatsuSfx.carrier(self, &"form", null, shown())
 
 
 func _tick(delta: float) -> void:
@@ -111,7 +111,7 @@ func _tick(delta: float) -> void:
 				_phase = Phase.FADE
 				_t = 0.0
 				_fade_from = _level
-				NenSfx.play(&"surge_off", player, NenSfx.strength_db(shown(), 8.0) - 4.0, 1.2)
+				HatsuSfx.carrier(self, &"end", null, shown())
 		Phase.FADE:
 			var k := clampf(_t / FADE_TIME, 0.0, 1.0)
 			_armed_w = 1.0 - k
@@ -162,7 +162,7 @@ func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 	if side < _fists.size():
 		_fists[side].discharge(at, strength * shown() * visibility())
 	player.camera_rig.add_trauma(0.1 + 0.1 * strength)
-	NenSfx.play(&"surge_land", at, NenSfx.strength_db(strength * shown(), 9.0) - 6.0, 1.3)
+	HatsuSfx.carrier(self, &"contact", at, clampf(strength * shown(), 0.0, 1.0))
 
 
 func _release() -> void:

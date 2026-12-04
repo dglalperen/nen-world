@@ -36,6 +36,10 @@ signal technique_unlocked(technique: int)
 signal proficiency_changed(technique: int, value: float)
 signal quality_grew(quality: int, value: float)
 signal awakened_changed(awakened: bool)
+## A move of the user's own Hatsu grew (`key`: move_key()) / crossed a
+## mastery milestone (index into HatsuParts.MASTERY_MILESTONES).
+signal move_mastery_changed(key: String, value: float)
+signal move_milestone(key: String, milestone: int)
 
 enum Technique { TEN, ZETSU, REN, KEN, GYO, IN, SHU, EN, RYU, KO, HATSU }
 enum Quality { QUANTITY, OUTPUT, CONTROL }
@@ -115,6 +119,9 @@ var fatigue := 0.0
 var hatsu_design := {}
 ## Memory capacity scarred for good by rewriting a Hatsu (story mode).
 var hatsu_scar := 0.0
+## Mastery of each move of the user's own (composed) Hatsu: move_key() ->
+## 0..1. See "Move mastery" below.
+var hatsu_mastery := {}
 ## Last whole percent reported per quality / technique (signals fire on change).
 var _reported_level := {}
 var _reported_skill := {}
@@ -350,11 +357,131 @@ func derive_stats(base: NenStats) -> NenStats:
 	return stats
 
 
+# --- Move mastery (round 3) -----------------------------------------------------
+# Every move of the user's own Hatsu has its own mastery, 0..1, grown by
+# meaningful use and saved: a contact that matters (a person reached, not a
+# prop or thin air), used under pressure (just struck, wounded), near the
+# limit (aura running low, a full charge). It goes through the same strain
+# model as everything else (strain_effect: repetition without effort teaches
+# nothing; fatigue tapers a session), at MASTERY_RATE. HatsuParts says what
+# mastery does (MASTERY_ASPECTS, refined_move).
+#
+# Story mode: a freshly written move starts clumsy (MASTERY_START).
+# Free training (sandbox): every move starts as written (HatsuParts.
+# MASTERY_BASE, exactly the numbers it had before mastery existed) and
+# never reads below that; use can still refine it past, so mastery can be
+# seen and tried in free training. Nothing there is punished or scarred.
+#
+# Rewriting the Hatsu (carry_mastery): what is kept of a move depends on how
+# much of it survives: the same move under another name keeps everything;
+# the same carrier with the same effects (another property or trigger)
+# MASTERY_CARRY.same_effects of what was learned above the start; the same
+# carrier MASTERY_CARRY.same_carrier; a move sharing an effect and the way it
+# reaches MASTERY_CARRY.kindred; anything else starts over. Moves no longer
+# in the design are forgotten.
+
+## Mastery gained per second of fully strained, fresh use, as a share of
+## what is left (one-off contacts count CONTACT_SECONDS). Hard bouts against
+## Tsumugi (~20 contacts at strain 0.7-0.9) take a fresh move to "adept" in
+## ~4 bouts, "skilled" in ~9, "mastered" in ~20; plinking a dummy, ten
+## times as long.
+const MASTERY_RATE := 0.016
+const MASTERY_START := 0.15
+const MASTERY_CARRY := {"same_effects": 0.75, "same_carrier": 0.45, "kindred": 0.2}
+
+
+## The key a move's mastery is kept under: what it is, not what it is called.
+static func move_key(move: Dictionary) -> String:
+	var effects: Array[String] = []
+	for e in HatsuParts.effects_of(move):
+		effects.append(String(e.get("id", "")))
+	effects.sort()
+	return "%s|%s|%s|%s" % [HatsuParts.carrier_of(move), HatsuParts.property_of(move), HatsuParts.trigger_of(move), ",".join(effects)]
+
+
+## 0..1 how well the user knows `move` (see above).
+func move_mastery(move: Dictionary) -> float:
+	var key := move_key(move)
+	if sandbox:
+		return maxf(HatsuParts.MASTERY_BASE, float(hatsu_mastery.get(key, 0.0)))
+	return float(hatsu_mastery.get(key, MASTERY_START))
+
+
+## Reports a use of `move`: `strain` 0..1 how much it mattered and how near
+## the limit (as train()), `seconds` how long. Returns the mastery gained.
+## Tiring is the caller's (it reports through NenController, which tires
+## the body once per effort).
+func train_move(move: Dictionary, strain: float, seconds: float) -> float:
+	if not awakened or seconds <= 0.0 or move.is_empty():
+		return 0.0
+	var effort := strain_effect(strain)
+	if effort <= 0.0:
+		return 0.0
+	var key := move_key(move)
+	var before := move_mastery(move)
+	var freshness := 1.0 - fatigue
+	var after := minf(1.0, before + (1.0 - before) * (1.0 - exp(-MASTERY_RATE * effort * seconds * freshness)))
+	hatsu_mastery[key] = after
+	var step_before := HatsuParts.mastery_milestone(before)
+	var step_after := HatsuParts.mastery_milestone(after)
+	if _percent(after) > _percent(before):
+		move_mastery_changed.emit(key, after)
+	if step_after > step_before:
+		move_milestone.emit(key, step_after)
+	return after - before
+
+
+## Sets a move's mastery outright (tests, the mentor, debug).
+func set_move_mastery(move: Dictionary, value: float) -> void:
+	hatsu_mastery[move_key(move)] = clampf(value, 0.0, 1.0)
+
+
+## A rewrite: `new_moves` replace `old_moves`; each new move keeps what
+## survives of the old ones (see above), the rest is forgotten.
+func carry_mastery(old_moves: Array, new_moves: Array) -> void:
+	var start := HatsuParts.MASTERY_BASE if sandbox else MASTERY_START
+	var kept := {}
+	for move: Dictionary in new_moves:
+		var key := move_key(move)
+		if hatsu_mastery.has(key):
+			kept[key] = hatsu_mastery[key]
+			continue
+		var best := start
+		for old: Dictionary in old_moves:
+			var learned := float(hatsu_mastery.get(move_key(old), start)) - start
+			if learned <= 0.0:
+				continue
+			best = maxf(best, start + learned * _carry_share(old, move))
+		if best > start:
+			kept[key] = best
+	hatsu_mastery = kept
+
+
+static func _carry_share(old: Dictionary, new: Dictionary) -> float:
+	var same_carrier := HatsuParts.carrier_of(old) == HatsuParts.carrier_of(new)
+	var old_effects := {}
+	for e in HatsuParts.effects_of(old):
+		old_effects[StringName(e.get("id", &""))] = true
+	var shared := 0
+	var new_count := 0
+	for e in HatsuParts.effects_of(new):
+		new_count += 1
+		if old_effects.has(StringName(e.get("id", &""))):
+			shared += 1
+	if same_carrier and shared == new_count and shared == old_effects.size():
+		return MASTERY_CARRY.same_effects
+	if same_carrier:
+		return MASTERY_CARRY.same_carrier
+	if shared > 0 and HatsuParts.reach(HatsuParts.carrier_of(old)) == HatsuParts.reach(HatsuParts.carrier_of(new)):
+		return MASTERY_CARRY.kindred
+	return 0.0
+
+
 func to_dict() -> Dictionary:
 	return {
 		"sandbox": sandbox, "awakening": awakening, "unlocked": unlocked.keys(),
 		"proficiency": proficiency, "experience": experience, "fatigue": fatigue,
-		"hatsu_design": hatsu_design, "hatsu_scar": hatsu_scar,
+		"hatsu_design": hatsu_design, "hatsu_scar": hatsu_scar, "hatsu_mastery": hatsu_mastery,
 	}
 
 
@@ -371,6 +498,10 @@ static func from_dict(data: Dictionary) -> NenProgress:
 	progress.fatigue = float(data.get("fatigue", 0.0))
 	progress.hatsu_design = data.get("hatsu_design", {})
 	progress.hatsu_scar = float(data.get("hatsu_scar", 0.0))
+	var mastery: Variant = data.get("hatsu_mastery", {})
+	if mastery is Dictionary:
+		for key: Variant in mastery:
+			progress.hatsu_mastery[str(key)] = clampf(float(mastery[key]), 0.0, 1.0)
 	for quality: int in progress.experience:
 		progress._reported_level[quality] = _percent(progress.level(quality))
 	for technique: int in progress.proficiency:

@@ -77,6 +77,7 @@ func _process(delta: float) -> void:
 			return
 	_follow()
 	_animate(delta)
+	_drive_sound()
 	if dying and _presence <= 0.0:
 		queue_free()
 
@@ -112,9 +113,13 @@ func refresh(strength_: float) -> void:
 ## Something struck the body while the effect holds.
 func flash() -> void:
 	pulse = 1.0
+	NenFx.hatsu(&"effect", [effect, &"hit", target, strength])
 
 
 func finish() -> void:
+	# `quiet_end`: the end has a sound of its own (a covenant broken).
+	if not dying and shown > 0.05 and not has_meta(&"quiet_end"):
+		NenFx.hatsu(&"effect", [effect, &"off", target, strength])
 	dying = true
 
 
@@ -142,6 +147,16 @@ func _follow() -> void:
 
 func _build() -> void:
 	pass
+
+
+## The effect's quiet loop on the body while it holds (HatsuSfx), following
+## what an onlooker sees of it: In hides it with the look, a mark is heard
+## only through Gyo.
+func _drive_sound() -> void:
+	var gain := shown * clampf(0.55 + 0.45 * strength, 0.4, 1.0) * (0.6 if dying else 1.0)
+	if effect == &"mark":
+		gain *= _gyo_seen
+	NenFx.hatsu(&"effect_loop", [self, effect, target, gain, 1.0 + 0.06 * pulse])
 
 
 func _animate(_delta: float) -> void:

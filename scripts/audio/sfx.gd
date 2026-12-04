@@ -13,7 +13,9 @@ extends Node
 ##
 ## Buses (created by Settings): Master > Music, SFX > (Nen, Foley), Ambience, UI.
 
-const POOL_3D := 40
+## Three Nen users fighting with composed Hatsu (a carrier's sound, its
+## property layer, effect onsets, impacts) need more than one user's worth.
+const POOL_3D := 56
 const POOL_2D := 10
 ## Same sound at (almost) the same moment is played once (seconds).
 const REPEAT_GUARD := 0.03
@@ -88,6 +90,15 @@ func play_2d(sound: Variant, bus := &"UI", volume_db := 0.0, pitch := 1.0, jitte
 	player.pitch_scale = maxf(0.05, pitch * (1.0 + randf_range(-jitter, jitter)))
 	player.play()
 	return player
+
+
+## Pooled 3D players playing right now (HatsuSfx drops its layers when busy).
+func busy_3d() -> int:
+	var n := 0
+	for player in _pool_3d:
+		if is_instance_valid(player) and player.playing:
+			n += 1
+	return n
 
 
 ## The stream `sound` resolves to this time (a random variant for sets).

@@ -104,6 +104,9 @@ const EVENTS := {
 	&"cal_seal": [NEN + "cal_seal", &"UI", -8.0, 0.03, 1.0, 1.0],
 }
 
+## Big moments duck the world's buses for a beat (depth 0..1, see HatsuSfx.duck).
+const DUCKS := {&"ren_burst": 0.6, &"ko_impact": 0.8, &"surge_land": 0.35, &"exhaust": 0.5}
+
 ## How long the impact pitch dips under a hit-stop (real seconds), and how far.
 const HIT_STOP_DIP_TIME := 0.16
 const HIT_STOP_DIP := 0.88
@@ -134,6 +137,8 @@ static func play(id: StringName, where: Variant = null, volume_offset := 0.0, pi
 	else:
 		player = sfx.play_2d(entry[0], entry[1], db, pitch, entry[3])
 	_record(id, where, db, pitch, player != null)
+	if player != null and DUCKS.has(id):
+		HatsuSfx.duck(float(DUCKS[id]) * clampf(db_to_linear(volume_offset), 0.3, 1.0))
 	return player
 
 

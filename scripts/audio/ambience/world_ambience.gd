@@ -210,6 +210,17 @@ func _update_environment() -> void:
 	_targets["forest_birds"] = clampf(0.25 + 0.35 * edge + 0.5 * forest_near, 0.0, 1.0) * above_trees * (1.0 - 0.4 * dojo)
 	_targets["insects"] = (1.0 - 0.75 * forest_near) * (1.0 - smoothstep(8.0, 30.0, p.y)) * (1.0 - 0.6 * dojo) * (0.7 + 0.3 * (1.0 - gust))
 	_targets["room_tone"] = dojo
+	# Day and night, weather (WorldTime / WorldWeather): the birds' chorus
+	# fades with the light and in rain, the meadow's daytime insects give way
+	# to NatureAmbience's crickets, and the wind follows the weather's gusts.
+	var day := WorldTime.daylight_now()
+	var sky := WorldWeather.sky_state()
+	var wind_gain := WorldWeather.wind_gain()
+	_targets["forest_birds"] *= smoothstep(0.05, 0.45, day) * (1.0 - 0.8 * sky.y)
+	_targets["insects"] *= smoothstep(0.1, 0.5, day) * (1.0 - 0.9 * sky.y)
+	_targets["wind_low"] *= clampf(wind_gain, 0.4, 1.8)
+	_targets["wind_high"] *= clampf(wind_gain, 0.3, 2.0)
+	_targets["forest_wind"] *= clampf(wind_gain, 0.4, 1.8)
 	for i in _banners.size():
 		var b := _banners[i].global_position
 		var g := gust_at(b.x, b.z)
@@ -271,8 +282,8 @@ func _schedule_life() -> void:
 		if s.left <= 0:
 			_singers[i] = _new_singer(p, randf_range(8.0, 25.0))
 			continue
-		# Birds hold back in a strong gust.
-		if gust > 0.75 and randf() < 0.6:
+		# Birds hold back in a strong gust (and sleep at night, shelter in rain).
+		if (gust > 0.75 and randf() < 0.6) or randf() > WorldTime.daylight_now() * 1.6 - 0.2 or randf() < WorldWeather.sky_state().y:
 			s.next = _time + randf_range(1.5, 4.0)
 			continue
 		var range_: Vector2 = SONGBIRDS[s.species]
@@ -281,6 +292,8 @@ func _schedule_life() -> void:
 		var db := 3.0 if s.species != "chirp" else 0.0
 		Sfx.play_at(DIR + "birds/" + s.species, perch, &"Ambience", db, s.pitch, 0.02, 9.0, 140.0)
 		WorldAudioLog.add("bird", s.species, "", db, perch)
+	if _time >= _next_raptor and WorldTime.daylight_now() < 0.4:
+		_next_raptor = _time + randf_range(55.0, 140.0)
 	if _time >= _next_raptor:
 		_next_raptor = _time + randf_range(55.0, 140.0)
 		var dir := Vector2.from_angle(randf() * TAU)

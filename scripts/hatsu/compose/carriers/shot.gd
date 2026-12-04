@@ -115,6 +115,8 @@ func tick(delta: float) -> void:
 	for i in range(_shots.size() - 1, -1, -1):
 		if not is_instance_valid(_shots[i]):
 			_shots.remove_at(i)
+		else:
+			_voice(_shots[i])
 	match _state:
 		State.GATHERING:
 			_hands.face_aim()
@@ -213,6 +215,7 @@ func _fire() -> void:
 	_shot.reached.connect(_on_reached.bind(_charge))
 	_shot.fire(direction)
 	NenSfx.shot_fired(_shot, _charge * _power())
+	HatsuSfx.carrier(self, &"form", _shot, _charge)
 	_shots.append(_shot)
 	_shot = null
 	_state = State.THRUST
@@ -226,6 +229,25 @@ func _fire() -> void:
 	player.camera_rig.kick_fov(2.0 + 4.0 * force)
 	_charge = 0.0
 	_sync_hands()
+
+
+## A ball out in the world: a seeker's searching whistle in flight, a mine's
+## setting thud, its low breath while armed and the intake as it trips.
+func _voice(shot: AuraShot) -> void:
+	if shot.get(&"phase") == AuraShot.Phase.FLYING:
+		HatsuSfx.carrier_loop(self, 0.9, 1.0, shot, &"fly", shot)
+	if not shot.mine:
+		return
+	var armed := shot.is_armed()
+	var was := shot.has_meta(&"hatsu_armed")
+	if armed:
+		if not was:
+			shot.set_meta(&"hatsu_armed", true)
+			HatsuSfx.carrier(self, &"set", shot)
+		HatsuSfx.carrier_loop(self, 0.8, 1.0, shot, &"loop", shot)
+	elif was:
+		shot.remove_meta(&"hatsu_armed")
+		HatsuSfx.carrier(self, &"trip", shot.global_position)
 
 
 func _recoil_share() -> float:

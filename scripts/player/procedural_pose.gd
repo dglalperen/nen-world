@@ -121,11 +121,14 @@ func _smooth_weights(delta: float) -> void:
 
 ## Stances from the smoothed weights, with the current strike layered on top.
 func _combat_frame() -> CombatPose.Frame:
-	var f := CombatPose.stance(_weights.fight, _weights.guard, _weights.ko, _weights.ko_charge,
-		_weights.en, _weights.en_open, _weights.gyo)
+	# Hanging owns the arms: a guard or strike that is still fading out must
+	# not pull the hands off the ledge.
+	var free_arms: float = 1.0 - clampf(_weights.hang, 0.0, 1.0)
+	var f := CombatPose.stance(_weights.fight * free_arms, _weights.guard * free_arms, _weights.ko * free_arms,
+		_weights.ko_charge * free_arms, _weights.en, _weights.en_open, _weights.gyo)
 	if strike_move != null:
 		var s := CombatPose.strike(strike_move, strike_time, strike_aim, _weights.ko_charge)
-		var blend: float = s.blend
+		var blend: float = s.blend * free_arms
 		var side := strike_move.side
 		f.body = f.body.lerp_to(s.body, blend)
 		f.arms[side] = f.arms[side].layer(s.arm, blend)

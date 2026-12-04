@@ -80,7 +80,7 @@ func _start_gather(seconds: float) -> void:
 	_t = 0.0
 	_gather_time = seconds
 	_core.flash(0.25 * shown())
-	NenSfx.play(&"leak_gather", player, NenSfx.strength_db(shown(), 6.0) - 2.0, 1.05 + 0.05 * _pulse_index)
+	HatsuSfx.carrier(self, &"form", null, shown(), 1.0 + 0.05 * _pulse_index)
 
 
 func _tick(delta: float) -> void:
@@ -140,7 +140,7 @@ func _pulse() -> void:
 	else:
 		player.camera_rig.add_trauma(0.12)
 	player.camera_rig.kick_fov(2.0 + 2.0 * strength)
-	NenSfx.play(&"surge_land", player.global_position, NenSfx.strength_db(strength * shown(), 9.0) - 5.0, 1.15)
+	HatsuSfx.carrier(self, &"contact", player, clampf(strength * shown(), 0.0, 1.0))
 	var chest := _chest()
 	touch(player, chest, Vector3.UP, player.visual.global_basis.z, strength)
 

@@ -77,7 +77,7 @@ func begin(_charge: float) -> void:
 	nen.aura.spend(SUMMON_COST * lerpf(0.8, 1.3, param(&"size")))
 	_inflow.emitting = true
 	_light.visible = true
-	NenSfx.play(&"leak_gather", player, -6.0, 1.1)
+	HatsuSfx.play(&"charge_in", player, -2.0, 1.1)
 	set_overlay(true)
 	_bind_combat(true)
 
@@ -106,6 +106,8 @@ func tick(delta: float) -> void:
 				_light.visible = false
 		State.WIELD:
 			_life += delta
+			if is_instance_valid(_weapon):
+				HatsuSfx.carrier_loop(self, 0.8, 1.0, _weapon)
 			var hands: HeldObjectHands = player.combat.hands
 			if not is_instance_valid(_weapon):
 				_finish_now()
@@ -203,13 +205,13 @@ func _form() -> void:
 	_weapon.thrown_hit.connect(_on_thrown_hit)
 	var hands: HeldObjectHands = player.combat.hands
 	hands.give(_weapon)
-	NenSfx.play(&"slab_condense", player, -4.0, 1.35)
+	HatsuSfx.carrier(self, &"form")
 	refresh_visibility()
 
 
 func _set_solid() -> void:
 	_weapon.flash = 1.0
-	NenSfx.play(&"slab_set", player, -6.0, 1.5)
+	HatsuSfx.carrier(self, &"set")
 	player.camera_rig.add_trauma(0.06)
 	player.camera_rig.kick_fov(1.2)
 
@@ -229,7 +231,7 @@ func _vanish() -> void:
 		_weapon.collision_layer = 0
 		_weapon.collision_mask = 0
 		puff(scene_root(), _weapon.point_along(0.5), _weapon.length * 0.35, 18, 1.0, 0.6, 0.35)
-		NenSfx.play(&"slab_dissolve_fast", _weapon.point_along(0.5), -4.0, 1.4)
+		HatsuSfx.carrier(self, &"end", _weapon.point_along(0.5))
 
 
 func _finish_now() -> void:
@@ -262,11 +264,13 @@ func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 	var at := aim_point_of(node)
 	var point := tip if tip.distance_to(at) < 1.2 else at
 	_weapon.flash = 0.7
+	HatsuSfx.carrier(self, &"contact", point)
 	reach_full(node, point, -facing, facing, 1.0)
 
 
 func _on_thrown_hit(target: Node3D, point: Vector3, direction: Vector3) -> void:
 	if is_instance_valid(target) and target != player:
+		HatsuSfx.carrier(self, &"contact", point, 0.85)
 		reach_full(target, point, -direction, direction, 0.85)
 
 

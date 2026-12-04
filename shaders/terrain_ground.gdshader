@@ -50,6 +50,14 @@ uniform float height_map_half = 1024.0;
 uniform float far_shadow_start = 95.0;
 uniform float far_shadow_full = 135.0;
 
+// The training spots' worn pads and trails (R), the damp banks (G) and the
+// stream bed under the water (B), from WorldSites.mask_texture().
+uniform sampler2D site_mask : filter_linear, repeat_disable;
+uniform vec4 site_rect = vec4(-48.0, -48.0, 96.0, 96.0);
+uniform bool has_site_mask = false;
+// 0..1 how wet the land is after rain (WorldWeather).
+global uniform float world_wet;
+
 varying vec3 v_world;
 varying vec3 v_normal;
 varying float v_distance;
@@ -166,6 +174,14 @@ void fragment() {
 	snow_amt *= 1.0 - smoothstep(0.34, 0.6, slope + (m_small - 0.5) * 0.14);
 	float jitter = (m_small - 0.5) * 1.4 + (m_tiny - 0.5) * 0.9;
 	float wear = wear_at(p, jitter);
+	vec4 site = vec4(0.0);
+	if (has_site_mask) {
+		vec2 suv = (p - site_rect.xy) / site_rect.zw;
+		if (suv.x > 0.0 && suv.y > 0.0 && suv.x < 1.0 && suv.y < 1.0) {
+			site = texture(site_mask, suv);
+			wear = max(wear, clamp(site.r * (1.0 + jitter * 0.35) + site.b, 0.0, 1.0));
+		}
+	}
 	// Bare patches on the foothills and a few in the valley.
 	float bare = smoothstep(0.7, 0.84, m_mid + (m_small - 0.5) * 0.3) * (0.12 + 0.88 * smoothstep(valley_radius, valley_radius + 25.0, r));
 	float earth_w = max(wear, bare * 0.6) * (1.0 - rock_w) * (1.0 - scree_w);
@@ -269,6 +285,19 @@ void fragment() {
 	// Large-scale brightness and tone variation.
 	albedo *= mix(0.86, 1.08, m_big) * mix(0.92, 1.06, m_small);
 	rough = clamp(rough * mix(0.95, 1.05, m_mid), 0.35, 1.0);
+
+	// Wet ground: rain darkens and glosses it; the banks stay damp; the bed
+	// under the stream is dark silt and pebbles. Puddles gather on worn earth.
+	float bed = site.b;
+	float wet = clamp(max(world_wet * (1.0 - 0.6 * bw4.w), site.g * 0.8), 0.0, 1.0);
+	wet = max(wet, bed);
+	albedo = mix(albedo, albedo * vec3(0.5, 0.5, 0.46) + vec3(0.012, 0.014, 0.01), bed);
+	albedo *= mix(1.0, 0.58, wet * (0.55 + 0.45 * bw4.y));
+	rough = mix(rough, 0.32, wet * 0.7);
+	float puddle = smoothstep(0.56, 0.72, m_small + (m_tiny - 0.5) * 0.35) * bw4.y * smoothstep(0.35, 0.9, world_wet) * (1.0 - smoothstep(valley_radius - 4.0, valley_radius, r));
+	albedo *= 1.0 - 0.35 * puddle;
+	rough = mix(rough, 0.06, puddle);
+	n = normalize(mix(n, gn, puddle));
 
 	ALBEDO = albedo;
 	ROUGHNESS = rough;

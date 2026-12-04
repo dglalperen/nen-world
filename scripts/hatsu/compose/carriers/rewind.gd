@@ -22,5 +22,6 @@ func _tick(delta: float) -> void:
 	super(delta)
 	var travelling := float(technique.get("_travel_t")) >= 0.0
 	if _was_travelling and not travelling and float(technique.get("_cooldown")) > 0.0:
+		HatsuSfx.carrier(self, &"end")
 		touch(player, player.global_position + Vector3.UP * 1.1, Vector3.UP, player.visual.global_basis.z, 1.0)
 	_was_travelling = travelling

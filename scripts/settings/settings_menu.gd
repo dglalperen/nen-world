@@ -70,6 +70,8 @@ var _help: Label
 var _page_help := ""
 ## Host / join (scripts/net/net_panel.gd) on the Multiplayer page.
 var _net_panel: NetPanel
+## "Change appearance" (free training only).
+var _appearance_button: Button
 
 var _capture_action := &""
 var _capture_slot := 0
@@ -133,6 +135,8 @@ func open() -> void:
 	_refresh_controls()
 	if _net_panel:
 		_net_panel.refresh()
+	var store := get_node_or_null(^"/root/Progress")
+	_appearance_button.visible = store != null and store.data.sandbox
 	_nav_buttons[_page].grab_focus.call_deferred()
 
 
@@ -254,6 +258,12 @@ func _build_nav() -> Control:
 	var resume := _nav_button("Resume")
 	resume.pressed.connect(close)
 	column.add_child(resume)
+	# Free training only: the character creator (CreatorUI) over the game.
+	_appearance_button = _nav_button("Change appearance")
+	_appearance_button.pressed.connect(func() -> void:
+		close()
+		CreatorUI.open(Callable()))
+	column.add_child(_appearance_button)
 	column.add_child(_spacer(10))
 	for i in PAGES.size():
 		var button := _nav_button(PAGES[i])
@@ -358,6 +368,14 @@ func _build_display_page() -> Control:
 	_option_row(list, "Shadow quality", "shadow_quality", ["Low", "Medium", "High"], "Sharpness of the sun's shadows.")
 	_check_row(list, "Ambient occlusion", "ssao", "Soft contact shadows in corners and under things. Costly on older hardware.")
 	_check_row(list, "Glow", "glow", "Bloom around bright light and the aura.")
+	# The valley's day and weather (WorldTime, WorldWeather).
+	list.add_child(_group_header("World"))
+	_option_row(list, "Time of day", "time_of_day", ["Cycle", "Fixed dawn", "Fixed noon", "Fixed dusk", "Fixed night"],
+		"Let the day pass (sunrise, noon, dusk, a moonlit night), or keep one time. The lanterns light at dusk.")
+	_option_row(list, "Day length", "day_length", ["12 minutes", "24 minutes", "48 minutes", "96 minutes"],
+		"Real minutes for a whole day and night when the time of day cycles.")
+	_option_row(list, "Weather", "weather", ["Changing", "Clear", "Overcast", "Light rain", "Mist"],
+		"Changing weather turns over every few minutes: cloud, light rain, a morning mist, gusts of wind.")
 	return page
 
 

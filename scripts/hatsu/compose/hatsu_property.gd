@@ -3,7 +3,7 @@ extends RefCounted
 ## What the aura is like, for carriers to read (HatsuParts.PROPERTIES):
 ## elastic stretches and snaps back, adhesive sticks where it lands, edged
 ## cuts, electric crackles and jolts, heavy hits hard and travels slow, mist
-## is hard to see. Carriers ask these helpers how to move and how to look;
+## is hard to see, barbed hooks in and stings on (round 3). Carriers ask these helpers how to move and how to look;
 ## the property also adds its own touch to every contact (apply_contact).
 ##
 ## CONTRACT (main agent). The effects agent implements it.
@@ -20,6 +20,7 @@ const TABLE := {
 	&"electric": {"speed": 1.35, "impact": 1.05, "visibility": 1.0, "tint": Color(0.82, 0.9, 1.0)},
 	&"heavy": {"speed": 0.65, "impact": 1.45, "visibility": 1.0, "tint": Color(0.84, 0.85, 0.88)},
 	&"mist": {"speed": 0.95, "impact": 0.8, "visibility": 0.28, "tint": Color(0.9, 0.94, 0.98)},
+	&"barbed": {"speed": 1.0, "impact": 1.05, "visibility": 1.0, "tint": Color(0.95, 0.94, 0.97)},
 }
 
 ## Electric: chance per contact (at potency 1) to jolt the target still.
@@ -34,6 +35,16 @@ const HEAVY_SHOVE := 45.0
 const ELASTIC_REBOUND := 30.0
 ## Edged: a shallow cut when the move has no impact of its own.
 const EDGED_CUT := 3.0
+## Barbed (round 3): hooks left in the body sting on for BARB_TIME s
+## (NenEffects &"barb", BARB_DPS a second at strength 1), and the holds a
+## barbed move lays (bind, stun, seal, compel, slow) last BARBED_HOLD longer:
+## the hooks keep the grip in. Tuned in the duel sim to sit with edged:
+## edged hits harder at once (impact 1.3), barbed less (1.05) but leaves
+## about as much again over the next seconds and lengthens control, so a
+## control move wants barbs and a finisher wants an edge.
+const BARB_TIME := 3.0
+const BARB_DPS := 2.2
+const BARBED_HOLD := 1.25
 ## A lasting contact gets the property's touch at most this often (s).
 const TOUCH_INTERVAL := 0.75
 
@@ -86,6 +97,7 @@ static func dress(material: Material, property: StringName) -> void:
 		&"heavy": tempo = 0.5
 		&"adhesive": tempo = 0.7
 		&"mist": tempo = 0.6
+		&"barbed": tempo = 0.9
 	if material is ShaderMaterial:
 		var m := material as ShaderMaterial
 		if m.shader == null:
@@ -134,6 +146,11 @@ static func make_detail(parent: Node3D, property: StringName, radius: float) -> 
 	return detail
 
 
+## How much longer the holds of a move with `property` last (barbed: BARBED_HOLD).
+static func hold_scale(property: StringName) -> float:
+	return BARBED_HOLD if property == &"barbed" else 1.0
+
+
 ## The property's own touch on a contact (electric: a short stun chance,
 ## adhesive: a brief slow, edged: a deeper cut...), after the effects.
 ## Lasting contacts get it once at first touch and then every TOUCH_INTERVAL.
@@ -158,7 +175,6 @@ static func _touch(contact: HatsuContact, property: StringName, fx: NenEffects, 
 	match property:
 		&"electric":
 			NenEffectBurst.spawn(target, &"jolt", contact.point, shade, 0.8 + 0.4 * p)
-			NenFx.sound(&"ko_fizzle", contact.point, -4.0, 1.5)
 			if not NenTarget.is_person(target) or target == contact.caster:
 				return
 			if randf() < ELECTRIC_STUN_CHANCE * p:
@@ -168,10 +184,8 @@ static func _touch(contact: HatsuContact, property: StringName, fx: NenEffects, 
 			if target == contact.caster:
 				return
 			fx.apply(&"slow", ADHESIVE_SLOW * clampf(p, 0.3, 1.2), ADHESIVE_SLOW_TIME, contact.caster)
-			NenFx.sound(&"cling_attach", contact.point, -6.0, 1.1)
 		&"edged":
 			NenEffectBurst.spawn(target, &"slash", contact.point, shade, 0.8 + 0.4 * p, contact.direction)
-			NenFx.sound(&"swish_jab", contact.point, -3.0, 1.6)
 			if not _has_effect(contact.move, &"impact") and target != contact.caster:
 				var strike := HatsuEffects.make_strike(contact, EDGED_CUT * maxf(p, 0.2), 1.0 + 1.5 * p, 4.0)
 				strike.caption = "CUT"
@@ -183,7 +197,6 @@ static func _touch(contact: HatsuContact, property: StringName, fx: NenEffects, 
 			push.y = maxf(push.y, 0.0)
 			NenTarget.push(target, push, contact.point)
 			NenEffectBurst.spawn(target, &"thud", NenTarget.feet(target), shade, 0.6 + 0.5 * p)
-			NenFx.sound(&"surge_land", contact.point, -8.0, 0.8)
 		&"elastic":
 			if target == contact.caster or not NenTarget.alive(contact.caster):
 				return
@@ -203,6 +216,11 @@ static func _touch(contact: HatsuContact, property: StringName, fx: NenEffects, 
 				NenFx.sound(&"cling_snap", target.global_position + Vector3.UP, -2.0, 1.2))
 		&"mist":
 			pass # Its touch is its absence: nothing to see.
+		&"barbed":
+			if target == contact.caster:
+				return
+			fx.apply(&"barb", clampf(p, 0.2, 1.5), BARB_TIME * (0.8 + 0.4 * clampf(p, 0.0, 1.0)), contact.caster, shade)
+			NenEffectBurst.spawn(target, &"slash", contact.point, shade, 0.6 + 0.3 * p, contact.direction)
 
 
 static func _has_effect(move: Dictionary, id: StringName) -> bool:

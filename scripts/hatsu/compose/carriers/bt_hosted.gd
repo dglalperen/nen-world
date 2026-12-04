@@ -66,6 +66,7 @@ func _begin(_charge: float) -> void:
 	_auto_hold = latched() and _latch_time() > 0.0
 	_auto_left = _latch_time()
 	technique._press()
+	HatsuSfx.carrier(self, &"form")
 
 
 func _hold(delta: float) -> void:
@@ -86,6 +87,9 @@ func _tick(delta: float) -> void:
 			_auto_hold = false
 			technique._release()
 	technique.tick(delta)
+	var held: Variant = technique.call(&"controlled_body") if technique.has_method(&"controlled_body") else null
+	if held is Node3D and is_instance_valid(held):
+		HatsuSfx.carrier_loop(self, 0.8, 1.0, held)
 
 
 func _cancel() -> void:
@@ -142,6 +146,7 @@ func _apply_visibility(_v: float) -> void:
 func _on_reached(target: Node3D, point: Vector3, normal: Vector3, direction: Vector3, strength: float,
 		collider: Object, shape: int) -> void:
 	_delivered += 1
+	HatsuSfx.carrier(self, &"contact", point, clampf(strength, 0.0, 1.0))
 	touch(target, point, normal, direction, strength, 0.0, true, collider, shape)
 
 

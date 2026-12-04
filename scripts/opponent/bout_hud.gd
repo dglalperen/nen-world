@@ -141,7 +141,7 @@ func _draw_canvas() -> void:
 		_bar(Vector2(mid - 40.0 - BAR_W, TOP), ratios[0], _trail[0], _flash[0], a, false)
 		_bar(Vector2(mid + 40.0, TOP), ratios[1], _trail[1], _flash[1], a, true)
 		_canvas.draw_string(font, Vector2(mid - 40.0 - BAR_W, TOP - 8.0), "YOU", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(INK, a))
-		var label := "%s  ·  %s" % [SparringPartner.NAME.to_upper(), OpponentTier.NAMES[partner.level].to_upper()]
+		var label := "%s  ·  %s" % [partner.display_name.to_upper(), OpponentTier.NAMES[partner.level].to_upper()]
 		_canvas.draw_string(font, Vector2(mid + 40.0, TOP - 8.0), label, HORIZONTAL_ALIGNMENT_RIGHT, BAR_W, 14, Color(INK, a))
 		_canvas.draw_string(_kanji, Vector2(mid - 14.0, TOP + 12.0), "対", HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color(INK, a * 0.8))
 		if partner.round_seconds > 0.0:
@@ -218,9 +218,9 @@ func _reading(at: Vector2, a: float) -> void:
 		line_y += 18.0
 	var hatsu := partner.hatsu
 	if hatsu and hatsu.has_moves():
-		var state := "Hatsu: %s" % OpponentHatsu.ABILITY
+		var state := "Hatsu: %s" % hatsu.ability_name()
 		if hatsu.is_armed(OpponentHatsu.COCOON):
-			state += "  ·  Cocoon lies in wait"
+			state += "  ·  %s lies in wait" % hatsu.move_name(OpponentHatsu.COCOON)
 		elif hatsu.line_latched():
 			state += "  ·  the line holds"
 		_canvas.draw_string(font, at + Vector2(0, line_y), state, HORIZONTAL_ALIGNMENT_RIGHT, BAR_W - 46.0, 12, Color(INK, 0.8 * g))
@@ -269,16 +269,16 @@ func _draw_card(view: Vector2) -> void:
 	var title: String = _card.get("title", "")
 	_canvas.draw_string(_serif, Vector2(left + 96.0, top + 40.0), title.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, CARD_W - 120.0, 19, Color(INK, a))
 	var secs := float(_card.get("time", 0.0))
-	var sub := "%s  ·  %s  ·  %d:%02d" % [SparringPartner.NAME, OpponentTier.NAMES[int(_card.get("level", 0))],
+	var sub := "%s  ·  %s  ·  %d:%02d" % [String(_card.get("name", SparringPartner.NAME)), OpponentTier.NAMES[int(_card.get("level", 0))],
 		floori(secs / 60.0), floori(fmod(secs, 60.0))]
 	var ability: String = _card.get("ability", "")
 	if ability != "":
 		sub += "  ·  Hatsu: " + ability
-		_canvas.draw_string(_kanji, Vector2(left + CARD_W - 74.0, top + 44.0), OpponentHatsu.KANJI, HORIZONTAL_ALIGNMENT_LEFT, -1, 26,
+		_canvas.draw_string(_kanji, Vector2(left + CARD_W - 74.0, top + 44.0), String(_card.get("ability_kanji", OpponentHatsu.KANJI)), HORIZONTAL_ALIGNMENT_LEFT, -1, 26,
 			Color(INK, 0.35 * a))
 	_canvas.draw_string(font, Vector2(left + 96.0, top + 62.0), sub, HORIZONTAL_ALIGNMENT_LEFT, CARD_W - 120.0, 13, Color(DIM, a))
 	var y := top + 96.0
-	_canvas.draw_string(font, Vector2(left + 24.0, y), "WHAT SHE NOTICED", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(DIM, 0.9 * a))
+	_canvas.draw_string(font, Vector2(left + 24.0, y), "WHAT %s NOTICED" % String(_card.get("pronoun", "she")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(DIM, 0.9 * a))
 	y += 8.0
 	for i in notes.size():
 		var appear := smoothstep(0.25 + 0.25 * i, 0.55 + 0.25 * i, _card_age)
@@ -289,7 +289,7 @@ func _draw_card(view: Vector2) -> void:
 	if not tier.is_empty():
 		y += 6.0
 		_canvas.draw_line(Vector2(left + 24.0, y), Vector2(left + CARD_W - 24.0, y), Color(INK, 0.15 * a), 1.0)
-		var up := "%s trained up:  %s  →  %s" % [SparringPartner.NAME, OpponentTier.NAMES[int(tier[0])], OpponentTier.NAMES[int(tier[1])]]
+		var up := "%s trained up:  %s  →  %s" % [String(_card.get("name", SparringPartner.NAME)), OpponentTier.NAMES[int(tier[0])], OpponentTier.NAMES[int(tier[1])]]
 		_canvas.draw_string(_serif, Vector2(left + 24.0, y + 26.0), up, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1.0, 0.9, 0.78, a))
 		if not unlocked.is_empty():
 			var learnt := "Her Hatsu, %s, now has: %s" % [OpponentHatsu.ABILITY, ", ".join(unlocked)]

@@ -58,7 +58,7 @@ const MAX_QUERY_RESULTS := 8
 var phase := Phase.HELD
 var charge := 0.0
 var power := 1.0
-var shooter: Player
+var shooter: Node3D
 ## Distance flown so far (m).
 var travelled := 0.0
 
@@ -135,7 +135,7 @@ const SEEK_CONE := 75.0
 
 
 ## Creates a held ball in `parent` (the current scene) for `player`.
-static func create(parent: Node, player: Player, power_: float) -> AuraShot:
+static func create(parent: Node, player: Node3D, power_: float) -> AuraShot:
 	var shot := AuraShot.new()
 	shot.shooter = player
 	shot.power = power_
@@ -335,13 +335,13 @@ func _impact(hit: Dictionary) -> void:
 		strike.shape = hit.shape
 		strike.caption = caption
 		result = target.take_strike(strike)
-		if shooter and shooter.combat:
+		if shooter and shooter.get(&"combat") != null:
 			shooter.combat.struck.emit(target, result)
 			shooter.combat.hit_stop(lerpf(0.035, 0.075, size))
 		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade)
 	elif rigid:
 		rigid.apply_impulse(_direction * impulse, point - rigid.global_position)
-		if shooter and shooter.combat:
+		if shooter and shooter.get(&"combat") != null:
 			shooter.combat.struck.emit(rigid, null)
 		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade)
 	else:
@@ -366,7 +366,7 @@ func _deliver_impact(hit: Dictionary, target: Node3D, rigid: RigidBody3D) -> voi
 		return
 	if who:
 		AuraShotBurst.spawn(get_parent(), point, normal, size * (0.6 if stick else 1.0), AuraShotBurst.Kind.TARGET, _fade)
-		if shooter and shooter.combat:
+		if shooter and shooter.get(&"combat") != null:
 			shooter.combat.hit_stop(lerpf(0.035, 0.075, size))
 	else:
 		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade)
@@ -554,7 +554,7 @@ func detonate() -> void:
 			strike.shape = hit.shape
 			strike.caption = caption
 			var result: DamageModel.Result = target.take_strike(strike)
-			if shooter and shooter.combat:
+			if shooter and shooter.get(&"combat") != null:
 				shooter.combat.struck.emit(target, result)
 		elif body is RigidBody3D and not struck.has(body):
 			struck[body] = true
@@ -569,11 +569,14 @@ func detonate() -> void:
 	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.TARGET, 1.0)
 	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.SURFACE, 0.9)
 	if shooter:
-		var rig := shooter.camera_rig
-		var dist := rig.camera.global_position.distance_to(at)
-		rig.add_trauma(clampf(0.55 - dist / 40.0, 0.12, 0.5))
-		if shooter.combat and not struck.is_empty():
-			shooter.combat.hit_stop(0.06)
+		# Duck-typed: a Player has a camera rig and combat; a wanderer or Tsumugi may not.
+		var rig: Variant = shooter.get(&"camera_rig")
+		if rig != null:
+			var dist: float = rig.camera.global_position.distance_to(at)
+			rig.add_trauma(clampf(0.55 - dist / 40.0, 0.12, 0.5))
+		var combat: Variant = shooter.get(&"combat")
+		if combat != null and not struck.is_empty():
+			combat.hit_stop(0.06)
 	NenSfx.shot_landed(at, 1.0, not struck.is_empty())
 	NenSfx.play(&"surge_land", at, -3.0, 1.15)
 	detonated.emit()
@@ -588,8 +591,10 @@ func is_armed() -> bool:
 func _camera_feedback(point: Vector3, size: float) -> void:
 	if shooter == null:
 		return
-	var rig := shooter.camera_rig
-	var dist := rig.camera.global_position.distance_to(point)
+	var rig: Variant = shooter.get(&"camera_rig")
+	if rig == null:
+		return
+	var dist: float = rig.camera.global_position.distance_to(point)
 	var near := clampf(1.0 - (dist - 3.0) / 25.0, 0.15, 1.0)
 	rig.add_trauma((0.12 + 0.3 * size) * near * _fade)
 

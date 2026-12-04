@@ -11,12 +11,12 @@ const KEEP := 12.0
 ## just hit the user.
 const HURT_REACH := 2.6
 
-var player: Player
+var player: Node3D
 ## instance id -> {"node": WeakRef, "msec": int}
 var _touched := {}
 
 
-static func of(p: Player) -> BtTouchLog:
+static func of(p: Node3D) -> BtTouchLog:
 	var existing := p.get_node_or_null(^"BtTouchLog") as BtTouchLog
 	if existing:
 		return existing
@@ -28,9 +28,10 @@ static func of(p: Player) -> BtTouchLog:
 
 
 func _ready() -> void:
-	if player.combat:
-		player.combat.struck.connect(_on_struck)
-		player.combat.hurt.connect(_on_hurt)
+	var combat: Variant = player.get(&"combat") # Duck-typed: wanderers and Tsumugi have none.
+	if combat != null:
+		combat.struck.connect(_on_struck)
+		combat.hurt.connect(_on_hurt)
 
 
 ## Marks `node` as touched now.
@@ -75,7 +76,7 @@ func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 
 ## Hit: the body that struck is touched too (the nearest strike target in front).
 func _on_hurt(_result: DamageModel.Result) -> void:
-	var facing := player.visual.global_basis.z
+	var facing: Vector3 = (player.get(&"visual") as Node3D if player.get(&"visual") is Node3D else player).global_basis.z
 	var best: Node3D = null
 	var best_d := HURT_REACH
 	for node in get_tree().get_nodes_in_group(&"strike_target"):

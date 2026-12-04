@@ -39,7 +39,7 @@ func _place_heroes(rng: RandomNumberGenerator) -> void:
 		var r := rng.randf_range(37.0, 51.0)
 		var x := cos(angle) * r
 		var z := sin(angle) * r
-		if WorldLayout.blocked(x, z, 4.0) or WorldLayout.path_amount(x, z) > 0.05:
+		if WorldLayout.blocked(x, z, 4.0) or WorldLayout.path_amount(x, z) > 0.05 or WorldSites.keeps_clear(x, z, 4.0):
 			continue
 		var crowded := false
 		for p in hero_positions:
@@ -59,7 +59,7 @@ func _place_heroes(rng: RandomNumberGenerator) -> void:
 			var d := rng.randf_range(2.2, 4.0) * scale
 			var cx := x + cos(a) * d
 			var cz := z + sin(a) * d
-			if WorldLayout.blocked(cx, cz, 1.0):
+			if WorldLayout.blocked(cx, cz, 1.0) or WorldSites.keeps_clear(cx, cz, 1.0):
 				continue
 			var small: Array = VegetationAssets.pieces("rock_moss_set_02")
 			var companion := _rock(small[rng.randi() % small.size()], cx, cz, rng.randf_range(0.35, 0.7), rng.randf() * TAU, 0.25, false)
@@ -86,7 +86,7 @@ func _place_forest_rocks(rng: RandomNumberGenerator) -> void:
 		var up := WorldLayout.normal_at(x, z, 1.0).y
 		# Rockier on slopes and up high, some in the forest.
 		var chance := 0.25 + 0.5 * (1.0 - smoothstep(0.75, 0.95, up)) + 0.3 * smoothstep(30.0, 70.0, h)
-		if pick > chance or WorldLayout.blocked(x, z, 2.0):
+		if pick > chance or WorldLayout.blocked(x, z, 2.0) or WorldSites.keeps_clear(x, z, 2.0):
 			continue
 		var collide: bool = r < COLLISION_RADIUS and scale * piece.aabb.size.y > 0.5
 		var node := _rock(piece, x, z, scale, yaw, rng.randf_range(0.2, 0.35), collide)
@@ -123,7 +123,7 @@ func _place_pebbles(rng: RandomNumberGenerator) -> void:
 		# Most sit in the band where a path meets the grass.
 		var edge := 1.0 - absf(path - 0.4) / 0.4
 		var chance := 0.04 + 0.9 * clampf(edge, 0.0, 1.0)
-		if rng.randf() > chance or WorldLayout.blocked(x, z, 0.2):
+		if rng.randf() > chance or WorldLayout.blocked(x, z, 0.2) or WorldSites.water_amount(x, z) > 0.0:
 			continue
 		var scale := rng.randf_range(0.05, 0.16) * (1.6 if rng.randf() < 0.12 else 1.0)
 		var n := WorldLayout.normal_at(x, z)

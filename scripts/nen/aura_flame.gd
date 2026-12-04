@@ -207,12 +207,15 @@ func _on_skeleton_updated() -> void:
 	if not visible:
 		return
 	global_position = _hips_at
+	# A dressed body (CharacterDresser) is wider and taller than the bare rig:
+	# the flame wraps the clothes, not the mannequin under them.
+	var fit := CharacterDresser.appearance_scale(rig) * CharacterDresser.height_of(rig)
 	for i in _bones.size():
 		var bones := _bones[i]
 		var a := xf * rig.get_bone_global_pose(bones[0]).origin
 		var b := xf * rig.get_bone_global_pose(bones[1]).origin
 		var density := 1.0 if not density_of.is_valid() else float(density_of.call(bones[2]))
-		_a[i] = Vector4(a.x, a.y, a.z, _radius[i])
+		_a[i] = Vector4(a.x, a.y, a.z, _radius[i] * fit)
 		_b[i] = Vector4(b.x, b.y, b.z, density)
 	flame_material.set_shader_parameter("cap_a", _a)
 	flame_material.set_shader_parameter("cap_b", _b)
