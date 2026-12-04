@@ -84,6 +84,15 @@ func _exit_tree() -> void:
 	_restore_aura_shells()
 
 
+## The shells hang beside the body meshes, outside this node: take them along.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for shell in _shells:
+			if is_instance_valid(shell):
+				shell.queue_free()
+		_shells.clear()
+
+
 ## A short spike of the inner glow (the surge clenching on, a hard landing).
 func flash(amount: float) -> void:
 	_flash = maxf(_flash, amount)

@@ -443,6 +443,16 @@ func _read_input() -> void:
 	# Closed nodes: nothing to control yet.
 	if not progress.awakened:
 		return
+	# Nen effects on this body (NenEffects): sealed, the nodes are forced shut
+	# and nothing opens them; held (stunned, bound, taken over), no Hatsu.
+	var effects := NenEffects.find(_body)
+	if effects and effects.has(&"seal"):
+		flow.en_held = false
+		flow.ko_held = false
+		flow.gyo = false
+		return
+	if effects and not effects.can_act() and Input.is_action_just_pressed("hatsu"):
+		return
 	var taken := _read_advanced_input()
 	if Input.is_action_just_pressed("zetsu") and not taken.has("zetsu") and _allowed(T.ZETSU):
 		aura.set_mode(_open_mode() if aura.mode == AuraState.Mode.ZETSU else AuraState.Mode.ZETSU)
@@ -451,8 +461,15 @@ func _read_input() -> void:
 			AuraState.Mode.TEN: aura.set_mode(AuraState.Mode.LEAK)
 			AuraState.Mode.LEAK: aura.set_mode(AuraState.Mode.TEN)
 
+	# With a composed Hatsu of several moves selected, 1-3 pick its moves
+	# (4-6 still switch category in free training).
+	var moves_on_keys: bool = hatsu != null and is_instance_valid(hatsu) and hatsu.has_method(&"select_move") and hatsu.move_count() > 1
 	for i in NenType.LIST_ORDER.size():
 		if Input.is_action_just_pressed("hatsu_select_%d" % (i + 1)) and _allowed(T.HATSU):
+			if moves_on_keys and i < HatsuParts.MAX_MOVES:
+				if i < hatsu.move_count():
+					hatsu.select_move(i)
+				continue
 			select_hatsu(NenType.LIST_ORDER[i])
 	# Debug type switch: free training only.
 	if Input.is_action_just_pressed("nen_type_cycle") and progress.sandbox:

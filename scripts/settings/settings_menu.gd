@@ -32,7 +32,7 @@ const CATALOG := [
 	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"]]],
 ]
 
-const PAGES := ["Controls", "Camera", "Audio", "Display", "Interface"]
+const PAGES := ["Controls", "Camera", "Audio", "Display", "Interface", "Multiplayer"]
 
 var _open := false
 var _fade := 0.0
@@ -49,6 +49,8 @@ var _pages: Array[Control] = []
 var _controls_list: VBoxContainer
 var _device_buttons: Array[Button] = []
 var _notice: Label
+## Host / join (scripts/net/net_panel.gd) on the Multiplayer page.
+var _net_panel: NetPanel
 
 var _capture_action := &""
 var _capture_slot := 0
@@ -110,6 +112,8 @@ func open() -> void:
 	get_tree().paused = true
 	_set_visible(true)
 	_refresh_controls()
+	if _net_panel:
+		_net_panel.refresh()
 	_nav_buttons[_page].grab_focus.call_deferred()
 
 
@@ -180,7 +184,8 @@ func _build() -> void:
 	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	content.add_child(stack)
-	_pages = [_build_controls_page(), _build_camera_page(), _build_audio_page(), _build_display_page(), _build_interface_page()]
+	_pages = [_build_controls_page(), _build_camera_page(), _build_audio_page(), _build_display_page(), _build_interface_page(),
+		_build_multiplayer_page()]
 	for page in _pages:
 		page.set_anchors_preset(Control.PRESET_FULL_RECT)
 		stack.add_child(page)
@@ -321,6 +326,16 @@ func _build_interface_page() -> Control:
 	_slider_row(list, "HUD scale", "hud_scale", 1.0, 1.8, 0.05, "%d%%", 100.0)
 	_option_row(list, "Controller button names", "glyphs", ["Xbox", "PlayStation", "Nintendo"])
 	_check_row(list, "Show control hints", "show_control_hints")
+	return page
+
+
+## Multiplayer: host or join a free-training valley (Net autoload).
+func _build_multiplayer_page() -> Control:
+	var page := _settings_page("Multiplayer", "Train in the same valley with up to three friends, over LAN or the internet.")
+	var list: VBoxContainer = page.get_meta("list")
+	_net_panel = NetPanel.new()
+	_net_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_child(_net_panel)
 	return page
 
 

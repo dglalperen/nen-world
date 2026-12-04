@@ -1,4 +1,4 @@
-extends HatsuTechnique
+extends HostableTechnique
 ## Manipulation: Puppet Line. A thread of aura runs from the fingertips into
 ## a loose object; once the object is soaked with your aura it moves as you
 ## direct it, and you can hurl it.
@@ -128,10 +128,10 @@ func on_design_changed() -> void:
 	_throw_speed = tuned(&"throw", 14.0, 24.0, throw_speed)
 	_range = tuned(&"reach", 7.0, 13.0, max_range)
 	if _form == &"sentinel":
-		_lift = lerpf(25.0, 60.0, design.param(&"lift"))
-		_watch = lerpf(5.0, 11.0, design.param(&"vigilance"))
-		_interval = lerpf(2.2, 0.9, design.param(&"vigilance"))
-		_order_time = lerpf(8.0, 24.0, design.param(&"duration"))
+		_lift = lerpf(25.0, 60.0, setting(&"lift"))
+		_watch = lerpf(5.0, 11.0, setting(&"vigilance"))
+		_interval = lerpf(2.2, 0.9, setting(&"vigilance"))
+		_order_time = lerpf(8.0, 24.0, setting(&"duration"))
 
 
 func _reach_range() -> float:
@@ -424,7 +424,7 @@ func _throw() -> void:
 		_message = " (too heavy to throw)"
 		_let_go()
 		return
-	var speed := (_throw_speed if _throw_speed > 0.0 else throw_speed) * (0.4 + 0.6 * minf(potency(), 1.4)) * heavy
+	var speed := (_throw_speed if _throw_speed > 0.0 else throw_speed) * (0.4 + 0.6 * minf(potency(), 1.4)) * heavy * travel_scale()
 	# Toward what the crosshair is on (not merely parallel to the aim), with a
 	# little loft for the drop over the distance.
 	var to := _aim_point() - body.global_position
@@ -545,7 +545,7 @@ func _sentinel_target() -> Node3D:
 func _ram(target: Node3D) -> void:
 	var body := _body
 	var heavy := clampf(_lift_limit() / body.mass, 0.0, 1.0)
-	var speed := SENTINEL_SPEED * (0.5 + 0.5 * minf(potency(), 1.4)) * maxf(heavy, 0.4)
+	var speed := SENTINEL_SPEED * (0.5 + 0.5 * minf(potency(), 1.4)) * maxf(heavy, 0.4) * travel_scale()
 	var aim := target.global_position + Vector3.UP * 1.1
 	var to := aim - body.global_position
 	var g := ProjectSettings.get_setting("physics/3d/default_gravity", 9.8) as float * body.gravity_scale
@@ -583,6 +583,15 @@ func _on_thrown_contact(_rid: RID, other: Node, other_shape: int, _local_shape: 
 	_hit_done = true
 	var speed := _last_velocity.length()
 	var energy := 0.5 * _body.mass * speed * speed
+	if host:
+		_hits += 1
+		var along := _last_velocity.normalized() if speed > 0.01 else _aim
+		deliver(target as Node3D, _body.global_position, -along, along,
+			clampf(energy / 900.0, 0.3, 1.4), other, other_shape)
+		HitEffect.spawn(get_tree().current_scene, _body.global_position, -along, clampf(speed / 14.0, 0.5, 1.3), energy > 600.0)
+		NenSfx.play(&"hit_wood", _body.global_position, NenSfx.strength_db(clampf(speed / 14.0, 0.2, 1.0), 8.0))
+		player.camera_rig.add_trauma(clampf(energy / 3000.0, 0.05, 0.3))
+		return
 	var strike := Strike.new()
 	strike.attacker = player
 	strike.base_damage = clampf(energy * damage_per_joule, 1.0, 30.0)
@@ -594,7 +603,7 @@ func _on_thrown_contact(_rid: RID, other: Node, other_shape: int, _local_shape: 
 	strike.point = _body.global_position
 	strike.collider = other
 	strike.shape = other_shape
-	strike.caption = design.ability_name.to_upper() if design and not design.ability_name.is_empty() else "PUPPET LINE"
+	strike.caption = caption("PUPPET LINE")
 	var result: DamageModel.Result = target.take_strike(strike)
 	_hits += 1
 	_message = ": hit for %.0f" % result.damage if result else ": hit"

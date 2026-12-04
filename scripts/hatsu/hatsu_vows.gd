@@ -152,6 +152,25 @@ func after_release() -> void:
 		force_zetsu(C.level_value(&"zetsu_after", level))
 
 
+## What a use costs once it has happened, whatever the input did: for
+## composed moves that go off later than their release (armed for a blow, a
+## fuse), ComposedHatsu calls this when they go off instead of letting
+## after_release() charge it at the arming.
+func pay_after_use() -> void:
+	var design := technique.design
+	if design == null:
+		return
+	var level := design.condition_level(&"zetsu_after")
+	if level >= 0:
+		force_zetsu(C.level_value(&"zetsu_after", level))
+
+
+## Ends the current use without what it costs afterwards (paid later
+## through pay_after_use()).
+func defer_after_use() -> void:
+	_in_use = false
+
+
 # --- State ---------------------------------------------------------------------------
 
 ## The live state the condition checks read (see HatsuConditions).

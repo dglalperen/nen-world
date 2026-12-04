@@ -1,0 +1,289 @@
+class_name NetSnapshot
+extends RefCounted
+## One moment of a player, as sent over the network: everything that decides
+## how the body and its aura look, quantized into ~80 bytes.
+##
+## The body: position, velocity, facing, the lean and model offset (landing
+## dip, step smoothing, a technique's body pose), floor contact, ledge state.
+## The pose: the ProceduralPose targets exactly as the sender's Player and
+## PlayerCombat set them (Ren stance, Zetsu, hang, fight, guard, Ko, En, Gyo)
+## and the strike being thrown (kind, seconds into it, aim height). The aura:
+## mode, intensity, Ren power, Ken (and how spent), exhaustion, reserve, the
+## Ryu shares of every region (Gyo's eyes included), En radius, Ko charge,
+## In strength.
+##
+## Pure data (no scene types, so it tests headless): RemotePlayer.capture
+## reads one from a Player, `encode` / `decode` pack it, `blend` blends two
+## (SnapshotBuffer), and RemotePlayer writes one into a puppet.
+
+## Bumped whenever the layout below changes (decode refuses other formats).
+const FORMAT := 1
+const SIZE := 78
+const POSE_KEYS := ["ren", "tremble", "zetsu", "exhausted", "hang", "stationary",
+	"fight", "guard", "ko", "ko_charge", "en", "en_open", "gyo"]
+const REGIONS := 7
+
+const F_FLOOR := 1
+const F_LEDGE_SHIFT := 1 # two bits: LedgeClimber.State
+const F_OVERRIDE := 1 << 3
+const F_GUARD := 1 << 4
+const F_KEN := 1 << 5
+const F_EXHAUSTED := 1 << 6
+const F_GYO := 1 << 7
+const F_EN := 1 << 8
+const F_KO := 1 << 9
+const F_IN := 1 << 10
+const F_AVAILABLE := 1 << 11
+
+## Strike kind on the wire: 0 = none, else StrikeMove.Kind + 1.
+const NO_STRIKE := -1
+
+var seq := 0
+## Sender clock (Time.get_ticks_msec) when this was taken.
+var time_ms := 0.0
+
+# Body
+var position := Vector3.ZERO
+var velocity := Vector3.ZERO
+var facing := 0.0
+var lean := Vector2.ZERO # LeanPivot rotation x (forward) and z (side)
+var visual_offset := Vector3.ZERO
+var on_floor := true
+var ledge := 0 # LedgeClimber.State
+var movement_override := false
+var guarding := false
+
+# Aura
+var mode := AuraState.Mode.TEN
+var intensity := 1.0
+var ren_power := 0.0
+var reserve := 1.0 # 0..1 of the reserve
+var ken := false
+var ken_fatigue := 0.0
+var exhausted := false
+var strain := 0.0
+var technique_drain := 0.0
+var available := true
+var shares := PackedFloat32Array()
+var gyo := false
+var gyo_ramp := 0.0
+var en_held := false
+var en_radius := 0.0
+var ko_held := false
+var ko_charge := 0.0
+var ko_region := AuraFlow.Region.RIGHT_ARM
+var in_held := false
+var in_strength := 0.0
+var health := 1.0 # 0..1
+
+# Pose
+var strike_kind := NO_STRIKE
+var strike_time := 0.0
+var strike_aim := 4.0
+var pose := PackedFloat32Array()
+
+
+func _init() -> void:
+	shares.resize(REGIONS)
+	for region in REGIONS:
+		shares[region] = AuraFlow.BASE_SHARE[region]
+	pose.resize(POSE_KEYS.size())
+
+
+func encode() -> PackedByteArray:
+	var b := StreamPeerBuffer.new()
+	b.put_u8(FORMAT)
+	b.put_u16(seq & 0xFFFF)
+	b.put_u32(int(time_ms) & 0xFFFFFFFF)
+	for i in 3:
+		b.put_16(_q(position[i], 100.0))
+	for i in 3:
+		b.put_16(_q(velocity[i], 100.0))
+	b.put_u16(int(roundf(wrapf(facing, 0.0, TAU) / TAU * 65536.0)) & 0xFFFF)
+	b.put_8(clampi(roundi(lean.x * 127.0), -127, 127))
+	b.put_8(clampi(roundi(lean.y * 127.0), -127, 127))
+	for i in 3:
+		b.put_16(_q(visual_offset[i], 1000.0))
+	b.put_u16(_flags())
+	b.put_u8(mode)
+	b.put_u16(clampi(roundi(intensity * 1000.0), 0, 65535))
+	b.put_u8(_u8(ren_power))
+	b.put_u8(_u8(reserve))
+	b.put_u8(_u8(ken_fatigue))
+	b.put_u8(_u8(strain))
+	b.put_u16(clampi(roundi(technique_drain * 100.0), 0, 65535))
+	for region in REGIONS:
+		b.put_u16(clampi(roundi(shares[region] * 65535.0), 0, 65535))
+	b.put_u8(_u8(gyo_ramp))
+	b.put_u16(clampi(roundi(en_radius * 100.0), 0, 65535))
+	b.put_u8(_u8(ko_charge))
+	b.put_u8(clampi(ko_region, 0, 255))
+	b.put_u8(_u8(in_strength))
+	b.put_u8(_u8(health))
+	b.put_u8(0 if strike_kind == NO_STRIKE else strike_kind + 1)
+	b.put_u16(clampi(roundi(strike_time * 1000.0), 0, 65535))
+	b.put_8(clampi(roundi(strike_aim), -127, 127))
+	for i in POSE_KEYS.size():
+		b.put_u8(_u8(pose[i]))
+	return b.data_array
+
+
+## Null if `bytes` isn't a snapshot of this format.
+static func decode(bytes: PackedByteArray) -> NetSnapshot:
+	if bytes.size() != SIZE or bytes[0] != FORMAT:
+		return null
+	var b := StreamPeerBuffer.new()
+	b.data_array = bytes
+	b.seek(1)
+	var s := NetSnapshot.new()
+	s.seq = b.get_u16()
+	s.time_ms = float(b.get_u32())
+	s.position = Vector3(b.get_16(), b.get_16(), b.get_16()) / 100.0
+	s.velocity = Vector3(b.get_16(), b.get_16(), b.get_16()) / 100.0
+	s.facing = wrapf(b.get_u16() / 65536.0 * TAU, -PI, PI)
+	s.lean = Vector2(b.get_8(), b.get_8()) / 127.0
+	s.visual_offset = Vector3(b.get_16(), b.get_16(), b.get_16()) / 1000.0
+	s._set_flags(b.get_u16())
+	var mode_byte := b.get_u8()
+	s.mode = (mode_byte if mode_byte <= AuraState.Mode.DORMANT else AuraState.Mode.TEN) as AuraState.Mode
+	s.intensity = b.get_u16() / 1000.0
+	s.ren_power = b.get_u8() / 255.0
+	s.reserve = b.get_u8() / 255.0
+	s.ken_fatigue = b.get_u8() / 255.0
+	s.strain = b.get_u8() / 255.0
+	s.technique_drain = b.get_u16() / 100.0
+	for region in REGIONS:
+		s.shares[region] = b.get_u16() / 65535.0
+	s.gyo_ramp = b.get_u8() / 255.0
+	s.en_radius = b.get_u16() / 100.0
+	s.ko_charge = b.get_u8() / 255.0
+	s.ko_region = mini(b.get_u8(), REGIONS - 1) as AuraFlow.Region
+	s.in_strength = b.get_u8() / 255.0
+	s.health = b.get_u8() / 255.0
+	var kind := b.get_u8()
+	s.strike_kind = NO_STRIKE if kind == 0 or kind > 3 else kind - 1
+	s.strike_time = b.get_u16() / 1000.0
+	s.strike_aim = float(b.get_8())
+	for i in POSE_KEYS.size():
+		s.pose[i] = b.get_u8() / 255.0
+	return s
+
+
+## Blend of `a` (t = 0) and `b` (t = 1). Smooth quantities are interpolated,
+## states (mode, flags, ledge) come from the nearer one. The strike is left
+## to the caller (SnapshotBuffer resolves it on the timeline).
+static func blend(a: NetSnapshot, b: NetSnapshot, t: float) -> NetSnapshot:
+	var near := a if t < 0.5 else b
+	var s := near.copy()
+	s.time_ms = lerpf(a.time_ms, b.time_ms, t)
+	s.position = a.position.lerp(b.position, t)
+	s.velocity = a.velocity.lerp(b.velocity, t)
+	s.facing = lerp_angle(a.facing, b.facing, t)
+	s.lean = a.lean.lerp(b.lean, t)
+	s.visual_offset = a.visual_offset.lerp(b.visual_offset, t)
+	s.intensity = lerpf(a.intensity, b.intensity, t)
+	s.ren_power = lerpf(a.ren_power, b.ren_power, t)
+	s.reserve = lerpf(a.reserve, b.reserve, t)
+	s.ken_fatigue = lerpf(a.ken_fatigue, b.ken_fatigue, t)
+	s.strain = lerpf(a.strain, b.strain, t)
+	s.technique_drain = lerpf(a.technique_drain, b.technique_drain, t)
+	for region in REGIONS:
+		s.shares[region] = lerpf(a.shares[region], b.shares[region], t)
+	s.gyo_ramp = lerpf(a.gyo_ramp, b.gyo_ramp, t)
+	s.en_radius = lerpf(a.en_radius, b.en_radius, t)
+	s.ko_charge = lerpf(a.ko_charge, b.ko_charge, t)
+	s.in_strength = lerpf(a.in_strength, b.in_strength, t)
+	s.health = lerpf(a.health, b.health, t)
+	s.strike_aim = lerpf(a.strike_aim, b.strike_aim, t)
+	for i in POSE_KEYS.size():
+		s.pose[i] = lerpf(a.pose[i], b.pose[i], t)
+	return s
+
+
+func copy() -> NetSnapshot:
+	var s := NetSnapshot.new()
+	s.seq = seq
+	s.time_ms = time_ms
+	s.position = position
+	s.velocity = velocity
+	s.facing = facing
+	s.lean = lean
+	s.visual_offset = visual_offset
+	s.on_floor = on_floor
+	s.ledge = ledge
+	s.movement_override = movement_override
+	s.guarding = guarding
+	s.mode = mode
+	s.intensity = intensity
+	s.ren_power = ren_power
+	s.reserve = reserve
+	s.ken = ken
+	s.ken_fatigue = ken_fatigue
+	s.exhausted = exhausted
+	s.strain = strain
+	s.technique_drain = technique_drain
+	s.available = available
+	s.shares = shares.duplicate()
+	s.gyo = gyo
+	s.gyo_ramp = gyo_ramp
+	s.en_held = en_held
+	s.en_radius = en_radius
+	s.ko_held = ko_held
+	s.ko_charge = ko_charge
+	s.ko_region = ko_region
+	s.in_held = in_held
+	s.in_strength = in_strength
+	s.health = health
+	s.strike_kind = strike_kind
+	s.strike_time = strike_time
+	s.strike_aim = strike_aim
+	s.pose = pose.duplicate()
+	return s
+
+
+## Sender-clock time (ms) the current strike started at (INF when none).
+var strike_start_ms: float:
+	get: return INF if strike_kind == NO_STRIKE else time_ms - strike_time * 1000.0
+
+
+func pose_value(key: String) -> float:
+	var i := POSE_KEYS.find(key)
+	return pose[i] if i >= 0 else 0.0
+
+
+func _flags() -> int:
+	var f := 0
+	f |= F_FLOOR if on_floor else 0
+	f |= (clampi(ledge, 0, 3) << F_LEDGE_SHIFT)
+	f |= F_OVERRIDE if movement_override else 0
+	f |= F_GUARD if guarding else 0
+	f |= F_KEN if ken else 0
+	f |= F_EXHAUSTED if exhausted else 0
+	f |= F_GYO if gyo else 0
+	f |= F_EN if en_held else 0
+	f |= F_KO if ko_held else 0
+	f |= F_IN if in_held else 0
+	f |= F_AVAILABLE if available else 0
+	return f
+
+
+func _set_flags(f: int) -> void:
+	on_floor = (f & F_FLOOR) != 0
+	ledge = mini((f >> F_LEDGE_SHIFT) & 3, 2) # LedgeClimber.State.CLIMBING
+	movement_override = (f & F_OVERRIDE) != 0
+	guarding = (f & F_GUARD) != 0
+	ken = (f & F_KEN) != 0
+	exhausted = (f & F_EXHAUSTED) != 0
+	gyo = (f & F_GYO) != 0
+	en_held = (f & F_EN) != 0
+	ko_held = (f & F_KO) != 0
+	in_held = (f & F_IN) != 0
+	available = (f & F_AVAILABLE) != 0
+
+
+static func _q(value: float, scale: float) -> int:
+	return clampi(roundi(value * scale), -32767, 32767)
+
+
+static func _u8(value: float) -> int:
+	return clampi(roundi(value * 255.0), 0, 255)

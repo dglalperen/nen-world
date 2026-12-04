@@ -100,6 +100,11 @@ var _pose_shift := Vector3.ZERO
 ## Yaw a technique wants the body to face this frame (NAN = none). Aiming
 ## techniques set it every tick; it is used once and cleared.
 var aim_yaw := NAN
+## Multiplayer puppet: another player's avatar (scripts/net/remote_player.gd).
+## Set before the node enters the tree. A puppet reads no input and runs no
+## locomotion; its RemotePlayer child writes body, pose and aura each tick.
+## It joins "remote_player" and "nen_user" instead of "player".
+var remote := false
 
 
 ## Jump height after aura enhancement. Timing stays fixed, so a stronger
@@ -117,7 +122,11 @@ var planar_velocity: Vector3:
 
 
 func _ready() -> void:
-	add_to_group("player")
+	if remote: # Multiplayer puppet (see `remote`).
+		add_to_group("remote_player")
+		add_to_group("nen_user")
+	else:
+		add_to_group("player")
 	_facing = visual.rotation.y
 	combat = PlayerCombat.new()
 	combat.name = "Combat"
@@ -125,6 +134,8 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if remote:
+		return # Multiplayer puppet: RemotePlayer drives the body.
 	if delta < 1e-5:
 		return # Time frozen (hit-stop, screenshots): rates below divide by delta.
 	_read_input()
@@ -147,6 +158,12 @@ func _physics_process(delta: float) -> void:
 		_update_pose()
 		return
 	combat.physics_update(delta)
+	# Nen effects on this body (NenEffects): stunned / fully bound / taken
+	# over, it can't strike, guard or jump.
+	if not NenEffects.can_act_of(self):
+		combat.cancel()
+		combat.guarding = false
+		_jump_buffer_timer = 0.0
 	_tick_timers(delta)
 	_apply_gravity(delta)
 	_try_jump()
@@ -308,6 +325,12 @@ func _apply_planar_movement(delta: float) -> void:
 	elif Input.is_action_pressed("walk"):
 		top_speed = walk_speed
 	top_speed *= nen.speed_multiplier * combat.move_speed_factor()
+	# Nen effects (NenEffects): slowed or bound legs, and a puppet's steering.
+	var effects := NenEffects.find(self)
+	var steer := Vector3.ZERO
+	if effects:
+		top_speed *= effects.speed_scale()
+		steer = effects.compel_velocity()
 
 	var rate: float
 	if is_on_floor():
@@ -317,7 +340,9 @@ func _apply_planar_movement(delta: float) -> void:
 		rate = air_acceleration if has_input else 0.0
 	rate *= reflex
 
-	var planar := planar_velocity.move_toward(wish * top_speed, rate * delta)
+	if steer != Vector3.ZERO:
+		rate = maxf(rate, acceleration) # Driven even when the stick is let go.
+	var planar := planar_velocity.move_toward(wish * top_speed + steer, rate * delta)
 	var lunge := combat.lunge_speed()
 	if lunge > 0.0:
 		# Step into the strike along the facing, on top of what the stick asks.

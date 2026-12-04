@@ -25,6 +25,8 @@ var _fade := 0.0
 var _closing := false
 var _time := 0.0
 var _player: Player
+## Multiplayer: the host / join panel beside the menu (built on first use).
+var _net_panel: PanelContainer
 
 
 func _ready() -> void:
@@ -85,6 +87,9 @@ func _choose(action: String) -> void:
 	if action == "settings":
 		SettingsMenu.open()
 		return
+	if action == "together":
+		_toggle_net_panel()
+		return
 	if action == "quit":
 		get_tree().quit()
 		return
@@ -108,6 +113,39 @@ func _choose(action: String) -> void:
 			_player.camera_rig.set_view(0.0, deg_to_rad(-15))
 			director.start_free_training()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## Multiplayer: hosting or joining drops into free training first (the
+## session is free training only), then Net connects.
+func _toggle_net_panel() -> void:
+	if _net_panel:
+		_net_panel.visible = not _net_panel.visible
+		return
+	_net_panel = PanelContainer.new()
+	_net_panel.custom_minimum_size = Vector2(440, 0)
+	_root.add_child(_net_panel)
+	_net_panel.position = Vector2(72 + 420 + 24, _panel.position.y)
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 26)
+	_net_panel.add_child(margin)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	margin.add_child(column)
+	var title := Label.new()
+	title.text = "PLAY TOGETHER"
+	title.add_theme_font_size_override("font_size", 18)
+	column.add_child(title)
+	var hint := Label.new()
+	hint.text = "Up to four in the same valley, in free training."
+	hint.add_theme_font_size_override("font_size", 13)
+	hint.add_theme_color_override("font_color", COLOR_DIM)
+	column.add_child(hint)
+	var panel := NetPanel.new()
+	panel.compact = true
+	panel.ignore_gate = true
+	panel.about_to_connect.connect(func() -> void: _choose("free"))
+	column.add_child(panel)
 
 
 # --- Construction ------------------------------------------------------------------
@@ -167,6 +205,7 @@ func _build() -> void:
 	if director.has_saved_story():
 		_button("Continue", "continue", column)
 	_button("Free training  ·  everything unlocked", "free", column)
+	_button("Play together  ·  host or join", "together", column)
 	column.add_child(_spacer(12))
 	_button("Settings", "settings", column)
 	_button("Quit", "quit", column)

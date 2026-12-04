@@ -15,6 +15,7 @@ Settings="*res://scripts/settings/settings.gd"
 SettingsMenu="*res://scripts/settings/settings_menu.gd"
 Sfx="*res://scripts/audio/sfx.gd"
 Progress="*res://scripts/progression/progress_store.gd"
+Net="*res://scripts/net/net.gd"
 
 [display]
 

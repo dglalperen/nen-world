@@ -20,6 +20,13 @@ extends Node3D
 ##   shift will go. Foresight (Specialization) reads it through
 ##   set_foresight(t), which shows a ghost of the dummy already standing in
 ##   that guard, the foreseen region lit, firming up as the shift draws near.
+## - Nen effects (NenEffects, from composed Hatsu) hold it like anyone else:
+##   bound, the coil locks and it can't swing its counters; stunned, it
+##   shudders and drops its wind-up; slowed, its counters come slower;
+##   compelled, it leans hard the way it is steered (it is bolted down);
+##   sealed (forced Zetsu) its shroud goes dark; drained, its reserve really
+##   empties (its nodes slam shut when it runs dry); a shield hardens its
+##   defence.
 
 signal hit_taken(result: DamageModel.Result)
 ## Sparring: a counter-strike of this dummy landed on (or missed) its partner.
@@ -302,9 +309,13 @@ var seconds_to_shift: float:
 ## Resolves a strike against the region it touched and reacts to it.
 func take_strike(strike: Strike) -> DamageModel.Result:
 	var region := region_of(strike.collider, strike.shape)
-	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, flow.density(region), strike.strength)
+	var fx := NenEffects.find(self)
+	var defence := flow.density(region) * (fx.defence_scale() if fx else 1.0)
+	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, defence, strike.strength)
 	result.region = region
 	last_result = result
+	if fx:
+		fx.notify_struck()
 	if not is_down:
 		health = maxf(0.0, health - result.damage)
 	_regen_wait = regen_delay
@@ -341,7 +352,8 @@ func region_of(collider: Object, shape_index: int) -> int:
 func apply_impulse(point: Vector3, impulse: Vector3, region: int = -1) -> void:
 	var inv := global_basis.inverse()
 	var r := to_local(point) - Vector3(0, PIVOT_Y, 0)
-	var j := inv * impulse * impact_transfer
+	# Bound, the coil is locked: little of the blow reaches the frame.
+	var j := inv * impulse * impact_transfer * (1.0 - 0.75 * _bound())
 	var l := r.cross(j)
 	_tilt_vel += Vector3(l.x, 0.0, l.z) / inertia
 	_twist_vel += l.y / twist_inertia
@@ -360,7 +372,32 @@ func _physics_process(delta: float) -> void:
 	if _spar == Spar.OFF or _spar == Spar.IDLE:
 		_step_habit(delta)
 	_step_sparring(delta)
+	_step_nen_effects(delta)
 	_step_spring(delta)
+
+
+## 0..1 how firmly a bind holds it (1 = the coil is locked).
+func _bound() -> float:
+	var fx := NenEffects.find(self)
+	return clampf(fx.strength_of(&"bind") / NenEffects.FULL_HOLD, 0.0, 1.0) if fx else 0.0
+
+
+## What lasting Nen effects do to the post itself (see the header).
+func _step_nen_effects(delta: float) -> void:
+	var fx := NenEffects.find(self)
+	if fx == null or fx.active.is_empty():
+		return
+	if fx.has(&"stun"):
+		# A shudder through the coil, as if the frame had been rung.
+		var t := Time.get_ticks_msec() * 0.001
+		_twist_vel += sin(t * 47.0) * 6.0 * delta
+		_tilt_vel += Vector3(sin(t * 39.0), 0.0, cos(t * 43.0)) * 2.2 * delta
+	var steer := fx.compel_velocity()
+	if steer.length_squared() > 1e-4:
+		# Bolted down: it can only lean hard the way it is driven.
+		var local := global_basis.inverse() * steer / NenEffects.COMPEL_SPEED
+		var lean := Vector3(local.z, 0.0, -local.x) * 0.45
+		_tilt_vel += (lean - (_tilt - _rest_tilt)) * 30.0 * delta
 
 
 func _step_aura(delta: float) -> void:
@@ -376,7 +413,9 @@ func _step_aura(delta: float) -> void:
 	flow.step(delta, aura.intensity, usable)
 	aura.technique_drain = flow.drain_per_second()
 	aura.step(delta)
-	aura.reserve = aura.stats.reserve_max # A training post never runs dry.
+	var fx := NenEffects.find(self)
+	if fx == null or not fx.has(&"drain"):
+		aura.reserve = aura.stats.reserve_max # A training post never runs dry (unless drained).
 
 	_regen_wait = maxf(0.0, _regen_wait - delta)
 	if _regen_wait <= 0.0:
@@ -470,6 +509,23 @@ func _step_sparring(delta: float) -> void:
 		_spar_timer = 1.5
 		_arm_swing = [0.0, 0.0]
 		return
+	# Held by Nen (bound, stunned): it can't throw; a wind-up is dropped.
+	var fx := NenEffects.find(self)
+	if fx and not fx.can_act():
+		if _spar == Spar.WINDUP or _spar == Spar.SWING:
+			_spar = Spar.RECOVER
+			_spar_timer = SPAR_RECOVER
+			_arm_swing = [0.0, 0.0]
+			_rest_tilt = Vector3.ZERO
+			flow.clear_ryu()
+			if guarded_region >= 0:
+				flow.set_ryu(guarded_region, ryu_amount)
+		elif _spar == Spar.IDLE:
+			_spar_timer = maxf(_spar_timer, 0.6)
+		return
+	# Slowed: its counters wind up and come round slower.
+	if fx:
+		delta *= lerpf(1.0, fx.speed_scale(), 0.7)
 	# Turn on the spring toward the partner (as far as the coil lets it).
 	var local := global_transform.affine_inverse() * partner.global_position
 	_rest_twist = lerpf(_rest_twist, clampf(atan2(local.x, local.z), -0.9, 0.9), 1.0 - exp(-4.0 * delta))
@@ -633,6 +689,13 @@ func _step_spring(delta: float) -> void:
 		_twist += _twist_vel * h
 	_tilt.y = 0.0
 	_tilt_vel.y = 0.0
+	var lock := _bound()
+	if lock > 0.0:
+		# Bound: the strands hold the frame; it barely moves on the coil.
+		var hold := exp(-lock * 25.0 * delta)
+		_tilt_vel *= hold
+		_twist_vel *= hold
+		_tilt = _rest_tilt + (_tilt - _rest_tilt) * exp(-lock * 4.0 * delta)
 
 	# Secondary parts lag behind the body's angular acceleration.
 	var ang_vel := Vector3(_tilt_vel.x, _twist_vel, _tilt_vel.z)

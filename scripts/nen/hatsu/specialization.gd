@@ -1,4 +1,4 @@
-extends HatsuTechnique
+extends HostableTechnique
 ## Specialization's basic technique, "Foresight": a reflex state. Only a
 ## Specialist can do it at all (power() is 0 for everyone else).
 ##
@@ -80,6 +80,8 @@ const REWIND_VIEW_COST := 3.0
 const REWIND_COOLDOWN := 2.5
 ## Seconds between samples of the past.
 const SAMPLE_EVERY := 0.05
+## Farther than this (m) between two samples is a teleport, not a movement.
+const MAX_SAMPLE_STEP := 3.0
 
 
 func technique_name() -> String:
@@ -329,6 +331,10 @@ func _rewind_tick(delta: float) -> void:
 ## The past worth keeping: a sample every SAMPLE_EVERY, the span and a little.
 func _record() -> void:
 	var combat := player.combat
+	# A jump no body could make between two samples (a teleport) cuts the
+	# path: it can't be travelled back through.
+	if not _history.is_empty() and player.global_position.distance_to(_history.back().p) > MAX_SAMPLE_STEP:
+		_history.clear()
 	_history.append({
 		"p": player.global_position,
 		"yaw": player.visual.rotation.y,

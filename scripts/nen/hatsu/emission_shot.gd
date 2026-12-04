@@ -19,6 +19,11 @@ extends Node3D
 ## seeker's turn toward the nearest target and its life counted in seconds
 ## rather than metres, a mine's blast.
 ##
+## Composed carriers (shot, seeker, mine) set `deliver`: the ball then deals
+## nothing itself and emits `reached` for whatever it reaches (the move's
+## effects do the rest); with `stick` (an adhesive aura) it clings to what it
+## hits for a moment, and on a bare surface it stays as a small sticky trap.
+##
 ## Lives in the scene, not under the player, so it keeps flying while the
 ## player moves. Interpolation is off and it moves in _process: it follows
 ## rendered bone positions while held and stays smooth at any frame rate.
@@ -26,8 +31,12 @@ extends Node3D
 signal landed(result: DamageModel.Result)
 ## A mine went off (its blast already dealt).
 signal detonated
+## `deliver` only: the ball (or a mine's blast) reached `target` (a strike
+## target or a loose rigid body). `strength` 0..1 is what arrived.
+signal reached(target: Node3D, point: Vector3, normal: Vector3, direction: Vector3, strength: float,
+		collider: Object, shape: int)
 
-enum Phase { HELD, FLYING, SPENT, ARMED }
+enum Phase { HELD, FLYING, SPENT, ARMED, STUCK }
 
 const ORB_SHADER := preload("res://shaders/hatsu_emission_orb.gdshader")
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
@@ -71,6 +80,10 @@ var _inflow_mat: ParticleProcessMaterial
 var _smoke: GPUParticles3D
 var _smoke_mat: ParticleProcessMaterial
 var _light: OmniLight3D
+## 0..1 how much of it an onlooker sees (In, a mist property): its shells,
+## smoke and trail write their own alpha, so instance transparency alone
+## would not fade them.
+var visibility := 1.0
 var _trail: MeshInstance3D
 var _trail_mesh: ImmediateMesh
 var _trail_points := PackedVector3Array()
@@ -92,8 +105,19 @@ var mine := false
 var blast_radius := 2.6
 var blast_damage := 10.5
 var mine_life := 30.0
+## Share of the blast radius that sets an armed mine off.
+var trigger_share := TRIGGER_SHARE
 ## Name on the strike's damage caption.
 var caption := "AURA SHOT"
+## Composed: emit `reached` instead of striking (see the class notes).
+var deliver := false
+## Composed, adhesive: cling to what it hits; arm as a small trap on a surface.
+var stick := false
+## Seconds a sticking ball clings to what it hit.
+const CLING_TIME := 2.4
+var _stuck_to: Node3D
+var _stuck_offset := Vector3.ZERO
+var _stuck_time := 0.0
 var _flight_time := 0.0
 var _seek_target: Node3D
 var _seek_scan := 0.0
@@ -217,6 +241,8 @@ func _process(delta: float) -> void:
 			_fly(delta)
 		Phase.ARMED:
 			_step_armed(delta)
+		Phase.STUCK:
+			_step_stuck(delta)
 		Phase.SPENT:
 			_spent_age += delta
 			if _spent_age > LINGER:
@@ -289,6 +315,9 @@ func _impact(hit: Dictionary) -> void:
 		else:
 			detonate()
 		return
+	if deliver:
+		_deliver_impact(hit, target as Node3D, rigid)
+		return
 	var density := AuraShotModel.launch_density(_launch_charge, power) * _fade * density_scale
 	var impulse := AuraShotModel.impulse_at(_launch_charge, power, 0.0) * _fade * density_scale
 	var size := clampf(_shown_radius / AuraShotModel.RADIUS_MAX, 0.3, 1.0)
@@ -321,6 +350,61 @@ func _impact(hit: Dictionary) -> void:
 	NenSfx.shot_landed(point, size * _fade, target != null or rigid != null)
 	landed.emit(result)
 	_spend()
+
+
+## Composed: the ball arrived. It reaches what it hit (or clings to it, or
+## stays stuck on a bare surface as a small trap) and spends itself.
+func _deliver_impact(hit: Dictionary, target: Node3D, rigid: RigidBody3D) -> void:
+	var point: Vector3 = hit.point
+	var normal: Vector3 = hit.normal
+	var who: Node3D = target if target else rigid
+	var size := clampf(_shown_radius / AuraShotModel.RADIUS_MAX, 0.3, 1.0)
+	if who == null and stick:
+		mine = true
+		blast_radius = 1.4
+		_arm(point, normal)
+		return
+	if who:
+		AuraShotBurst.spawn(get_parent(), point, normal, size * (0.6 if stick else 1.0), AuraShotBurst.Kind.TARGET, _fade)
+		if shooter and shooter.combat:
+			shooter.combat.hit_stop(lerpf(0.035, 0.075, size))
+	else:
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade)
+	_camera_feedback(point, size)
+	NenSfx.shot_landed(point, size * _fade, who != null)
+	if who:
+		reached.emit(who, point, normal, _direction, _fade, hit.collider, hit.shape)
+	landed.emit(null)
+	if who and stick and is_instance_valid(who):
+		# Adhesive: it splats onto them and clings, then frays away.
+		phase = Phase.STUCK
+		_stuck_to = who
+		_stuck_offset = who.global_transform.affine_inverse() * (point + normal * _shown_radius * 0.3)
+		_stuck_time = 0.0
+		_smoke.emitting = false
+		_trail_points.clear()
+		_trail_times.clear()
+		return
+	_spend()
+
+
+func _step_stuck(delta: float) -> void:
+	_stuck_time += delta
+	if not is_instance_valid(_stuck_to) or _stuck_time > CLING_TIME:
+		dissipate()
+		return
+	global_position = _stuck_to.global_transform * _stuck_offset
+	_apply_size(delta)
+	_light.light_energy = (0.2 + 0.4 * _launch_charge) * (1.0 - _stuck_time / CLING_TIME)
+
+
+## Composed: tints the ball for the move's property and adds its detail.
+func dress(property: StringName) -> void:
+	if property == &"plain":
+		return
+	HatsuProperty.dress(_core_mat, property)
+	HatsuProperty.dress(_haze_mat, property)
+	HatsuProperty.make_detail(self, property, AuraShotModel.RADIUS_MAX)
 
 
 ## Share of the launch density left: over distance for a shot (stretched by
@@ -408,7 +492,7 @@ func _step_armed(delta: float) -> void:
 ## Something that can be hurt (or a moving loose body) inside the trigger.
 func _intruder() -> bool:
 	var sphere := SphereShape3D.new()
-	sphere.radius = blast_radius * TRIGGER_SHARE
+	sphere.radius = blast_radius * trigger_share
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = sphere
 	query.transform = Transform3D(Basis.IDENTITY, global_position)
@@ -447,7 +531,14 @@ func detonate() -> void:
 		var collider: Object = hit.collider
 		var target := _find_target(collider)
 		var body := collider as Node3D
-		if target and target != shooter and not struck.has(target):
+		if deliver and target and target != shooter and not struck.has(target):
+			struck[target] = true
+			var reach_to := (target as Node3D).global_position + Vector3.UP - at
+			var share := 1.0 - clampf(reach_to.length() / blast_radius, 0.0, 1.0) * 0.7
+			var out := reach_to.normalized() if reach_to.length_squared() > 0.001 else Vector3.UP
+			reached.emit(target as Node3D, at + out * minf(reach_to.length(), 0.5), -out, out, share,
+				collider, hit.shape)
+		elif target and target != shooter and not struck.has(target):
 			struck[target] = true
 			var to := (target as Node3D).global_position + Vector3.UP - at
 			var falloff := 1.0 - clampf(to.length() / blast_radius, 0.0, 1.0) * 0.7
@@ -472,6 +563,8 @@ func detonate() -> void:
 			var falloff := 1.0 - clampf(offset.length() / blast_radius, 0.0, 1.0)
 			var out := (offset.normalized() + Vector3.UP * 0.6).normalized()
 			rigid.apply_central_impulse(out * AuraShotModel.BASE_IMPULSE * 1.2 * falloff * density_scale)
+			if deliver:
+				reached.emit(rigid, rigid.global_position, -out, out, falloff, collider, hit.shape)
 	var size := clampf(blast_radius / 3.0, 0.5, 1.0)
 	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.TARGET, 1.0)
 	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.SURFACE, 0.9)
@@ -524,7 +617,9 @@ func _spend() -> void:
 ## Sizes and shades the ball from its charge (held) or what is left of it (flying).
 func _apply_size(delta: float) -> void:
 	var target := AuraShotModel.radius(charge) * (lerpf(0.7, 1.0, _fade) if phase == Phase.FLYING else 1.0)
-	if phase == Phase.ARMED:
+	if phase == Phase.STUCK:
+		target = AuraShotModel.radius(_launch_charge) * 0.75 * (1.0 - 0.5 * _stuck_time / CLING_TIME)
+	elif phase == Phase.ARMED:
 		# Settled and drawn in on itself, breathing faster when someone is near.
 		target = AuraShotModel.radius(_launch_charge) * (0.62 + 0.08 * sin(_armed_time * lerpf(3.0, 14.0, _near)))
 	if charge <= 0.001 and phase == Phase.HELD:
@@ -548,14 +643,15 @@ func _apply_size(delta: float) -> void:
 	_haze_mat.set_shader_parameter("churn", churn * 0.8)
 	_core_mat.set_shader_parameter("fray", fray)
 	_haze_mat.set_shader_parameter("fray", fray)
-	_core_mat.set_shader_parameter("alpha", lerpf(0.75, 1.0, charge) * lerpf(0.35, 1.0, _fade))
-	_haze_mat.set_shader_parameter("alpha", lerpf(0.45, 0.7, charge) * lerpf(0.5, 1.0, _fade))
-	_glow_mat.set_shader_parameter("strength", lerpf(0.3, 0.7, charge) * _fade)
+	var seen := clampf(visibility, 0.0, 1.0)
+	_core_mat.set_shader_parameter("alpha", lerpf(0.75, 1.0, charge) * lerpf(0.35, 1.0, _fade) * seen)
+	_haze_mat.set_shader_parameter("alpha", lerpf(0.45, 0.7, charge) * lerpf(0.5, 1.0, _fade) * seen)
+	_glow_mat.set_shader_parameter("strength", lerpf(0.3, 0.7, charge) * _fade * seen)
 	_glow_mat.set_shader_parameter("roil", lerpf(0.3, 0.9, charge))
 	# Aura streaming in from around the hands, faster and wider as it fills.
 	_inflow_mat.emission_sphere_radius = lerpf(0.22, 0.42, charge)
-	_inflow.amount_ratio = lerpf(0.35, 1.0, charge)
-	_smoke.amount_ratio = lerpf(0.08, 0.25, charge) if phase == Phase.HELD else 0.12
+	_inflow.amount_ratio = lerpf(0.35, 1.0, charge) * seen
+	_smoke.amount_ratio = (lerpf(0.08, 0.25, charge) if phase == Phase.HELD else 0.12) * seen
 	_smoke_mat.scale_min = 0.6 + r * 4.0
 	_smoke_mat.scale_max = 1.1 + r * 7.0
 
@@ -689,7 +785,7 @@ func _update_trail() -> void:
 		side = side.normalized()
 		var a := clampf((_age - _trail_times[i]) / TRAIL_LIFE, 0.0, 1.0)
 		var width := base * (0.8 + 2.2 * a)
-		var alpha := 0.75 * pow(1.0 - a, 1.4) * (_fade if phase == Phase.FLYING else 1.0)
+		var alpha := 0.75 * pow(1.0 - a, 1.4) * (_fade if phase == Phase.FLYING else 1.0) * visibility
 		for edge in 2:
 			_trail_mesh.surface_set_color(Color(1, 1, 1, alpha))
 			_trail_mesh.surface_set_uv(Vector2(a, float(edge)))

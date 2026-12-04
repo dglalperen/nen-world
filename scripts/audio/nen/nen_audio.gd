@@ -285,6 +285,13 @@ func _step_ryu() -> void:
 	_ryu_region = region
 
 
+## A technique's number field, or `fallback` when it has none (a composed
+## Hatsu doesn't carry the classic techniques' private state).
+static func _num(h: Object, field: StringName, fallback := 0.0) -> float:
+	var v: Variant = h.get(field)
+	return float(v) if v is float or v is int or v is bool else fallback
+
+
 func _step_hatsu(_delta: float) -> void:
 	var h := nen.hatsu
 	var surge := 0.0
@@ -296,22 +303,22 @@ func _step_hatsu(_delta: float) -> void:
 	if h and is_instance_valid(h):
 		match h.category:
 			T.ENHANCER:
-				surge = float(h.get(&"surge")) * h.power()
+				surge = _num(h, &"surge") * h.power()
 			T.EMITTER:
-				if int(h.get(&"_state")) == 1: # GATHERING
-					var c: float = h.get(&"charge")
+				if int(_num(h, &"_state", -1.0)) == 1: # GATHERING
+					var c := _num(h, &"charge")
 					gather = 0.35 + 0.65 * c
 					gather_pitch = 0.72 + 0.58 * c
 			T.CONJURER:
 				if h.get(&"_shaping") == true:
-					var plan: Dictionary = h.get(&"_plan")
+					var plan: Dictionary = h.get(&"_plan") if h.get(&"_plan") is Dictionary else {}
 					shaping = 1.0 if plan.get("valid", false) else 0.45
 			T.MANIPULATOR:
-				var state := int(h.get(&"_state"))
+				var state := int(_num(h, &"_state", -1.0))
 				var body := h.call(&"controlled_body") as RigidBody3D if h.has_method(&"controlled_body") else null
 				if body and is_instance_valid(body) and (state == 2 or state == 3): # CHARGING, CONTROLLING
 					_puppet.anchor = body
-					var charge: float = h.get(&"_charge")
+					var charge := _num(h, &"_charge")
 					var limit: float = h.call(&"_lift_limit")
 					var strain := clampf(body.mass / maxf(limit, 0.1), 0.0, 1.0)
 					var speed := clampf(body.linear_velocity.length() / 6.0, 0.0, 1.0)

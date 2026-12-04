@@ -24,6 +24,13 @@ extends CharacterBody3D
 ## Bouts: in free training it waits at its spot holding a standing post; walk
 ## up and press interact to bow in. It yields at low health (steps back,
 ## kneels, bows). Trials drive it with begin_drill() / throw().
+##
+## Nen effects (NenEffects, from composed Hatsu) act on it as on the player:
+## slowed it steps short and its moves come slower; bound it stands fast and
+## strains; stunned it reels and drops what it was doing; compelled it is
+## walked where it is steered; sealed its nodes are shut (Zetsu: no Ten, no
+## Ren, no Gyo); a shield hardens its defence. With no effects on, nothing
+## here changes.
 
 signal bout_started
 ## "yielded" (it gave the bout), "stopped" (the player was spent), "abandoned".
@@ -427,6 +434,7 @@ func _physics_process(delta: float) -> void:
 		return
 	_time += delta
 	_step_nen(delta)
+	var fx := NenEffects.find(self)
 	match phase:
 		Phase.WAITING:
 			_step_waiting(delta)
@@ -440,10 +448,65 @@ func _physics_process(delta: float) -> void:
 			pass # Its own steps (see _yield).
 		_:
 			_wish = Vector3.ZERO
-	_step_act(delta)
+	_step_held(fx, delta)
+	# Slowed: tells and blows come slower too, not only the feet.
+	_step_act(delta * (lerpf(1.0, fx.speed_scale(), 0.6) if fx and fx.can_act() else 1.0))
 	_move_body(delta)
 	_step_body(delta)
 	_update_prompt()
+
+
+## While Nen holds it (stunned, fully bound, taken over): no blows, no
+## guard, no reflexes. Stunned, it reels.
+func _step_held(fx: NenEffects, delta: float) -> void:
+	if fx == null or fx.can_act():
+		return
+	if act == Act.TELL or act == Act.STRIKE or act == Act.GUARD or act == Act.FEINT_BACK:
+		if act == Act.GUARD:
+			_drop_guard_quiet()
+		else:
+			_cancel_move()
+	_reflex_in = -1.0
+	if fx.has(&"stun"):
+		if act != Act.STAGGER:
+			act = Act.STAGGER
+			_act_time = 0.0
+		_stagger_time = maxf(_stagger_time, _act_time + fx.time_left(&"stun"))
+		var t := _time
+		_flinch_vel += Vector3(sin(t * 23.0) * 40.0, sin(t * 17.0) * 30.0, cos(t * 19.0) * 25.0) * delta * 6.0
+		_head_snap_vel += sin(t * 29.0) * 120.0 * delta
+
+
+## NenEffects hook: a stun lands.
+func on_nen_stun() -> void:
+	if act == Act.STRIKE and _move == Move.KICK:
+		_plant_kick()
+	_cancel_move()
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = 0.3
+	_head_snap_vel += 180.0
+
+
+## A Nen shove (knockback, pull, a heavy aura's weight): moves the body and
+## jolts it the way the push went.
+func nen_push(impulse: Vector3) -> void:
+	var push := impulse / BODY_MASS
+	velocity += Vector3(push.x, 0.0, push.z)
+	var local := visual.global_basis.inverse() * impulse.normalized() if impulse.length_squared() > 1e-6 else Vector3.ZERO
+	var force := clampf(impulse.length() / 120.0, 0.1, 1.4)
+	_flinch_vel += Vector3(-local.z * 160.0, local.x * 120.0, -local.x * 90.0) * force
+	footwork.urgency = 2.0
+
+
+func _drop_guard_quiet() -> void:
+	act = Act.NONE
+	flow.clear_ryu()
+
+
+func _sealed() -> bool:
+	var fx := NenEffects.find(self)
+	return fx != null and fx.has(&"seal")
 
 
 func _step_nen(delta: float) -> void:
@@ -530,6 +593,9 @@ func _step_fight(delta: float) -> void:
 			_do_reflex()
 	if act != Act.NONE and act != Act.GUARD:
 		_wish = _act_wish(distance)
+		return
+	if not NenEffects.can_act_of(self):
+		_wish = Vector3.ZERO
 		return
 	_think -= delta
 	if autonomous and (_think <= 0.0 or _plan == null):
@@ -628,7 +694,17 @@ func _move_body(delta: float) -> void:
 	var accel := 9.0 if fighting else 6.0
 	if act == Act.STAGGER or act == Act.SLIP:
 		accel = 5.0
-	planar = planar.move_toward(_wish, accel * delta)
+	var wish := _wish
+	var fx := NenEffects.find(self)
+	if fx:
+		# Its own legs, slowed or held; a puppet's steering on top.
+		var steer := fx.compel_velocity()
+		wish = wish * fx.speed_scale() + steer
+		if steer.length_squared() > 1e-4:
+			accel = maxf(accel, 12.0)
+		elif fx.speed_scale() < 0.05:
+			accel = maxf(accel, 14.0) # Bound: it stops where it stands.
+	planar = planar.move_toward(wish, accel * delta)
 	velocity = Vector3(planar.x, velocity.y - 20.0 * delta if not is_on_floor() else -0.5, planar.z)
 	move_and_slide()
 	if not fighting:
@@ -768,7 +844,7 @@ func _commit() -> void:
 
 
 func _flare_ren(drive: float) -> void:
-	if aura.is_exhausted or aura.reserve < stats.reserve_max * 0.15:
+	if aura.is_exhausted or aura.reserve < stats.reserve_max * 0.15 or _sealed():
 		return
 	if aura.set_mode(AuraState.Mode.REN):
 		aura.ren_drive = drive
@@ -949,7 +1025,7 @@ func _on_opponent_strike(move: StrikeMove) -> void:
 
 
 func _do_reflex() -> void:
-	if act == Act.STRIKE or act == Act.STAGGER or opponent == null:
+	if act == Act.STRIKE or act == Act.STAGGER or opponent == null or not NenEffects.can_act_of(self):
 		return
 	var seen := _seen()
 	seen.striking = true
@@ -993,7 +1069,7 @@ func _drop_guard() -> void:
 
 
 func _look_with_gyo() -> void:
-	if flow.gyo or aura.reserve < stats.reserve_max * 0.2:
+	if flow.gyo or aura.reserve < stats.reserve_max * 0.2 or _sealed():
 		return
 	flow.gyo = true
 	_gyo_left = profile.gyo_hold
@@ -1059,9 +1135,13 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	if act == Act.GUARD and forward.dot(-strike.direction) > 0.3 and region != R.LEFT_LEG and region != R.RIGHT_LEG:
 		blocked = true
 		region = R.LEFT_ARM
-	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, flow.density(region), strike.strength, blocked)
+	var fx := NenEffects.find(self)
+	var defence := flow.density(region) * (fx.defence_scale() if fx else 1.0)
+	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, defence, strike.strength, blocked)
 	result.region = region
 	last_taken = result
+	if fx:
+		fx.notify_struck()
 	if phase != Phase.YIELDING:
 		health = maxf(0.0, health - result.damage)
 	_regen_wait = 3.0
@@ -1250,6 +1330,9 @@ func _step_body(delta: float) -> void:
 	var in_ren := aura.mode == AuraState.Mode.REN
 	pose.ren = clampf(aura.ren_power * 0.8, 0.0, 0.6) if in_ren else 0.0
 	pose.tremble = 0.0
+	var held := NenEffects.find(self)
+	if held and held.has(&"bind"):
+		pose.tremble = 0.55 * clampf(held.strength_of(&"bind") / NenEffects.FULL_HOLD, 0.0, 1.0) # Straining against it.
 	pose.gyo = flow.gyo_strength
 	pose.exhausted = 1.0 if aura.is_exhausted else 0.0
 	pose.zetsu = 1.0 if aura.mode == AuraState.Mode.ZETSU and not aura.is_exhausted else 0.0

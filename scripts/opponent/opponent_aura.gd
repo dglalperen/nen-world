@@ -1,7 +1,7 @@
 class_name OpponentAura
 extends MentorAura
-## The sparring partner's aura: MentorAura's shell stack, wisps, light and Ren
-## burst, plus what a fighter's aura does that a teacher's demonstration
+## The sparring partner's aura: MentorAura's silhouette flame, shell stack,
+## licks, light and Ren burst, plus what a fighter's aura does that a teacher's demonstration
 ## didn't need:
 ## - Ryu: every skin bind belongs to its body region, and each region follows
 ##   the partner's AuraFlow with a root/tip lag (as AuraVisual does for the
@@ -55,6 +55,7 @@ func setup(model: Node3D) -> void:
 	_sent_tip = ones.duplicate()
 	_map_bones()
 	super.setup(model)
+	flame.density_of = _bone_density
 	_build_focus()
 	_build_eyes()
 
@@ -76,7 +77,7 @@ func _process(delta: float) -> void:
 		var region := _bone_region[_wisp_bones[i]]
 		var presence := AuraVisual.presence_of(_tip[region])
 		_wisps[i].emitting = visible_aura and shown * presence > 0.08
-	_focus_material.color = Color(AURA_COLOR, clampf((0.45 + 0.25 * shown) * _sight_shown, 0.0, 0.95))
+	_focus_material.color = Color(AURA_COLOR, clampf((0.35 + 0.2 * shown) * _sight_shown, 0.0, 0.8))
 	_focus_material.gravity = Vector3(0.0, 0.8 + 0.5 * shown, 0.0)
 	for i in _focus.size():
 		var focus := AuraVisual.focus_of(_tip[FOCUS_REGIONS[i]] * minf(shown, 1.5))
@@ -95,6 +96,16 @@ func _process(delta: float) -> void:
 		for i in _eye_glow.size():
 			var side := 1.0 if i == 0 else -1.0
 			_eye_glow[i].global_position = head * Vector3(3.2 * side, 9.5, 9.0)
+
+
+## Relative density at a bone as drawn (root and tip blended by depth,
+## gathered toward the tip when concentrated; as AuraVisual.bone_density).
+func _bone_density(bone: int) -> float:
+	var region := _bone_region[bone]
+	var depth := _bone_depth[bone]
+	var value := lerpf(_root[region], _tip[region], depth)
+	var gather := clampf((value - 1.5) / 6.0, 0.0, 1.0)
+	return value * lerpf(1.0, lerpf(0.12, 1.3, smoothstep(0.05, 0.7, depth)), gather)
 
 
 func _update_flow(delta: float) -> void:
@@ -146,7 +157,6 @@ func _map_bones() -> void:
 
 
 func _build_shells(model: Node3D) -> void:
-	var noise := _make_noise()
 	for source: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
 		if source.skin == null:
 			continue
@@ -190,31 +200,14 @@ func _build_shells(model: Node3D) -> void:
 
 # GPUParticles3D stay unnamed (naming one before add_child leaks its shader).
 func _build_focus() -> void:
-	_focus_material = ParticleProcessMaterial.new()
-	_focus_material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	_focus_material.emission_sphere_radius = 0.06
-	_focus_material.direction = Vector3.UP
-	_focus_material.spread = 60.0
-	_focus_material.initial_velocity_min = 0.1
-	_focus_material.initial_velocity_max = 0.5
-	_focus_material.damping_min = 1.0
-	_focus_material.damping_max = 2.0
-	_focus_material.scale_min = 0.5
-	_focus_material.scale_max = 1.2
-	_focus_material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.25, 1.0), Vector2(1, 0.3)])
-	_focus_material.color_ramp = AuraVisual.fade_ramp()
-	_focus_material.turbulence_enabled = true
-	_focus_material.turbulence_noise_strength = 2.4
-	_focus_material.turbulence_noise_scale = 3.0
-	_focus_material.turbulence_influence_min = 0.1
-	_focus_material.turbulence_influence_max = 0.25
-	var draw := AuraVisual.particle_quad(0.1, 2.2)
+	_focus_material = AuraVisual.focus_process_material()
+	var draw := AuraVisual.lick_quad(Vector2(0.06, 0.26), 2.0)
 	for pair: Array in FOCUS_POINTS:
 		var a := skeleton.find_bone("mixamorig_" + pair[0])
 		var b := skeleton.find_bone("mixamorig_" + pair[1])
 		var wisp := GPUParticles3D.new()
-		wisp.amount = 40
-		wisp.lifetime = 0.7
+		wisp.amount = 24
+		wisp.lifetime = 0.65
 		wisp.randomness = 0.5
 		wisp.local_coords = false
 		wisp.emitting = false

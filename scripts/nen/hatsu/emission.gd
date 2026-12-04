@@ -21,7 +21,7 @@ extends HatsuTechnique
 ## off when something comes near, or when V is pressed again.
 ##
 ## The pose is an FK overlay on ProceduralPose (the arm IK only takes over for
-## strikes and guard); its weights are smoothed here.
+## strikes and guard), shared with the composed shot carriers (EmissionHands).
 
 enum State { IDLE, GATHERING, THRUST }
 
@@ -29,18 +29,10 @@ enum State { IDLE, GATHERING, THRUST }
 const COOLDOWN := 0.45
 ## Seconds the palm thrust takes from snap to relaxed.
 const THRUST_TIME := 0.5
-## Metres the aim ray looks for a target point.
-const AIM_RANGE := 90.0
 ## Top-speed factor while gathering.
 const GATHER_SPEED := 0.5
 ## Backward shove (m/s) of a full throw at full affinity.
 const RECOIL := 3.0
-## Pose blend rates (1/s).
-const GATHER_IN := 9.0
-const GATHER_OUT := 14.0
-## Ball offset (m) forward of the knuckles' midpoint, as a share of its radius
-## (the knuckles sit a little ahead of the palms' centre).
-const PALM_GAP := -0.2
 
 var _state := State.IDLE
 var _charge := 0.0
@@ -48,11 +40,7 @@ var _cooldown := 0.0
 var _shot: AuraShot
 var _shots: Array[AuraShot] = []
 var _thrust_time := 0.0
-var _w_gather := 0.0
-var _w_thrust := 0.0
-var _spread := 0.0
-var _overlay_on := false
-var _overlay := Callable(self, "_pose_layer")
+var _hands: EmissionHands
 var _aim_yaw := NAN
 ## The design's form and what it tunes (plain values without a design).
 var _form := &"shot"
@@ -67,6 +55,9 @@ var _blast_damage := 10.5
 ## Seeker: share of a shot's speed it flies at. Mine: the same, lobbed.
 const SEEKER_SPEED := 0.36
 const MINE_SPEED := 0.75
+
+func _ready() -> void:
+	_hands = EmissionHands.new(player)
 
 
 func on_design_changed() -> void:
@@ -97,6 +88,14 @@ func _concealable() -> Array[Node]:
 		if is_instance_valid(shot):
 			nodes.append(shot)
 	return nodes
+
+
+## The balls write their own alpha (instance transparency alone leaves them
+## showing under In): tell each how much of it is seen.
+func _apply_visibility(v: float) -> void:
+	super(v)
+	for node in _concealable():
+		(node as AuraShot).visibility = v
 
 
 func technique_name() -> String:
@@ -132,7 +131,8 @@ func _press() -> void:
 	_charge = 0.0
 	_shot = AuraShot.create(get_tree().current_scene, player, power())
 	_shot.hold_at(_palm_point(), 0.0)
-	_set_overlay(true)
+	_sync_hands()
+	_hands.set_overlay(true)
 
 
 func _hold(delta: float) -> void:
@@ -151,6 +151,7 @@ func _release() -> void:
 		_shot.dissipate()
 		_shot = null
 		_state = State.IDLE
+		_sync_hands()
 		return
 	_fire()
 
@@ -171,8 +172,9 @@ func tick(delta: float) -> void:
 				_face_yaw(_aim_yaw, delta)
 			if _thrust_time >= THRUST_TIME:
 				_state = State.IDLE
-	if _state == State.IDLE and _overlay_on and _w_gather < 0.01 and _w_thrust < 0.01:
-		_set_overlay(false)
+	_sync_hands()
+	if _state == State.IDLE and _hands.overlay_on and _hands.at_rest():
+		_hands.set_overlay(false)
 
 
 func cancel() -> void:
@@ -185,9 +187,9 @@ func cancel() -> void:
 	_shots.clear()
 	_state = State.IDLE
 	_charge = 0.0
-	_w_gather = 0.0
-	_w_thrust = 0.0
-	_set_overlay(false)
+	if _hands:
+		_hands.reset()
+		_hands.set_overlay(false)
 
 
 func is_active() -> bool:
@@ -201,7 +203,7 @@ func drain_per_second() -> float:
 
 
 func speed_multiplier() -> float:
-	return lerpf(1.0, GATHER_SPEED, _w_gather)
+	return lerpf(1.0, GATHER_SPEED, _hands.w_gather if _hands else 0.0)
 
 
 ## 0..1 gathered (for tests and the HUD).
@@ -216,7 +218,7 @@ var last_shot: AuraShot:
 
 func _fire() -> void:
 	var from := _shot.global_position
-	var direction := _aim_direction(from)
+	var direction := _hands.aim_direction(from)
 	_shot.density_scale = _density_scale
 	_shot.reach_scale = _reach_scale
 	_shot.seek_rate = _seek_rate
@@ -245,6 +247,7 @@ func _fire() -> void:
 	player.camera_rig.add_trauma(0.12 + 0.22 * force)
 	player.camera_rig.kick_fov(2.0 + 4.0 * force)
 	_charge = 0.0
+	_sync_hands()
 
 
 ## The mine lying armed, if there is one.
@@ -255,102 +258,21 @@ func _armed_mine() -> AuraShot:
 	return null
 
 
-## Where the screen centre points, from `from`: the first thing under the
-## crosshair within AIM_RANGE, or that far along the view if nothing is there.
-func _aim_direction(from: Vector3) -> Vector3:
-	var camera := get_viewport().get_camera_3d()
-	if camera == null:
-		return player.visual.global_basis.z
-	var centre := get_viewport().get_visible_rect().size * 0.5
-	var origin := camera.project_ray_origin(centre)
-	var normal := camera.project_ray_normal(centre)
-	var query := PhysicsRayQueryParameters3D.create(origin, origin + normal * AIM_RANGE)
-	query.exclude = [player.get_rid()]
-	var hit := player.get_world_3d().direct_space_state.intersect_ray(query)
-	var target: Vector3 = hit.position if not hit.is_empty() else origin + normal * AIM_RANGE
-	var direction := target - from
-	# Something right in front of the camera (or behind the hands): use the view.
-	if direction.length() < 1.0 or direction.dot(normal) <= 0.0:
-		return normal
-	return direction.normalized()
+## Hands the pose what this frame's state is.
+func _sync_hands() -> void:
+	_hands.gathering = _state == State.GATHERING
+	_hands.charge = _charge
+	_hands.thrust_u = _thrust_time / THRUST_TIME if _state == State.THRUST else -1.0
 
 
 ## Midpoint between the palms, a little forward, where the ball sits.
 func _palm_point() -> Vector3:
-	var pose := player.animator.pose
-	var skeleton := pose.get_skeleton()
-	if skeleton == null or not pose.fists_ready:
-		return player.global_position + Vector3.UP * 1.2 + player.visual.global_basis.z * 0.35
-	var xf := skeleton.get_global_transform_interpolated()
-	var mid := xf * ((pose.fists[0] + pose.fists[1]) * 0.5)
-	var forward := xf.basis.z.normalized()
-	return mid + forward * (PALM_GAP * AuraShotModel.radius(_charge))
+	return _hands.palm_point(AuraShotModel.radius(_charge))
 
 
-func _face_aim(delta: float) -> void:
-	var camera := get_viewport().get_camera_3d()
-	if camera == null:
-		return
-	var look := -camera.global_basis.z
-	_face_yaw(atan2(look.x, look.z), delta)
+func _face_aim(_delta: float) -> void:
+	_hands.face_aim()
 
 
-## The player turns toward `yaw` (its own aim_turn_sharpness); set every tick.
 func _face_yaw(yaw: float, _delta: float) -> void:
-	if not is_nan(yaw):
-		player.aim_yaw = yaw
-
-
-func _set_overlay(on: bool) -> void:
-	if on == _overlay_on:
-		return
-	_overlay_on = on
-	if on:
-		player.animator.pose.add_overlay(_overlay)
-	else:
-		player.animator.pose.remove_overlay(_overlay)
-
-
-## FK pose: palms cupped before the chest while gathering, a two-palm thrust
-## on release. Skeleton space: +X the character's left, +Y up, +Z forward.
-func _pose_layer(pose: ProceduralPose, delta: float) -> void:
-	var gathering := _state == State.GATHERING
-	var g_target := 1.0 if gathering else 0.0
-	_w_gather = lerpf(_w_gather, g_target, 1.0 - exp(-(GATHER_IN if gathering else GATHER_OUT) * delta))
-	var thrust := 0.0
-	if _state == State.THRUST:
-		var u := _thrust_time / THRUST_TIME
-		# Snap out in the first 15%, hold, then ease back.
-		thrust = smoothstep(0.0, 0.15, u) * (1.0 - smoothstep(0.45, 1.0, u))
-	_w_thrust = lerpf(_w_thrust, thrust, 1.0 - exp(-30.0 * delta))
-	_spread = lerpf(_spread, _charge, 1.0 - exp(-8.0 * delta))
-	var g := _w_gather
-	var th := _w_thrust
-	if g < 0.001 and th < 0.001:
-		return
-	# Gather: settle into the legs, lean over the ball, elbows out, forearms
-	# folded up and in so the palms meet before the sternum. They open as the
-	# ball grows.
-	var inward := lerpf(52.0, 30.0, _spread)
-	pose.add_rotation("Spine", Vector3.RIGHT, 4.0 * g + 7.0 * th)
-	pose.add_rotation("Spine2", Vector3.RIGHT, -2.0 * g)
-	pose.add_rotation("Neck", Vector3.RIGHT, 6.0 * g - 4.0 * th)
-	for side in 2:
-		var s := 1.0 if side == 0 else -1.0
-		var prefix := "Left" if side == 0 else "Right"
-		pose.add_rotation(prefix + "Shoulder", Vector3.UP, -6.0 * s * (g + th))
-		# Upper arm: forward and a little out (gather), straight forward (thrust).
-		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -10.0 * g - 78.0 * th)
-		pose.add_rotation(prefix + "Arm", Vector3.BACK, 24.0 * s * g)
-		pose.add_rotation(prefix + "Arm", Vector3.UP, -10.0 * s * th)
-		# Forearm: folded up and in, palms facing; nearly straight on the thrust.
-		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -100.0 * g - 8.0 * th)
-		pose.add_rotation(prefix + "ForeArm", Vector3.UP, -inward * s * g)
-		pose.add_rotation(prefix + "ForeArm", Vector3.BACK, 55.0 * s * th)
-		# Hand: palm turned toward the ball; on the thrust, pronated and bent
-		# back so the palm faces the target.
-		pose.add_rotation(prefix + "Hand", Vector3.BACK, 35.0 * s * th)
-		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, -70.0 * th - 10.0 * g)
-	# Legs: a slightly braced stance for both.
-	# Bent knees with the hips lowered to match, so the feet stay planted.
-	pose.add_crouch(6.0 * g + 9.0 * th)
+	_hands.face_yaw(yaw)

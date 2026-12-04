@@ -1,4 +1,4 @@
-extends HatsuTechnique
+extends HostableTechnique
 ## Enhancement's basic technique, "Surge": pour aura into the body itself.
 ##
 ## Hold V: over a short ramp the body is reinforced through and through.
@@ -45,7 +45,6 @@ var _visual: SurgeVisual
 var _overlay := Callable(self, "_pose_layer")
 var _overlay_on := false
 var _pose_w := 0.0
-var _finger_bones := {}
 ## The design's form and the numbers it tunes (the constants without a design).
 var _form := &"surge"
 var _strength_gain := STRENGTH_GAIN
@@ -78,8 +77,8 @@ func on_design_changed() -> void:
 	_cost = tuned(&"economy", 10.0, 4.0, COST)
 	_ramp_up = RAMP_UP
 	if _form == &"one_point":
-		_strength_gain = POINT_GAIN * lerpf(0.6, 1.25, design.param(&"concentration"))
-		_ramp_up = lerpf(0.9, 0.25, design.param(&"gather"))
+		_strength_gain = POINT_GAIN * lerpf(0.6, 1.25, setting(&"concentration"))
+		_ramp_up = lerpf(0.9, 0.25, setting(&"gather"))
 		_cost = POINT_COST
 
 
@@ -231,8 +230,8 @@ func _bind_combat() -> void:
 
 ## One Point: a right-fist blow that lands carries the whole gathered charge
 ## and spends it; it must be gathered again.
-func _on_struck(_target: Object, _result: DamageModel.Result) -> void:
-	if _form != &"one_point" or _ramp < 0.2 or nen.hatsu != self:
+func _on_struck(target: Object, _result: DamageModel.Result) -> void:
+	if _form != &"one_point" or _ramp < 0.2 or not in_charge():
 		return
 	var combat := player.combat
 	if combat.seq.current == null or combat.seq.current.region != AuraFlow.Region.RIGHT_ARM:
@@ -245,6 +244,9 @@ func _on_struck(_target: Object, _result: DamageModel.Result) -> void:
 	player.camera_rig.kick_fov(3.0 * w)
 	NenSfx.play(&"surge_land", at, NenSfx.strength_db(w, 9.0), 1.2)
 	_ramp = 0.0
+	if target is Node3D:
+		var away := (at - player.global_position).normalized()
+		deliver(target as Node3D, at, -away, away, w)
 
 
 func _ensure_visual() -> void:
@@ -358,22 +360,4 @@ func _point_pose(pose: ProceduralPose, w: float) -> void:
 
 ## Fingers curl around the knuckle line, as ProceduralPose closes a fist.
 func _close_hands(pose: ProceduralPose, curl: float) -> void:
-	var skeleton := pose.get_skeleton()
-	if skeleton == null:
-		return
-	if _finger_bones.is_empty():
-		for prefix: String in ["Left", "Right"]:
-			_finger_bones[prefix] = [skeleton.find_bone("mixamorig_%sHandIndex1" % prefix),
-				skeleton.find_bone("mixamorig_%sHandPinky1" % prefix)]
-	for side in 2:
-		var prefix := "Left" if side == 0 else "Right"
-		var ends: Array = _finger_bones[prefix]
-		if ends[0] < 0 or ends[1] < 0:
-			continue
-		var knuckles := (skeleton.get_bone_global_pose(ends[1]).origin - skeleton.get_bone_global_pose(ends[0]).origin).normalized()
-		var sign := 1.0 if side == 0 else -1.0
-		for finger: String in ProceduralPose.FINGERS:
-			for j in 3:
-				pose.add_rotation("%sHand%s%d" % [prefix, finger, j + 1], knuckles, sign * ProceduralPose.FINGER_CURL[j] * curl)
-		for j in 3:
-			pose.add_rotation("%sHandThumb%d" % [prefix, j + 1], knuckles, sign * ProceduralPose.THUMB_CURL[j] * curl)
+	BtPose.close_hands(pose, curl)

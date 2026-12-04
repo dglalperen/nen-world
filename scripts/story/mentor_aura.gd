@@ -1,9 +1,10 @@
 class_name MentorAura
 extends Node3D
 ## The mentor's aura: a lighter copy of the player's AuraVisual approach (the
-## same shell shader stacked over the skinned body, wisps peeling off the
-## bones, a body light) plus the Ren burst's physical side (dust thrown out
-## in a ring, a pressure wave bending the air, a ring of light on the ground).
+## same silhouette flame (AuraFlame) and shell shader over the skinned body,
+## soft licks peeling off the bones, a body light) plus the Ren burst's
+## physical side (dust thrown out in a ring, a pressure wave bending the air,
+## a ring of light on the ground).
 ##
 ## `sight` is how much of it the player can see: 0 before their nodes open
 ## (only the pressure wave and the dust, which move real air, show), 1 after.
@@ -12,7 +13,7 @@ extends Node3D
 const SHELL_SHADER := preload("res://shaders/aura_shell.gdshader")
 const SHOCKWAVE_SHADER := preload("res://shaders/shockwave.gdshader")
 const GROUND_RING_SHADER := preload("res://shaders/ground_ring.gdshader")
-const SHELL_LAYERS := 6
+const SHELL_LAYERS := 4
 const WISP_BONES := ["Hips", "Spine2", "Head", "LeftHand", "RightHand", "LeftForeArm", "RightForeArm", "LeftFoot", "RightFoot"]
 const SHOCKWAVE_DURATION := 0.5
 const SHOCKWAVE_RADIUS := 7.5
@@ -24,6 +25,10 @@ var sight := 0.0
 var ren_ceiling := 3.5
 
 var skeleton: Skeleton3D
+## Shared 3D noise for the shells and the flame.
+var noise: NoiseTexture3D
+## The silhouette flame around the body.
+var flame: AuraFlame
 var _shown := 1.0
 var _boost := 0.0
 var _sight_shown := 0.0
@@ -46,7 +51,9 @@ var _shock_strength := 1.0
 ## Builds on `model` (an X Bot instance). Call once, after it is in the tree.
 func setup(model: Node3D) -> void:
 	skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
+	noise = _make_noise()
 	_build_shells(model)
+	_build_flame()
 	_build_wisps()
 	_build_light()
 	_build_burst()
@@ -83,13 +90,19 @@ func _process(delta: float) -> void:
 			# A master's Ten is quiet and close; it only fills out in Ren.
 			var ren := clampf((shown - 1.0) / 2.0, 0.0, 1.0)
 			material.set_shader_parameter("layer_opacity", 0.32 * _sight_shown * lerpf(0.4, 1.0, ren))
+	flame.intensity = shown
+	flame.ren_ceiling = ren_ceiling
+	flame.burst = clampf(_boost / 1.6, 0.0, 1.0)
+	# A master's Ten is quiet and close; it only fills out in Ren.
+	flame.opacity = _sight_shown * lerpf(0.75, 1.0, clampf((shown - 1.0) / 2.0, 0.0, 1.0))
+	flame.update(delta)
 	var output := clampf(shown / ren_ceiling, 0.0, 1.0)
-	_wisp_material.gravity = Vector3(0.0, 0.5 + 0.8 * shown, 0.0)
-	_wisp_material.color = Color(AURA_COLOR, clampf(shown * 0.55, 0.0, 0.9) * _sight_shown)
+	_wisp_material.gravity = Vector3(0.0, 0.5 + 0.7 * shown, 0.0)
+	_wisp_material.color = Color(AURA_COLOR, clampf(shown * 0.09, 0.0, 0.22) * _sight_shown)
 	for i in _wisps.size():
 		var wisp := _wisps[i]
 		wisp.emitting = visible_aura and shown > 0.08
-		wisp.amount_ratio = clampf(0.15 + output * 0.85, 0.0, 1.0)
+		wisp.amount_ratio = clampf(0.08 + output * 0.92, 0.0, 1.0)
 		wisp.global_position = _bone_position(_wisp_bones[i])
 	_light.light_energy = maxf(0.0, shown - 0.8) * 0.7 * _sight_shown
 	_light.global_position = _bone_position(_wisp_bones[1])
@@ -134,7 +147,6 @@ func _build_shells(model: Node3D) -> void:
 	regions.fill(AuraFlow.Region.TORSO)
 	var depths := PackedFloat32Array()
 	depths.resize(128)
-	var noise := _make_noise()
 	for source: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
 		if source.skin == null:
 			continue
@@ -164,33 +176,24 @@ func _build_shells(model: Node3D) -> void:
 			_shells.append(shell)
 
 
+func _build_flame() -> void:
+	flame = AuraFlame.new()
+	flame.name = "AuraFlame"
+	add_child(flame)
+	flame.setup(skeleton, noise, AURA_COLOR)
+	flame.ren_ceiling = ren_ceiling
+
+
 func _build_wisps() -> void:
-	_wisp_material = ParticleProcessMaterial.new()
-	_wisp_material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	_wisp_material.emission_sphere_radius = 0.1
-	_wisp_material.direction = Vector3.UP
-	_wisp_material.spread = 35.0
-	_wisp_material.initial_velocity_min = 0.05
-	_wisp_material.initial_velocity_max = 0.4
-	_wisp_material.damping_min = 0.6
-	_wisp_material.damping_max = 1.2
-	_wisp_material.scale_min = 0.6
-	_wisp_material.scale_max = 1.4
-	_wisp_material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.3, 1.0), Vector2(1, 0.6)])
-	_wisp_material.color_ramp = AuraVisual.fade_ramp()
-	_wisp_material.turbulence_enabled = true
-	_wisp_material.turbulence_noise_strength = 1.4
-	_wisp_material.turbulence_noise_scale = 2.5
-	_wisp_material.turbulence_influence_min = 0.05
-	_wisp_material.turbulence_influence_max = 0.15
-	var draw := AuraVisual.particle_quad(0.14, 1.5)
+	_wisp_material = AuraVisual.lick_process_material()
+	var draw := AuraVisual.lick_quad(Vector2(0.12, 0.3), 1.4)
 	for bone_name: String in WISP_BONES:
 		var bone := skeleton.find_bone("mixamorig_" + bone_name)
 		if bone < 0:
 			continue
 		var wisp := GPUParticles3D.new()
-		wisp.amount = 32
-		wisp.lifetime = 1.2
+		wisp.amount = 9
+		wisp.lifetime = 1.4
 		wisp.randomness = 0.4
 		wisp.local_coords = false
 		wisp.emitting = false
@@ -313,15 +316,15 @@ func _build_burst() -> void:
 
 
 func _make_noise() -> NoiseTexture3D:
-	var noise := FastNoiseLite.new()
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.06
-	noise.fractal_octaves = 3
+	var source := FastNoiseLite.new()
+	source.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	source.frequency = 0.06
+	source.fractal_octaves = 3
 	var texture := NoiseTexture3D.new()
 	texture.width = 64
 	texture.height = 64
 	texture.depth = 64
 	texture.seamless = true
 	texture.normalize = true
-	texture.noise = noise
+	texture.noise = source
 	return texture

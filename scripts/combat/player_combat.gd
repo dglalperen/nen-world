@@ -220,7 +220,12 @@ func receive_strike(strike: Strike) -> DamageModel.Result:
 	if guarding and not striking and forward.dot(-strike.direction) > 0.3 and region != R.LEFT_LEG and region != R.RIGHT_LEG:
 		blocked = true
 		region = GUARD_REGION
-	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, _nen.density(region),
+	# A Nen shield (HatsuEffects) hardens the whole body on top of the aura.
+	var effects := NenEffects.find(_player)
+	var defence := effects.defence_scale() if effects else 1.0
+	if effects:
+		effects.notify_struck()
+	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, _nen.density(region) * defence,
 		strike.strength, blocked)
 	result.region = region
 	health = maxf(0.0, health - result.damage)

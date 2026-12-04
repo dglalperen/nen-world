@@ -61,7 +61,15 @@ const CONDITION_SCALE := 1.2
 
 
 ## Memory capacity the design takes for a user of `nen_type` (0..CAPACITY+).
+## A composed design: every move's parts, each priced by its own category's
+## distance (HatsuParts.move_capacity), plus HatsuParts.EXTRA_MOVE_COST for
+## every move after the first.
 func capacity_used(nen_type: int) -> float:
+	if is_composed():
+		var total := 0.0
+		for move in moves:
+			total += HatsuParts.move_capacity(move, nen_type)
+		return total + HatsuParts.EXTRA_MOVE_COST * maxi(0, moves.size() - 1)
 	if not HatsuForms.has_form(form):
 		return 0.0
 	return HatsuForms.capacity_cost(form, params) * DISTANCE_COST[NenType.distance(nen_type, category)]
@@ -111,9 +119,13 @@ func validate(nen_type: int) -> Array[String]:
 	if not NenType.CATEGORY_NAMES.has(category):
 		problems.append("It belongs to no category.")
 		return problems
-	if NenType.affinity(nen_type, category) <= 0.0:
+	if is_composed():
+		_validate_moves(nen_type, problems)
+	elif NenType.affinity(nen_type, category) <= 0.0:
 		problems.append("Only a Specialist can build in Specialization.")
-	if not HatsuForms.has_form(form):
+	if is_composed():
+		pass  # The moves were checked above.
+	elif not HatsuForms.has_form(form):
 		problems.append("Choose what shape it takes.")
 	elif HatsuForms.category_of(form) != category:
 		problems.append("%s is not a form of %s." % [HatsuForms.form_name(form), NenType.CATEGORY_NAMES[category]])
@@ -147,11 +159,63 @@ func validate(nen_type: int) -> Array[String]:
 			var clash := HatsuConditions.conflict(id, other)
 			if not clash.is_empty():
 				problems.append(clash)
-		var with_form := HatsuConditions.form_conflict(id, form, index)
-		if not with_form.is_empty():
-			problems.append(with_form)
+		if is_composed():
+			for move in moves:
+				var with_move := HatsuConditions.move_conflict(id, move, index)
+				if not with_move.is_empty() and not with_move in problems:
+					problems.append(with_move)
+		else:
+			var with_form := HatsuConditions.form_conflict(id, form, index)
+			if not with_form.is_empty():
+				problems.append(with_form)
 		ids.append(id)
 	return problems
+
+
+## The moves' own problems (count, parts, names, Specialization) into `problems`.
+func _validate_moves(nen_type: int, problems: Array[String]) -> void:
+	if moves.size() > HatsuParts.MAX_MOVES:
+		problems.append("A mind can hold at most %d moves in one ability." % HatsuParts.MAX_MOVES)
+	var first := HatsuParts.carrier_of(moves[0])
+	if HatsuParts.CARRIERS.has(first) and HatsuParts.CARRIERS[first] != category:
+		problems.append("It belongs to %s, the category of its first move." % NenType.CATEGORY_NAMES[HatsuParts.CARRIERS[first]])
+	var specialist_parts: Array[String] = []
+	for move in moves:
+		problems.append_array(HatsuParts.move_problems(move))
+		for kind_id: Array in [[HatsuParts.KIND_CARRIER, HatsuParts.carrier_of(move)]] + _effect_ids(move):
+			if HatsuParts.category_of(kind_id[0], kind_id[1]) >= 0 \
+					and NenType.affinity(nen_type, HatsuParts.category_of(kind_id[0], kind_id[1])) <= 0.0:
+				var label := HatsuParts.part_name(kind_id[0], kind_id[1])
+				if not label in specialist_parts:
+					specialist_parts.append(label)
+	for label in specialist_parts:
+		problems.append("Only a Specialist can use %s." % label)
+	problems.append_array(HatsuParts.design_problems(moves))
+
+
+static func _effect_ids(move: Dictionary) -> Array:
+	var out := []
+	for e in HatsuParts.effects_of(move):
+		out.append([HatsuParts.KIND_EFFECT, StringName(e.get("id", &""))])
+	return out
+
+
+## A new composed design named `name` with these moves (HatsuParts.make_move),
+## its category that of the first move's carrier.
+static func composed(name: String, new_moves: Array) -> HatsuDesign:
+	var design := HatsuDesign.new()
+	design.ability_name = name
+	for move: Dictionary in new_moves:
+		design.moves.append(move)
+	design.sync_category()
+	return design
+
+
+## Makes `category` the first move's carrier category (call after editing moves).
+func sync_category() -> void:
+	if is_composed() and HatsuParts.CARRIERS.has(HatsuParts.carrier_of(moves[0])):
+		category = HatsuParts.CARRIERS[HatsuParts.carrier_of(moves[0])]
+		form = &""
 
 
 ## True for a design built from parts (moves) rather than a single form.
@@ -184,7 +248,7 @@ func to_dict() -> Dictionary:
 	var plain_conditions := []
 	for c in conditions:
 		plain_conditions.append({"id": String(c.get("id", "")), "level": int(c.get("level", 0))})
-	return {
+	var data := {
 		"name": ability_name,
 		"category": category,
 		"form": String(form),
@@ -193,6 +257,12 @@ func to_dict() -> Dictionary:
 		"sealed_at": sealed_at,
 		"broken": broken.duplicate(true),
 	}
+	if is_composed():
+		var plain_moves := []
+		for move in moves:
+			plain_moves.append(HatsuParts.move_to_dict(move))
+		data["moves"] = plain_moves
+	return data
 
 
 static func from_dict(data: Dictionary) -> HatsuDesign:
@@ -206,6 +276,11 @@ static func from_dict(data: Dictionary) -> HatsuDesign:
 	for c: Variant in data.get("conditions", []):
 		if c is Dictionary:
 			design.conditions.append({"id": StringName(str(c.get("id", ""))), "level": int(c.get("level", 0))})
+	var raw_moves: Variant = data.get("moves", [])
+	if raw_moves is Array:
+		for m: Variant in raw_moves:
+			if m is Dictionary:
+				design.moves.append(HatsuParts.move_from_dict(m))
 	design.sealed_at = int(data.get("sealed_at", 0))
 	var raw_broken: Variant = data.get("broken", {})
 	design.broken = (raw_broken as Dictionary).duplicate(true) if raw_broken is Dictionary else {}

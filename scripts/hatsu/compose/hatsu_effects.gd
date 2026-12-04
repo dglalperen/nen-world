@@ -7,14 +7,436 @@ extends RefCounted
 ## partner, loose props, the user (body carrier).
 ##
 ## CONTRACT (main agent). The effects agent implements it.
+##
+## How strong: every effect's strength is
+##   potency (the user's affinity for the effect's category × conditions)
+##   × HatsuParts.level_strength(move.effects[i].level) (Light 0.7, Firm 1,
+##     Deep 1.35; potencies never include it, so it is applied only here)
+##   × contact.strength (how fully the carrier arrived)
+## and its own tunables (effect_params, 0..1 in move.params[effect id]).
+## Durations grow more gently with potency and level (dur_scale).
+##
+## Lasting carriers (beam, field, tether, slab, puppet) repeat a contact every
+## ~0.2 s with `dwell` set: the first one acts in full; after that one-off
+## effects act per second of dwell (NenEffects.dwell_step: the time since the
+## last pulse, so damage and healing are per second however often it pulses,
+## landing in ticks), lasting effects are kept topped up.
+##
+## The property: HatsuProperty.impact_scale is applied once, here (impact);
+## its own touch (HatsuProperty.apply_contact) is ComposedHatsu's call.
+## In: inside apply() NenFx.hidden / NenFx.see hold the caster's concealment;
+## captions, bursts and hit flashes hide, lasting visuals join "in_hidden".
+##
+## Effects that make no sense on oneself (impact, bind, drain...) do nothing
+## when the target is the caster; heal, shield, mark and reveal work on self.
+## Seal, drain and stun need a Nen user / a body; props shrug them off.
+
+## Impact: base damage (DamageModel units, like a strong blow) and how much
+## aura density the ability carries per unit of strength.
+const IMPACT_BASE := 8.0
+const IMPACT_DENSITY := 4.0
+const IMPACT_IMPULSE := 40.0
+## Share of the one-off impact a lasting carrier deals per second of dwell.
+const DWELL_SHARE := 0.35
+## Heal: health restored at param 0 and 1 (× strength).
+const HEAL_RANGE := Vector2(8.0, 38.0)
+## Knockback impulse range (N·s).
+const KNOCKBACK_RANGE := Vector2(40.0, 200.0)
+## Pull: how far (m) it draws the body in, at param 0 and 1.
+const PULL_RANGE := Vector2(1.0, 4.0)
+## How close (m) a pull brings a body at most.
+const PULL_STOP := 1.1
+
+## Plain-word captions shown over the body when an effect takes hold.
+const WORDS := {
+	&"shield": "SHIELDED", &"knockback": "THROWN", &"pull": "PULLED", &"compel": "COMPELLED",
+	&"mark": "MARKED", &"bind": "BOUND", &"seal": "SEALED", &"slow": "SLOWED", &"stun": "STUNNED",
+	&"drain": "DRAINED", &"swap": "SWAPPED", &"reveal": "REVEALED",
+}
+## Effects that only make sense on someone else.
+const NOT_ON_SELF: Array[StringName] = [&"impact", &"knockback", &"pull", &"compel", &"bind", &"seal",
+	&"slow", &"stun", &"drain", &"swap"]
+
+## Tunables. Their `cost` (all <= 1) is a share of the effect's base cost in
+## HatsuParts (× SHARE_COST_SCALE): turning one all the way up costs that much.
+const PARAMS := {
+	&"impact": [
+		{"id": &"power", "label": "Power", "description": "How much aura the blow carries: harder hits, more capacity.", "cost": 0.5, "default": 0.5},
+	],
+	&"heal": [
+		{"id": &"amount", "label": "Amount", "description": "Health restored by one touch (per second while it lasts).", "cost": 0.5, "default": 0.5},
+	],
+	&"shield": [
+		{"id": &"hardness", "label": "Hardness", "description": "How much the hardened layer adds to the aura's defence.", "cost": 0.5, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long the layer holds (3 to 10 s).", "cost": 0.3, "default": 0.5},
+	],
+	&"knockback": [
+		{"id": &"force", "label": "Force", "description": "How hard the body is thrown away from the contact.", "cost": 0.4, "default": 0.5},
+	],
+	&"pull": [
+		{"id": &"reach", "label": "Reach", "description": "How far the body is drawn in toward the user (1 to 4 m).", "cost": 0.4, "default": 0.5},
+	],
+	&"compel": [
+		{"id": &"grip", "label": "Grip", "description": "How completely the body obeys: past half, it can't act on its own.", "cost": 0.6, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long it is steered (1 to 4 s).", "cost": 0.4, "default": 0.5},
+	],
+	&"mark": [
+		{"id": &"duration", "label": "Duration", "description": "How long the mark stays on (15 to 90 s). Only Gyo sees it.", "cost": 0.3, "default": 0.5},
+	],
+	&"bind": [
+		{"id": &"grip", "label": "Grip", "description": "How tightly it holds: past half, the body can't move or strike.", "cost": 0.5, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long it holds (1 to 4 s).", "cost": 0.4, "default": 0.5},
+	],
+	&"seal": [
+		{"id": &"duration", "label": "Duration", "description": "How long the nodes stay forced shut (2 to 7 s).", "cost": 0.6, "default": 0.5},
+	],
+	&"slow": [
+		{"id": &"drag", "label": "Drag", "description": "How much speed the body loses (30% to 80%).", "cost": 0.4, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long it drags (2 to 6 s).", "cost": 0.3, "default": 0.5},
+	],
+	&"stun": [
+		{"id": &"duration", "label": "Duration", "description": "How long the body can't act (0.4 to 1.6 s).", "cost": 0.6, "default": 0.5},
+	],
+	&"drain": [
+		{"id": &"rate", "label": "Rate", "description": "How fast aura flows out of the body into the user.", "cost": 0.5, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long the flow lasts (2 to 6 s).", "cost": 0.3, "default": 0.5},
+	],
+	&"swap": [
+		{"id": &"daze", "label": "Daze", "description": "How long the other is left reeling after the exchange (0 to 0.6 s).", "cost": 0.3, "default": 0.3},
+	],
+	&"reveal": [
+		{"id": &"radius", "label": "Radius", "description": "How far around the contact hidden things show (4 to 16 m).", "cost": 0.4, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long they stay shown (3 to 12 s).", "cost": 0.3, "default": 0.5},
+	],
+}
 
 
 ## Applies every effect of `contact.move` to `contact.target`. `potencies`
 ## maps effect id -> strength of that effect for this user (HatsuParts.potency_of).
-static func apply(_contact: HatsuContact, _potencies: Dictionary) -> void:
-	pass
+## The property's own touch uses potencies[&"property"] (or [property id]).
+static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
+	if contact == null or not NenTarget.alive(contact.target):
+		return
+	var move := contact.move
+	var property := StringName(str(move.get("property", &"plain")))
+	if property == &"":
+		property = &"plain"
+	var shade := HatsuProperty.tint(property)
+	var target := contact.target
+	var fx := NenEffects.of(target)
+	NenFx.begin_contact(contact)
+	var dwell_dt := fx.dwell_step(contact)
+	var lasting := not (contact.first and contact.dwell <= 0.0)
+	var words: Array[String] = []
+	var big := false
+	for e: Variant in move.get("effects", []):
+		var id: StringName
+		var level := HatsuParts.DEFAULT_LEVEL
+		if e is Dictionary:
+			id = StringName(str(e.get("id", "")))
+			level = int(e.get("level", HatsuParts.DEFAULT_LEVEL))
+		else:
+			id = StringName(str(e))
+		if not HatsuParts.EFFECTS.has(id):
+			continue
+		if target == contact.caster and id in NOT_ON_SELF:
+			continue
+		var potency := float(potencies.get(id, 1.0))
+		var was_on := fx.has(id)
+		var word := _apply_one(id, contact, fx, potency, level, shade, lasting, dwell_dt)
+		if word != "" and (not lasting or not was_on):
+			words.append(word)
+			big = big or id == &"swap" or id == &"seal"
+	if not words.is_empty():
+		var at := NenTarget.center(target) + Vector3.UP * (1.2 if NenTarget.is_person(target) else NenTarget.height_of(target) * 0.5 + 0.35)
+		NenEffectCaption.spawn(target, at, " · ".join(words), shade, big)
+	NenFx.end_contact()
 
 
 ## Tunables of an effect: Array of {id, label, description, cost, default}.
-static func effect_params(_id: StringName) -> Array[Dictionary]:
-	return []
+static func effect_params(id: StringName) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p: Dictionary in PARAMS.get(id, []):
+		out.append(p.duplicate())
+	return out
+
+
+## A tunable of an effect in `move` (0..1), its default if the move leaves it unset.
+static func param(move: Dictionary, id: StringName, param_id: StringName) -> float:
+	var params: Variant = move.get("params", {})
+	if params is Dictionary:
+		var part: Variant = params.get(id, params.get(String(id)))
+		if part is Dictionary:
+			var v: Variant = part.get(param_id, part.get(String(param_id)))
+			if v != null:
+				return clampf(float(v), 0.0, 1.0)
+	for p: Dictionary in PARAMS.get(id, []):
+		if p.id == param_id:
+			return float(p.default)
+	return 0.5
+
+
+## Strength of one effect: potency × level × how fully the contact arrived.
+static func strength_of(potency: float, level: int, contact_strength: float) -> float:
+	return maxf(potency, 0.0) * HatsuParts.level_strength(level) * clampf(contact_strength, 0.0, 1.5)
+
+
+## Duration multiplier: grows gently with potency and level (half the level's strength step).
+static func duration_scale(potency: float, level: int) -> float:
+	return (0.55 + 0.45 * clampf(potency, 0.0, 1.5)) * (1.0 + 0.5 * (HatsuParts.level_strength(level) - 1.0))
+
+
+## A Strike of the ability on the contact's target, for its receive path.
+static func make_strike(contact: HatsuContact, base_damage: float, density: float, impulse: float) -> Strike:
+	var strike := Strike.new()
+	strike.attacker = contact.caster
+	strike.base_damage = base_damage
+	strike.attacker_density = density
+	strike.strength = 1.0
+	strike.impulse = impulse
+	strike.direction = contact.direction
+	strike.point = contact.point
+	strike.collider = contact.collider
+	strike.shape = contact.shape
+	var label := str(contact.move.get("name", ""))
+	strike.caption = label.to_upper() if label != "" else "HATSU"
+	return strike
+
+
+## Seconds and strengths from the tunables (shared with tests and HUDs).
+static func duration_of(id: StringName, move: Dictionary, potency := 1.0, level := HatsuParts.DEFAULT_LEVEL) -> float:
+	var d := param(move, id, &"duration")
+	var base := 0.0
+	match id:
+		&"shield": base = lerpf(3.0, 10.0, d)
+		&"compel": base = lerpf(1.0, 4.0, d)
+		&"mark": base = lerpf(15.0, 90.0, d)
+		&"bind": base = lerpf(1.0, 4.0, d)
+		&"seal": base = lerpf(2.0, 7.0, d)
+		&"slow": base = lerpf(2.0, 6.0, d)
+		&"stun": base = lerpf(0.4, 1.6, d)
+		&"drain": base = lerpf(2.0, 6.0, d)
+		&"reveal": base = lerpf(3.0, 12.0, d)
+		&"swap": base = lerpf(0.0, 0.6, param(move, id, &"daze"))
+	return base * duration_scale(potency, level)
+
+
+static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, potency: float, level: int,
+		shade: Color, lasting: bool, dwell_dt: float) -> String:
+	var move := contact.move
+	var target := contact.target
+	var caster := contact.caster
+	var s := strength_of(potency, level, contact.strength)
+	var duration := duration_of(id, move, potency, level)
+	match id:
+		&"impact":
+			_impact(contact, s, lasting, dwell_dt, fx)
+			return ""
+		&"heal":
+			return _heal(contact, s, lasting, dwell_dt, fx, shade)
+		&"shield":
+			var hard := clampf((0.4 + 0.6 * param(move, id, &"hardness")) * s, 0.1, 1.5)
+			if not fx.has(id):
+				NenFx.sound(&"slab_set", target, -6.0, 1.2)
+			fx.apply(id, hard, duration, caster, shade)
+			return WORDS[id]
+		&"knockback":
+			_knockback(contact, s, lasting, dwell_dt, shade)
+			return WORDS[id]
+		&"pull":
+			if not NenTarget.alive(caster):
+				return ""
+			_pull(contact, s, lasting, dwell_dt, shade)
+			return WORDS[id]
+		&"compel":
+			var grip := clampf(lerpf(0.4, 1.0, param(move, id, &"grip")) * s, 0.1, 1.0)
+			if not fx.has(id):
+				NenFx.sound(&"puppet_latch", target, -4.0, 0.9)
+			if HatsuParts.carrier_of(move) == &"puppet":
+				fx.compel_hosted = true # Its finger threads are the strings.
+			fx.apply(id, grip, duration, caster, shade)
+			# Driven on along the way the ability came, until a puppet steers it.
+			if fx.compel_strength() < grip:
+				fx.set_compel(contact.direction, grip, caster, duration)
+			return WORDS[id]
+		&"mark":
+			if not fx.is_marked_by(caster):
+				NenFx.sound(&"gyo_reveal", target, -8.0, 1.25)
+			fx.apply(id, clampf(s, 0.1, 1.5), duration, caster, shade)
+			return WORDS[id]
+		&"bind":
+			var grip := clampf((0.5 + 0.5 * param(move, id, &"grip")) * s, 0.15, 1.2)
+			if not fx.has(id):
+				NenFx.sound(&"cling_attach", target, -2.0, 0.8)
+				NenFx.sound(&"slab_condense", target, -8.0, 1.3)
+			fx.apply(id, grip, duration, caster, shade)
+			return WORDS[id]
+		&"seal":
+			if NenTarget.aura_state(target) == null:
+				return ""
+			if not fx.has(id):
+				NenFx.sound(&"zetsu_close", target, 0.0, 0.85)
+			fx.apply(id, clampf(s, 0.2, 1.5), duration, caster, shade)
+			return WORDS[id]
+		&"slow":
+			var drag := clampf(lerpf(0.3, 0.8, param(move, id, &"drag")) * s, 0.1, 0.95)
+			if not fx.has(id):
+				NenFx.sound(&"cling_plant", target, 2.0, 0.7)
+			fx.apply(id, drag / (1.0 - NenEffects.SLOW_FLOOR), duration, caster, shade)
+			return WORDS[id]
+		&"stun":
+			if not NenTarget.is_person(target):
+				return ""
+			if not fx.has(id):
+				NenFx.sound(&"ko_fizzle", target, 0.0, 1.3)
+				NenFx.sound(&"hit_tail", target, -6.0, 1.4)
+			fx.apply(id, clampf(s, 0.2, 1.5), duration, caster, shade)
+			return WORDS[id]
+		&"drain":
+			if NenTarget.aura_state(target) == null:
+				return ""
+			var rate := clampf(lerpf(0.4, 1.5, param(move, id, &"rate")) * s, 0.1, 2.0)
+			if not fx.has(id):
+				NenFx.sound(&"leak_gather", target, 0.0, 0.8)
+			fx.apply(id, rate, duration, caster, shade)
+			return WORDS[id]
+		&"swap":
+			if lasting or not NenTarget.alive(caster) or caster == target:
+				return ""
+			swap(caster, target, shade)
+			if duration > 0.05 and NenTarget.is_person(target):
+				fx.apply(&"stun", 0.5, duration, caster, shade)
+			return WORDS[id]
+		&"reveal":
+			if lasting and not fx.touch_due(contact, &"reveal", 1.0):
+				return ""
+			var radius := lerpf(4.0, 16.0, param(move, id, &"radius")) * sqrt(clampf(s, 0.2, 2.0))
+			NenRevealField.spawn(target, contact.point, radius, duration, clampf(s, 0.4, 1.0))
+			NenEffectBurst.spawn(target, &"reveal", contact.point, shade, radius)
+			NenFx.sound(&"gyo_reveal", contact.point, 2.0, 0.9)
+			NenFx.sound(&"en_open", contact.point, -6.0, 1.2)
+			return WORDS[id] if not lasting else ""
+	return ""
+
+
+static func _impact(contact: HatsuContact, s: float, lasting: bool, dwell_dt: float, fx: NenEffects) -> void:
+	var move := contact.move
+	var property := StringName(str(move.get("property", &"plain")))
+	var mult := s * HatsuProperty.impact_scale(property) * (0.4 + 1.2 * param(move, &"impact", &"power"))
+	var density := 1.0 + IMPACT_DENSITY * mult
+	var base := IMPACT_BASE
+	var impulse := IMPACT_IMPULSE * mult
+	if lasting:
+		base = fx.accumulate(contact, &"impact", IMPACT_BASE * DWELL_SHARE * dwell_dt, 0.45)
+		if base <= 0.0:
+			return
+		impulse *= 0.15
+	var strike := make_strike(contact, base, density, impulse)
+	var result := NenTarget.receive(contact.target, strike)
+	var power := clampf((result.damage if result else base * density) / 60.0, 0.0, 1.0)
+	var root := NenFx.scene_root(contact.target)
+	# Hosted threads and sentinels flash their own hits; In hides it.
+	var hosted := HatsuParts.carrier_of(move) in [&"puppet_line", &"sentinel"]
+	if root and not hosted and NenFx.see >= NenFx.SEE_MIN:
+		HitEffect.spawn(root, strike.point, contact.normal, clampf(0.45 + power * 0.9, 0.4, 1.4) * (0.6 if lasting else 1.0), power > 0.5 and not lasting)
+	NenFx.strike_sound(strike, result, power * (0.6 if lasting else 1.0))
+	if NenTarget.kind(contact.caster) == NenTarget.Kind.PLAYER and not lasting:
+		NenTarget.shake(contact.caster, 0.08 + 0.25 * power)
+
+
+static func _heal(contact: HatsuContact, s: float, lasting: bool, dwell_dt: float, fx: NenEffects, shade: Color) -> String:
+	var target := contact.target
+	if NenTarget.health_of(target).x < 0.0:
+		return ""
+	var amount := lerpf(HEAL_RANGE.x, HEAL_RANGE.y, param(contact.move, &"heal", &"amount")) * s
+	if lasting:
+		amount = fx.accumulate(contact, &"heal", amount * DWELL_SHARE * dwell_dt, 1.0)
+		if amount <= 0.0:
+			return ""
+	var restored := NenTarget.heal(target, amount)
+	NenEffectBurst.spawn(target, &"heal", NenTarget.feet(target), shade, NenTarget.height_of(target) / NenTarget.BODY_HEIGHT)
+	NenFx.sound(&"recover", target, -2.0 if not lasting else -8.0, 1.1)
+	if lasting:
+		# Ticks of a lasting heal show as their own small numbers.
+		NenEffectCaption.spawn(target, NenTarget.center(target) + Vector3.UP * 0.7, "+%d" % roundi(restored), shade)
+		return ""
+	return "+%d" % roundi(restored) if restored >= 0.5 else "HEALED"
+
+
+static func _knockback(contact: HatsuContact, s: float, lasting: bool, dwell_dt: float, shade: Color) -> void:
+	var target := contact.target
+	var force := lerpf(KNOCKBACK_RANGE.x, KNOCKBACK_RANGE.y, param(contact.move, &"knockback", &"force")) * s
+	var dir := Vector3(contact.direction.x, 0.0, contact.direction.z)
+	dir = dir.normalized() if dir.length_squared() > 1e-4 else Vector3(-contact.normal.x, 0.0, -contact.normal.z).normalized()
+	if dir.length_squared() < 1e-4:
+		dir = Vector3.FORWARD
+	var impulse := (dir + Vector3.UP * 0.22).normalized() * force
+	if lasting:
+		NenTarget.push(target, dir * force * 1.2 * dwell_dt, contact.point)
+		return
+	NenTarget.push(target, impulse, contact.point)
+	NenEffectBurst.spawn(target, &"knockback", contact.point, shade, 0.7 + 0.5 * clampf(s, 0.0, 1.5), dir)
+	NenFx.sound(&"shot_splash", contact.point, NenFx.strength_db(clampf(s, 0.0, 1.0), 8.0) - 2.0, 0.9)
+	if NenTarget.kind(target) == NenTarget.Kind.PLAYER:
+		NenTarget.shake(target, 0.25)
+
+
+static func _pull(contact: HatsuContact, s: float, lasting: bool, dwell_dt: float, shade: Color) -> void:
+	var target := contact.target
+	var caster := contact.caster
+	var to := caster.global_position - target.global_position
+	to.y = 0.0
+	var distance := to.length()
+	if distance < 0.05:
+		return
+	var dir := to / distance
+	var mass := NenTarget.mass_of(target)
+	var kind := NenTarget.kind(target)
+	if lasting:
+		if distance > PULL_STOP:
+			NenTarget.push(target, dir * mass * 6.0 * clampf(s, 0.0, 1.5) * dwell_dt, NenTarget.center(target))
+		return
+	var travel := minf(lerpf(PULL_RANGE.x, PULL_RANGE.y, param(contact.move, &"pull", &"reach")) * s, maxf(distance - PULL_STOP, 0.0))
+	# The speed that carries the body `travel` metres against how it stops.
+	var stopping := 9.0
+	match kind:
+		NenTarget.Kind.PLAYER: stopping = 40.0
+		NenTarget.Kind.RIGID: stopping = 5.0
+	var speed := sqrt(2.0 * stopping * travel)
+	var impulse := dir * speed * mass
+	if kind == NenTarget.Kind.DUMMY:
+		impulse = dir * 70.0 * clampf(s, 0.2, 1.5) # Bolted down: it only leans in.
+	elif kind == NenTarget.Kind.RIGID:
+		impulse += Vector3.UP * mass * 1.5
+	NenTarget.push(target, impulse, NenTarget.center(target))
+	NenEffectBurst.spawn(target, &"pull", contact.point, shade, 1.0, -dir, {"a": target, "b": caster})
+	NenFx.sound(&"puppet_latch", target, 0.0, 1.0)
+	NenFx.sound(&"puppet_throw", caster, -4.0, 1.15)
+
+
+## Caster and target trade places: a column of light at each spot, a thread
+## between them; the player's camera turns with them behind a brief flash.
+static func swap(caster: Node3D, target: Node3D, shade := NenFx.AURA_WHITE) -> void:
+	var a := NenTarget.feet(caster)
+	var b := NenTarget.feet(target)
+	var a_to_b := b - a
+	a_to_b.y = 0.0
+	if a_to_b.length_squared() < 0.01:
+		return
+	var yaw_caster := atan2(-a_to_b.x, -a_to_b.z) # Now at b, facing back toward a.
+	var yaw_target := atan2(a_to_b.x, a_to_b.z)
+	NenTarget.place(caster, b, yaw_caster)
+	NenTarget.place(target, a, yaw_target if NenTarget.kind(target) in [NenTarget.Kind.PLAYER, NenTarget.Kind.PARTNER] else NAN)
+	NenEffectBurst.spawn(caster, &"swap", a, shade, 1.0, Vector3.FORWARD, {"point_b": b})
+	NenFx.sound(&"foresight_in", a, -2.0, 1.3)
+	NenFx.sound(&"shot_release", b, -6.0, 1.4)
+	for body: Node3D in [caster, target]:
+		if NenTarget.kind(body) == NenTarget.Kind.PLAYER:
+			var rig: Node = body.get(&"camera_rig")
+			if rig:
+				# Look back the way it was looking: the other is now behind.
+				rig.call(&"set_view", float(rig.get(&"yaw")) + PI, float(rig.get(&"pitch")))
+				rig.call(&"snap_to_target")
+				rig.call(&"kick_fov", 7.0)
+				rig.call(&"add_trauma", 0.12)
+			NenEffectBurst.screen_flash(body, 0.4)

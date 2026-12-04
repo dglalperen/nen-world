@@ -1,9 +1,11 @@
-// One layer of a volumetric aura shroud. Several copies of the skinned body
-// mesh are stacked outward (`layer` 0 = against the skin, 1 = outermost),
-// like fur shells. Rising, vertically stretched noise carves each layer; outer
-// layers are sparser and stretched upward, so the stack reads as aura welling
-// up off the body. Surfaces facing the camera stay faint and the silhouette
-// glows, which keeps the body readable underneath.
+// One layer of the aura's skin-hugging shroud. A few copies of the skinned
+// body mesh are stacked outward (`layer` 0 = against the skin, 1 = outermost),
+// like fur shells. Smooth, domain-warped noise rising through them modulates
+// their density in wide soft bands (never a hard carve, so nothing pops or
+// shows as slivers), and each outer layer's own outline fades out, so the
+// stack has no contour lines: the outer flame silhouette is drawn by
+// aura_flame.gdshader. Surfaces facing the camera stay faint and the
+// silhouette glows, which keeps the body readable underneath.
 //
 // Ryu: every skin bind belongs to a body region (`bind_region`) and sits at a
 // depth along its limb (`bind_depth`, 0 = where the limb meets the torso,
@@ -96,7 +98,7 @@ void vertex() {
 	// Output (Ren) comes from the whole shroud; concentration from the share.
 	float ren = clamp((intensity - 1.0) / max(ren_ceiling - 1.0, 0.001), 0.0, 1.0);
 
-	vec3 np = world * noise_scale * vec3(0.5, 0.25, 0.5) - vec3(0.0, TIME * rise_speed * 0.5, 0.0);
+	vec3 np = world * noise_scale * vec3(0.35, 0.18, 0.35) - vec3(0.0, TIME * rise_speed * 0.4, 0.0);
 	float n = textureLod(noise_tex, np, 0.0).r;
 	float sway = textureLod(noise_tex, np + vec3(17.0, 0.0, 5.0), 0.0).r - 0.5;
 	// Fast, fine churn for a concentrated shroud: it boils in place.
@@ -106,7 +108,7 @@ void vertex() {
 	float thickness = mix(ten_thickness, ren_thickness, ren) * layer * presence * (1.0 + focus_swell * v_focus);
 	float up_bias = clamp(world_normal.y * 0.5 + 0.55, 0.0, 1.0);
 	// Concentrated aura is held tight: less lift, more churn.
-	float lift = mix(ten_lift, ren_lift, ren) * layer * layer * presence * up_bias * (0.25 + n) * (1.0 - 0.45 * v_focus);
+	float lift = mix(ten_lift, ren_lift, ren) * 0.16 * layer * layer * presence * up_bias * (0.35 + 0.8 * n) * (1.0 - 0.45 * v_focus);
 	vec3 drift = vec3(sway, 0.0, -sway) * lift * 0.35;
 	float roil = churn * focus_roil * v_focus * layer * presence;
 
@@ -118,26 +120,33 @@ void vertex() {
 
 void fragment() {
 	float facing = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
-	float rim = pow(1.0 - facing, 1.6);
+	float rim = pow(1.0 - facing, 1.4);
 
-	// Vertically stretched, upward-scrolling noise: streaks of rising aura.
-	// A concentrated shroud churns faster and in finer grain.
+	// Smooth, domain-warped flow noise rising through the layer. It only
+	// modulates density (wide smoothstep bands), it never carves: no slivers,
+	// no popping. A concentrated shroud churns faster and in finer grain.
 	float speed = rise_speed * (1.0 + 1.8 * v_focus);
-	vec3 p = v_world * noise_scale * mix(vec3(1.0, 0.4, 1.0), vec3(1.2, 0.75, 1.2), v_focus) - vec3(0.0, TIME * speed * 1.4, 0.0);
-	float n = texture(noise_tex, p * 0.5).r * 0.62
-		+ texture(noise_tex, p * 1.4 + vec3(13.1, -TIME * 0.6 * (1.0 + 2.0 * v_focus), 7.7)).r * 0.38;
+	vec3 p = v_world * noise_scale * mix(vec3(0.8, 0.35, 0.8), vec3(1.1, 0.7, 1.1), v_focus)
+		- vec3(0.0, TIME * speed * 0.9, 0.0);
+	vec3 warp = vec3(textureLod(noise_tex, p * 0.45 + vec3(0.3, 0.0, 0.7), 0.0).r,
+		0.0, textureLod(noise_tex, p * 0.45 + vec3(0.8, 0.2, 0.1), 0.0).r) - vec3(0.5, 0.0, 0.5);
+	float n = texture(noise_tex, p * 0.5 + warp * 0.4 + vec3(0.0, 0.0, TIME * 0.05)).r * 0.7
+		+ texture(noise_tex, p * 1.1 + vec3(13.1, -TIME * 0.5 * (1.0 + 2.0 * v_focus), 7.7)).r * 0.3;
 
-	float cutoff = mix(0.3, 0.66, layer) - 0.16 * v_focus;
-	float wisps = smoothstep(cutoff, cutoff + 0.18 + 0.14 * v_focus, n);
+	float lo = mix(0.15, 0.42, layer) - 0.12 * v_focus;
+	float wisps = smoothstep(lo, lo + 0.5, n);
 
 	float presence = shell_presence(v_density);
 	float ren = clamp((intensity - 1.0) / max(ren_ceiling - 1.0, 0.001), 0.0, 1.0);
 	// Concentrated aura is dense enough to show even where the body faces the camera.
 	float view = mix(front_opacity + 0.3 * v_focus * v_focus * (1.0 - layer * 0.5), 1.0, rim);
+	// An outer layer's own outline fades out, so the stack has no contour
+	// lines: the silhouette sheet (aura_flame) draws the outer edge.
+	view *= 1.0 - smoothstep(0.55, 1.0, rim) * layer * 0.85;
 
 	// Ten is a quiet shroud; Ren is dense and bright; a focused region is both, and compact.
-	float alpha = wisps * view * layer_opacity * presence * (1.0 - 0.45 * layer) * mix(0.38, 1.6, ren)
+	float alpha = wisps * view * layer_opacity * presence * (1.0 - 0.5 * layer) * mix(0.42, 1.25, ren)
 		* (1.0 + focus_opacity * v_focus);
-	ALBEDO = aura_color * energy * (1.0 + 0.5 * (1.0 - layer) + 0.6 * ren + focus_glow * v_focus * (1.0 - 0.4 * layer));
+	ALBEDO = aura_color * energy * (1.0 + 0.5 * (1.0 - layer) + 0.5 * ren + focus_glow * v_focus * (1.0 - 0.4 * layer));
 	ALPHA = clamp(alpha, 0.0, 1.0);
 }

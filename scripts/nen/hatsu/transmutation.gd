@@ -1,4 +1,4 @@
-extends HatsuTechnique
+extends HostableTechnique
 ## Transmutation: Cling. The aura on the palms and soles is turned tacky, like
 ## a gecko's grip, so the body can stick to any steep surface and crawl on it.
 ##
@@ -139,8 +139,8 @@ func on_design_changed() -> void:
 	_grip = tuned(&"grip", 0.8, 1.25, 1.0)
 	_crawl_scale = tuned(&"crawl", 0.75, 1.3, 1.0)
 	if _form == &"current":
-		_voltage = lerpf(4.0, 15.0, design.param(&"voltage"))
-		_arc_reach = lerpf(1.2, 4.5, design.param(&"arc"))
+		_voltage = lerpf(4.0, 15.0, setting(&"voltage"))
+		_arc_reach = lerpf(1.2, 4.5, setting(&"arc"))
 
 
 ## Grip strength: affinity, the design's tuning and its conditions.
@@ -587,7 +587,7 @@ func _bind_combat() -> void:
 ## A blow landed while the fists were charged: the current goes into the
 ## target as a hit of its own, and jumps on to the nearest other one.
 func _on_struck(target: Object, _result: DamageModel.Result) -> void:
-	if _form != &"current" or _charge < 0.3 or nen.hatsu != self or not (target is Node3D):
+	if _form != &"current" or _charge < 0.3 or not in_charge() or not (target is Node3D):
 		return
 	var combat := player.combat
 	var side: int = combat.seq.current.side if combat.seq.current else 1
@@ -607,6 +607,9 @@ func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 func _discharge(target: Node3D, from: Vector3, strength: float, share: float) -> void:
 	var at := _aim_point(target)
 	_current.bolt(from, at, 0.02 + 0.015 * strength * share)
+	var along := (at - from).normalized() if at.distance_squared_to(from) > 0.0001 else Vector3.UP
+	if deliver(target, at, -along, along, strength * share):
+		return
 	if target.has_method("take_strike"):
 		var strike := Strike.new()
 		strike.attacker = player
@@ -616,7 +619,7 @@ func _discharge(target: Node3D, from: Vector3, strength: float, share: float) ->
 		strike.impulse = 6.0 * share
 		strike.direction = (at - from).normalized() if at.distance_squared_to(from) > 0.0001 else Vector3.UP
 		strike.point = at
-		strike.caption = design.ability_name.to_upper() if design and not design.ability_name.is_empty() else "CURRENT"
+		strike.caption = caption("CURRENT")
 		target.take_strike(strike)
 	elif target is RigidBody3D:
 		(target as RigidBody3D).apply_central_impulse(Vector3.UP * 2.0 * share)

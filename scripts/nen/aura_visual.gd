@@ -2,11 +2,16 @@ class_name AuraVisual
 extends Node3D
 ## Draws a character's aura from its NenController.
 ##
-## - Shells: a stack of copies of every skinned mesh, pushed out layer by layer
-##   and carved by rising noise (shaders/aura_shell.gdshader). Together they
-##   read as a volume: dense at the skin, wispy and lifting at the outside.
-## - Wisps: particles that peel off key bones and drift up, trailing behind
-##   when the body moves.
+## - Silhouette flame (AuraFlame, shaders/aura_flame.gdshader): one sheet
+##   behind the body drawing a smooth, continuous outline of rising white
+##   flame around the bones, as the anime draws aura: a luminous layer at the
+##   skin thinning outward, tongues that rise and sway, streaming behind when
+##   the body moves.
+## - Shells: a few copies of every skinned mesh, pushed out layer by layer and
+##   softly modulated by rising flow noise (shaders/aura_shell.gdshader): the
+##   aura over the front of the body and the Ryu shading per vertex.
+## - Wisps: a few long, soft licks of aura that peel off key bones and thin
+##   away as they drift up (shaders/aura_lick.gdshader).
 ## - A soft light that brightens the surroundings as output rises.
 ## - Ren burst: shell spike, ring of light on the ground, dust thrown outward,
 ##   pressure-wave distortion, camera kick.
@@ -36,10 +41,11 @@ extends Node3D
 
 const SHELL_SHADER := preload("res://shaders/aura_shell.gdshader")
 const WISP_SHADER := preload("res://shaders/aura_wisp.gdshader")
+const LICK_SHADER := preload("res://shaders/aura_lick.gdshader")
 const SHOCKWAVE_SHADER := preload("res://shaders/shockwave.gdshader")
 const GROUND_RING_SHADER := preload("res://shaders/ground_ring.gdshader")
 const MAX_BINDS := 128
-const SHELL_LAYERS := 6
+const SHELL_LAYERS := 4
 const WISP_BONES := [
 	"Hips", "Spine2", "Head", "LeftHand", "RightHand", "LeftForeArm", "RightForeArm",
 	"LeftLeg", "RightLeg", "LeftFoot", "RightFoot",
@@ -81,6 +87,8 @@ var ko_visual: KoVisual
 var gyo_visual: GyoVisual
 var en_sense: EnSense
 var ken_visual: KenVisual
+## The silhouette flame around the body.
+var flame: AuraFlame
 ## 0..1 how much of the shroud shows through In to the user's own eyes.
 var in_visibility := 1.0
 ## 0..1 how visible the En sphere is (In hides it unless Gyo reads it).
@@ -146,6 +154,7 @@ func _ready() -> void:
 	_map_bones()
 	noise = _make_noise()
 	_build_shells(model)
+	_build_flame()
 	_build_wisps()
 	_build_light()
 	_build_burst_effects()
@@ -192,6 +201,14 @@ func _process(delta: float) -> void:
 
 	for material in _shell_materials:
 		material.set_shader_parameter("intensity", shown)
+	flame.intensity = shown
+	flame.ren_ceiling = ceiling
+	flame.ken = ken_look
+	flame.calm = _calm_shown
+	flame.burst = clampf(_burst_boost / 1.6, 0.0, 1.0)
+	# Leaking aura isn't held in a sheath: only a faint, ragged outline.
+	flame.opacity = 0.4 if aura.mode == AuraState.Mode.LEAK else 1.0
+	flame.update(delta)
 
 	var output := clampf(shown / ceiling, 0.0, 1.0)
 	# Leaking aura isn't held: it wanders off in every direction instead of rising in a sheath.
@@ -202,25 +219,25 @@ func _process(delta: float) -> void:
 	else:
 		_wisp_material.gravity = Vector3(0.0, 0.15 if leaking else 0.5 + 0.7 * shown, 0.0)
 		# An unsteady Ten frays: wisps escape sideways like a slow leak.
-		_wisp_material.spread = 160.0 if leaking else lerpf(35.0, 120.0, _unsteady)
+		_wisp_material.spread = 160.0 if leaking else lerpf(15.0, 110.0, _unsteady)
 		_wisp_material.initial_velocity_max = 0.6 if leaking else lerpf(0.35, 0.55, _unsteady)
-		_wisp_material.color = Color(aura_color, 0.5 if leaking else clampf(shown * 0.55, 0.0, 0.9))
+		_wisp_material.color = Color(aura_color, 0.4 if leaking else clampf(shown * 0.09, 0.0, 0.22))
 		if ken_look > 0.01:
 			# Ken holds its aura close: slow, short-lived, hugging the body.
 			_wisp_material.gravity = _wisp_material.gravity.lerp(Vector3(0.0, 0.35, 0.0), ken_look)
 			_wisp_material.spread = lerpf(_wisp_material.spread, 25.0, ken_look)
-			_wisp_material.initial_velocity_max = lerpf(_wisp_material.initial_velocity_max, 0.15, ken_look)
+			_wisp_material.initial_velocity_max = lerpf(_wisp_material.initial_velocity_max, 0.28, ken_look)
 		# Each wisp follows its bone's share: a bare region stops emitting.
 		for i in _wisps.size():
 			var wisp := _wisps[i]
 			var share := minf(presence_of(bone_density(_wisp_bones[i])), 1.3)
 			wisp.emitting = shown * share > 0.08 and in_visibility > 0.2
-			var amount := 0.7 if leaking else 0.12 + output * 0.88 + _unsteady * 0.35
+			var amount := 0.7 if leaking else 0.08 + output * 0.92 + _unsteady * 0.45
 			wisp.amount_ratio = clampf(amount * share * pow(in_visibility, 1.5), 0.0, 1.0)
 			wisp.global_position = bone_position(_wisp_bones[i])
 
 	# A concentrated fist or foot spews dense, churning aura.
-	_focus_material.color = Color(aura_color, clampf(0.45 + 0.25 * shown, 0.0, 0.95))
+	_focus_material.color = Color(aura_color, clampf(0.35 + 0.2 * shown, 0.0, 0.8))
 	_focus_material.gravity = Vector3(0.0, 0.8 + 0.5 * shown, 0.0)
 	for i in _focus_wisps.size():
 		var bones := _focus_bones[i]
@@ -425,8 +442,8 @@ func _on_awakened(path: int) -> void:
 func _update_dormant_seep() -> void:
 	_wisp_material.gravity = Vector3(0.0, 0.08, 0.0)
 	_wisp_material.spread = 180.0
-	_wisp_material.initial_velocity_max = 0.25
-	_wisp_material.color = Color(aura_color, 0.06)
+	_wisp_material.initial_velocity_max = 0.3
+	_wisp_material.color = Color(aura_color, 0.08)
 	for i in _wisps.size():
 		var wisp := _wisps[i]
 		# Only the trunk and head let any of it go.
@@ -522,34 +539,26 @@ func _build_shells(model: Node) -> void:
 	_upload_regions()
 
 
-func _build_wisps() -> void:
-	_wisp_material = ParticleProcessMaterial.new()
-	_wisp_material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	_wisp_material.emission_sphere_radius = 0.1
-	_wisp_material.direction = Vector3.UP
-	_wisp_material.spread = 35.0
-	_wisp_material.initial_velocity_min = 0.05
-	_wisp_material.initial_velocity_max = 0.35
-	_wisp_material.damping_min = 0.6
-	_wisp_material.damping_max = 1.2
-	_wisp_material.scale_min = 0.6
-	_wisp_material.scale_max = 1.3
-	_wisp_material.scale_curve = curve_texture([Vector2(0, 0.3), Vector2(0.3, 1.0), Vector2(1, 0.6)])
-	_wisp_material.color_ramp = fade_ramp()
-	_wisp_material.turbulence_enabled = true
-	_wisp_material.turbulence_noise_strength = 1.4
-	_wisp_material.turbulence_noise_scale = 2.5
-	_wisp_material.turbulence_influence_min = 0.05
-	_wisp_material.turbulence_influence_max = 0.15
+func _build_flame() -> void:
+	flame = AuraFlame.new()
+	flame.name = "AuraFlame"
+	add_child(flame)
+	flame.setup(skeleton, noise, aura_color)
+	flame.density_of = bone_density
+	flame.ren_ceiling = nen.aura.stats.ren_ceiling
 
-	var draw := particle_quad(0.13, 1.5)
+
+func _build_wisps() -> void:
+	_wisp_material = lick_process_material()
+
+	var draw := lick_quad(Vector2(0.12, 0.3), 1.4)
 	for bone_name: String in WISP_BONES:
 		var bone := skeleton.find_bone("mixamorig_" + bone_name)
 		if bone < 0:
 			continue
 		var wisp := GPUParticles3D.new()
-		wisp.amount = 28
-		wisp.lifetime = 1.1
+		wisp.amount = 9
+		wisp.lifetime = 1.4
 		wisp.randomness = 0.4
 		wisp.local_coords = false
 		wisp.process_material = _wisp_material
@@ -562,34 +571,16 @@ func _build_wisps() -> void:
 
 	# Dense, fast, churning aura off a concentrated fist or foot: smaller,
 	# brighter puffs that live briefly, so the concentration stays compact.
-	_focus_material = ParticleProcessMaterial.new()
-	_focus_material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-	_focus_material.emission_sphere_radius = 0.07
-	_focus_material.direction = Vector3.UP
-	_focus_material.spread = 70.0
-	_focus_material.initial_velocity_min = 0.2
-	_focus_material.initial_velocity_max = 0.8
-	_focus_material.damping_min = 2.0
-	_focus_material.damping_max = 3.5
-	_focus_material.scale_min = 0.5
-	_focus_material.scale_max = 1.2
-	_focus_material.scale_curve = curve_texture([Vector2(0, 0.4), Vector2(0.25, 1.0), Vector2(1, 0.3)])
-	_focus_material.color_ramp = fade_ramp()
-	_focus_material.turbulence_enabled = true
-	_focus_material.turbulence_noise_strength = 2.5
-	_focus_material.turbulence_noise_scale = 1.2
-	_focus_material.turbulence_noise_speed = Vector3(0.0, 1.5, 0.0)
-	_focus_material.turbulence_influence_min = 0.15
-	_focus_material.turbulence_influence_max = 0.35
-	var focus_draw := particle_quad(0.1, 2.4)
+	_focus_material = focus_process_material()
+	var focus_draw := lick_quad(Vector2(0.06, 0.26), 2.2)
 	for pair: Array in FOCUS_POINTS:
 		var a := skeleton.find_bone("mixamorig_" + pair[0])
 		var b := skeleton.find_bone("mixamorig_" + pair[1])
 		if a < 0 or b < 0:
 			continue
 		var wisp := GPUParticles3D.new()
-		wisp.amount = 64
-		wisp.lifetime = 0.6
+		wisp.amount = 30
+		wisp.lifetime = 0.65
 		wisp.randomness = 0.5
 		wisp.local_coords = false
 		wisp.emitting = false
@@ -724,6 +715,83 @@ static func particle_quad(size: float, energy: float) -> QuadMesh:
 	quad.size = Vector2.ONE * size
 	quad.material = material
 	return quad
+
+
+## Long soft streak for a lick of aura (aura_lick.gdshader); needs a process
+## material with `particle_flag_align_y` (see lick_process_material).
+static func lick_quad(size: Vector2, energy: float) -> QuadMesh:
+	var material := ShaderMaterial.new()
+	material.shader = LICK_SHADER
+	material.set_shader_parameter("energy", energy)
+	var quad := QuadMesh.new()
+	quad.size = size
+	quad.material = material
+	return quad
+
+
+## Licks peeling off a bone: few, slow, rising, stretched along their path,
+## fading in and thinning away (no pop at either end).
+static func lick_process_material() -> ParticleProcessMaterial:
+	var m := ParticleProcessMaterial.new()
+	m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	m.emission_sphere_radius = 0.09
+	m.direction = Vector3.UP
+	m.spread = 15.0
+	m.initial_velocity_min = 0.25
+	m.initial_velocity_max = 0.45
+	m.damping_min = 0.3
+	m.damping_max = 0.6
+	m.gravity = Vector3(0.0, 0.8, 0.0)
+	m.particle_flag_align_y = true
+	m.scale_min = 0.7
+	m.scale_max = 1.25
+	m.scale_curve = curve_texture([Vector2(0, 0.5), Vector2(0.35, 1.0), Vector2(1, 0.75)])
+	m.color_ramp = lick_ramp()
+	m.turbulence_enabled = true
+	m.turbulence_noise_strength = 0.8
+	m.turbulence_noise_scale = 3.0
+	m.turbulence_noise_speed = Vector3(0.0, 0.6, 0.0)
+	m.turbulence_influence_min = 0.01
+	m.turbulence_influence_max = 0.03
+	return m
+
+
+## Dense, quick licks off a concentrated fist or foot: churning, but still
+## streaks that thin away rather than puffs.
+static func focus_process_material() -> ParticleProcessMaterial:
+	var m := ParticleProcessMaterial.new()
+	m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	m.emission_sphere_radius = 0.06
+	m.direction = Vector3.UP
+	m.spread = 60.0
+	m.initial_velocity_min = 0.35
+	m.initial_velocity_max = 0.8
+	m.damping_min = 1.2
+	m.damping_max = 2.2
+	m.particle_flag_align_y = true
+	m.scale_min = 0.6
+	m.scale_max = 1.2
+	m.scale_curve = curve_texture([Vector2(0, 0.5), Vector2(0.3, 1.0), Vector2(1, 0.5)])
+	m.color_ramp = lick_ramp()
+	m.turbulence_enabled = true
+	m.turbulence_noise_strength = 1.6
+	m.turbulence_noise_scale = 1.6
+	m.turbulence_noise_speed = Vector3(0.0, 1.5, 0.0)
+	m.turbulence_influence_min = 0.08
+	m.turbulence_influence_max = 0.2
+	return m
+
+
+## A lick's life: eases in, holds briefly, thins away slowly.
+static func lick_ramp() -> GradientTexture1D:
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(1, 1, 1, 0))
+	gradient.set_color(1, Color(1, 1, 1, 0))
+	gradient.add_point(0.25, Color(1, 1, 1, 1))
+	gradient.add_point(0.55, Color(1, 1, 1, 0.55))
+	var texture := GradientTexture1D.new()
+	texture.gradient = gradient
+	return texture
 
 
 ## Fade in quickly, hold, fade out: the usual life of a puff of aura.

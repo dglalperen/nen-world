@@ -331,3 +331,14 @@ static func form_conflict(id: StringName, form: StringName, index := 0) -> Strin
 	if form in MOVING_FORMS and (id in NO_MOVING or ends_when_unmet(id, index)):
 		return "%s cannot be used without moving, which %s forbids." % [HatsuForms.form_name(form), condition_name(id)]
 	return ""
+
+
+## Why condition `id` at `index` cannot bind the composed move `move` (a
+## HatsuDesign.moves entry; "" if it can): a carrier that can't be used
+## without moving under a vow of stillness, a trigger that the condition
+## makes impossible to meet.
+static func move_conflict(id: StringName, move: Dictionary, index := 0) -> String:
+	var carrier := StringName(move.get("carrier", &""))
+	if carrier in MOVING_FORMS and (id in NO_MOVING or ends_when_unmet(id, index)):
+		return "%s cannot be used without moving, which %s forbids." % [HatsuParts.part_name(&"carrier", carrier), condition_name(id)]
+	return ""

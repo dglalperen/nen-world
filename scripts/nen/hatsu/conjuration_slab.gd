@@ -40,6 +40,8 @@ var lifetime := 8.0
 ## Seconds from smoke to solid (a Rising Pillar erupts much faster).
 var condense_time := CONDENSE_TIME
 var tint := Color(0.88, 0.93, 1.0)
+## Composed: the aura's property (HatsuParts.PROPERTIES) dresses its look.
+var property: StringName = &"plain"
 
 var phase := Phase.CONDENSING
 var _time := 0.0
@@ -144,6 +146,8 @@ func _build() -> void:
 	_material.set_shader_parameter("tint", tint)
 	_material.set_shader_parameter("condense", 0.0)
 	_material.set_shader_parameter("seed", randf() * 10.0)
+	if property != &"plain":
+		HatsuProperty.dress(_material, property)
 	var mesh := BoxMesh.new()
 	mesh.size = size
 	var view := MeshInstance3D.new()
@@ -262,3 +266,5 @@ func _build() -> void:
 	_wisps.visibility_aabb = AABB(-half - Vector3(0.5, 0, 0.5), size + Vector3(1, 3, 1))
 	_wisps.position = Vector3(0, half.y, 0)
 	add_child(_wisps)
+	if property != &"plain":
+		HatsuProperty.make_detail(self, property, size.length() * 0.5)

@@ -68,6 +68,10 @@ func wrap(body: Node3D) -> void:
 		shroud.material_override = _shroud_material
 		shroud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		source.add_child(shroud)
+		if source.skin and not source.skeleton.is_empty() and source.has_node(source.skeleton):
+			# A skinned body (a person): the shroud follows its skeleton.
+			shroud.skin = source.skin
+			shroud.skeleton = shroud.get_path_to(source.get_node(source.skeleton))
 		_shrouds.append(shroud)
 
 

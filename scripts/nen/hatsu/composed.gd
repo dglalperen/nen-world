@@ -1,0 +1,1088 @@
+extends HatsuTechnique
+## A Hatsu composed from parts (HatsuParts): 1..3 moves, each a carrier
+## (how it reaches: a shot, a chain, a field, the body...), a property, its
+## effects and a trigger. NenController makes this technique for the
+## category of a composed design (HatsuDesign.is_composed()).
+##
+## Every move gets its own carrier, made from
+## res://scripts/hatsu/compose/carriers/<carrier>.gd (a HatsuCarrier). Only the
+## selected move hears the hatsu input; carriers already out in the world
+## (a chain still latched, a mine lying armed) keep running when another move
+## is selected, and moves left armed stay armed.
+##
+## Triggers (HatsuParts.TRIGGERS):
+## - press: the input goes straight to the carrier: begin(1) on press, hold()
+##   while held, release() on release. The carrier decides whether a second
+##   press while it is out does something (set off a mine, let a chain go).
+## - charge: held, the aura gathers on the hands (a visible gather, the
+##   body settling over it); let go and the carrier gets begin(charge 0..1,
+##   eased) followed at once by release(). Let go too early and it fizzles.
+## - after_strike: a press arms it (a little aura held in the fists); the
+##   next blow of yours that lands sets it off (begin(1), release()). The
+##   struck body is in the carrier's meta "trigger_target".
+## - on_hit: a press arms it; the next blow you take sets it off (the
+##   nearest body in front of you is "trigger_target").
+## - proximity: a press sets the carrier out (begin(1), release()); the
+##   carrier waits for someone to come close itself (it reads move.trigger).
+## - delay: a press lights a fuse (HatsuParts.delay_seconds); when it burns
+##   down the carrier gets begin(1), release().
+## Pressing again while armed / while a fuse burns stands it down.
+##
+## Choosing a move: keys 1..3 (NenController routes hatsu_select_N to
+## select_move while a composed design is selected), a quick double tap of
+## the hatsu button on a controller, or the hatsu input with guard held (any
+## device) cycles to the next. The move's name is shown briefly.
+##
+## What a carrier reaches goes to HatsuEffects.apply with the move's
+## potencies (HatsuParts.move_potencies), then HatsuProperty.apply_contact.
+
+signal move_changed(index: int, move: Dictionary)
+## A move went off (its carrier began), for the HUD and tests.
+signal move_fired(index: int)
+## A carrier reached something; the effects have been applied.
+signal contact_made(contact: HatsuContact, index: int)
+
+## Seconds between a tap's release and the next press that make a double tap.
+const DOUBLE_TAP := 0.3
+## A press shorter than this is a tap (s).
+const TAP_TIME := 0.24
+## Seconds to a full charge at middling gathering and full affinity.
+const CHARGE_TIME := 1.2
+## Below this a charge fizzles in the hands.
+const MIN_CHARGE := 0.1
+## AP per second while charging (paid as it builds), and to hold it full.
+const CHARGE_COST := 9.0
+const CHARGE_HOLD_COST := 1.0
+## AP per second while a move lies armed (after_strike, on_hit).
+const ARMED_DRAIN := 0.7
+## Walking speed factor while charging.
+const CHARGE_SPEED := 0.6
+## A landed blow counts for Follow-through if a strike started this recently (s).
+const STRIKE_WINDOW := 1.2
+## How long the move's name shows after a switch (s).
+const BANNER_TIME := 1.7
+## How far in front a Riposte looks for who struck (m).
+const RIPOSTE_REACH := 3.0
+## Seconds a short message stays on the status line.
+const FLASH_TIME := 1.6
+
+## Index of the selected move.
+var move_index := 0
+## Contacts made since the design was applied (tests, HUD).
+var contacts_made := 0
+
+## Per move: its carrier (null until made or if it can't be), why it can't
+## be made, armed state and fuse.
+var _carriers: Array = []
+var _missing: Array[String] = []
+var _armed: Array[bool] = []
+var _fuse: Array[float] = []
+## Per move: it went off later than its press and still owes Spent Nodes.
+var _cost_owed: Array[bool] = []
+## The move the current press started (until its release).
+var _pressed_move := -1
+## The press went straight to a carrier (press trigger): which move.
+var _input_move := -1
+var _charging := false
+var _charge := 0.0
+var _charge_move := -1
+var _charge_full_noted := false
+## This press was a move switch: hold and release don't reach anything.
+var _swallow := false
+var _press_msec := 0
+var _last_tap_msec := -100000
+var _pad_press := false
+## What the last tap did, so a double tap can take it back: {"move", "kind", "msec"}.
+var _last_tap_effect := {}
+var _since_strike_start := INF
+var _combat_bound := false
+var _flash := ""
+var _flash_left := 0.0
+var _design_seen: HatsuDesign
+
+# Look
+var _gather: Node3D
+var _gather_wisps: Array[GPUParticles3D] = []
+var _gather_glows: Array[MeshInstance3D] = []
+var _gather_glow_mat: ShaderMaterial
+var _puff_left := 0.0
+var _w_charge := 0.0
+var _overlay := Callable(self, "_pose_layer")
+var _overlay_on := false
+var _banner: _MoveBanner
+
+const WISP_SHADER := preload("res://shaders/aura_wisp.gdshader")
+const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
+
+
+# --- Identity ------------------------------------------------------------------
+
+func technique_name() -> String:
+	return "Composed Hatsu"
+
+
+func moves() -> Array[Dictionary]:
+	if design == null:
+		return [] as Array[Dictionary]
+	return design.moves
+
+
+func move_count() -> int:
+	return moves().size()
+
+
+## The selected move ({} without a design).
+func current_move() -> Dictionary:
+	var list := moves()
+	return list[move_index] if move_index < list.size() else {}
+
+
+## 0..1 gathered on the hands (charge trigger), for tests and the HUD.
+var charge: float:
+	get: return _charge
+
+
+## What NenAudio reads off the classic techniques of each category (by
+## category, so a composed one must answer too): the whole-body surge (the
+## strongest any carrier reports), "gathering" (1) while a charge builds,
+## and no conjured shape being planned.
+var surge: float:
+	get:
+		var most := 0.0
+		for c: Variant in _carriers:
+			if is_instance_valid(c):
+				var v: Variant = (c as Object).get(&"surge")
+				if v is float or v is int:
+					most = maxf(most, float(v))
+		return most
+var _state: int:
+	get: return 1 if _charging else 0
+var _shaping := false
+var _plan := {}
+
+
+func is_armed(index: int) -> bool:
+	return index < _armed.size() and _armed[index]
+
+
+func fuse_left(index: int) -> float:
+	return _fuse[index] if index < _fuse.size() else -1.0
+
+
+## The carrier of move `index` (null if it isn't made or can't be).
+func carrier_of_move(index: int) -> HatsuCarrier:
+	if index >= _carriers.size() or not is_instance_valid(_carriers[index]):
+		return null
+	return _carriers[index]
+
+
+## Why move `index` can't be used ("" if it can).
+func missing_reason(index: int) -> String:
+	return _missing[index] if index < _missing.size() else ""
+
+
+func _status_text() -> String:
+	var move := current_move()
+	if move.is_empty():
+		return "No moves"
+	var parts: Array[String] = []
+	var label := HatsuParts.move_name(move)
+	if move_count() > 1:
+		label += " (%d/%d)" % [move_index + 1, move_count()]
+	parts.append(label)
+	if _flash_left > 0.0 and not _flash.is_empty():
+		parts.append(_flash)
+	else:
+		var own := _move_state_text(move_index)
+		if not own.is_empty():
+			parts.append(own)
+	# Other moves still doing something.
+	for i in move_count():
+		if i == move_index:
+			continue
+		var other := _move_state_text(i, true)
+		if not other.is_empty():
+			parts.append("%s: %s" % [HatsuParts.move_name(moves()[i]), other])
+	return "  ·  ".join(parts)
+
+
+func _move_state_text(index: int, only_busy := false) -> String:
+	if not missing_reason(index).is_empty():
+		return "" if only_busy else missing_reason(index)
+	var move: Dictionary = moves()[index]
+	var trigger := HatsuParts.trigger_of(move)
+	if _charging and _charge_move == index:
+		return "Gathered · let go" if _charge >= 1.0 else "Gathering %d%%" % roundi(_charge * 100.0)
+	if is_armed(index):
+		return "Armed · land a blow" if trigger == &"after_strike" else "Waiting for a blow"
+	if fuse_left(index) >= 0.0:
+		return "Fuse %.1f s" % _fuse[index]
+	var c := carrier_of_move(index)
+	if c:
+		var own := c.status_text()
+		if not own.is_empty() and (not only_busy or c.is_active()):
+			return own
+		if c.is_active():
+			return "Out"
+	if only_busy:
+		return ""
+	match trigger:
+		&"charge": return "Hold to gather"
+		&"after_strike": return "Press to arm, then land a blow"
+		&"on_hit": return "Press to arm, then take a blow"
+		&"proximity": return "Press to set it waiting"
+		&"delay": return "Press to light the fuse"
+	return "Ready"
+
+
+# --- Design ------------------------------------------------------------------------
+
+func on_design_changed() -> void:
+	cancel()
+	for c: Variant in _carriers:
+		if is_instance_valid(c):
+			(c as Node).queue_free()
+	_carriers.clear()
+	_missing.clear()
+	_armed.clear()
+	_fuse.clear()
+	_cost_owed.clear()
+	contacts_made = 0
+	var count := move_count()
+	for i in count:
+		_carriers.append(null)
+		_missing.append("")
+		_armed.append(false)
+		_fuse.append(-1.0)
+		_cost_owed.append(false)
+	# A new design starts on its first move; the same one handed back keeps its place.
+	if design != _design_seen:
+		move_index = 0
+	_design_seen = design
+	move_index = clampi(move_index, 0, maxi(count - 1, 0))
+	for i in count:
+		_carrier(i)
+
+
+## Move `index`'s carrier, made if it isn't there yet (null if it can't be).
+func _carrier(index: int) -> HatsuCarrier:
+	if index >= _carriers.size():
+		return null
+	if is_instance_valid(_carriers[index]):
+		return _carriers[index]
+	_carriers[index] = null
+	var move: Dictionary = moves()[index]
+	var id := HatsuParts.carrier_of(move)
+	var path := HatsuParts.carrier_script_path(id)
+	if not HatsuParts.CARRIERS.has(id):
+		_missing[index] = "No such carrier: %s" % id
+		return null
+	if not ResourceLoader.exists(path):
+		_missing[index] = "%s can't be formed yet" % HatsuParts.part_name(HatsuParts.KIND_CARRIER, id)
+		return null
+	var script := load(path) as Script
+	if script == null or not script.can_instantiate():
+		_missing[index] = "%s can't be formed yet" % HatsuParts.part_name(HatsuParts.KIND_CARRIER, id)
+		return null
+	var node: Variant = script.new()
+	if not node is HatsuCarrier:
+		if node is Node:
+			(node as Node).free()
+		_missing[index] = "%s is not a carrier" % id
+		return null
+	var c := node as HatsuCarrier
+	c.player = player
+	c.nen = nen
+	c.move = move
+	c.property = HatsuParts.property_of(move)
+	c.potency = _potencies(index).get(&"carrier", 1.0)
+	c.concealment = concealment
+	c.name = "Move%d_%s" % [index + 1, id]
+	add_child(c)
+	c.contact.connect(_on_contact.bind(index))
+	c.finished.connect(_on_finished.bind(c, index))
+	if concealment > 0.0:
+		c.on_concealment_changed()
+	_carriers[index] = c
+	_missing[index] = ""
+	return c
+
+
+## Effect id -> strength for move `index`, for this user now.
+func _potencies(index: int) -> Dictionary:
+	if design == null or index >= move_count():
+		return {}
+	return HatsuParts.move_potencies(design, moves()[index], nen.nen_type if nen else category)
+
+
+# --- Choosing a move ---------------------------------------------------------------
+
+## Makes move `index` the one the hatsu input uses (shows its name).
+func select_move(index: int) -> void:
+	if index < 0 or index >= move_count():
+		return
+	if index == move_index:
+		_show_banner()
+		return
+	_let_go_of_input()
+	move_index = index
+	_show_banner()
+	_puff_left = 0.22
+	if player and not player.remote:
+		NenSfx.play(&"ryu_whoosh", player, -4.0, 1.25 + 0.08 * index)
+	move_changed.emit(index, current_move())
+
+
+func next_move() -> void:
+	if move_count() > 1:
+		select_move((move_index + 1) % move_count())
+
+
+## The input stops reaching whatever it was driving (a held carrier is
+## released, a gather fizzles).
+func _let_go_of_input() -> void:
+	if _input_move >= 0:
+		var c := carrier_of_move(_input_move)
+		if c:
+			c.release()
+		_input_move = -1
+	if _charging:
+		_fizzle()
+
+
+# --- Input -----------------------------------------------------------------------
+
+func _input(event: InputEvent) -> void:
+	if event.is_action(&"hatsu") and event.is_pressed() and not event.is_echo():
+		_pad_press = event is InputEventJoypadButton or event is InputEventJoypadMotion
+
+
+func press() -> void:
+	var now := Time.get_ticks_msec()
+	if _switch_gesture(now):
+		_swallow = true
+		_undo_last_tap(now)
+		next_move()
+		return
+	_swallow = false
+	_press_msec = now
+	super.press()
+
+
+func hold(delta: float) -> void:
+	if _swallow:
+		return
+	super.hold(delta)
+
+
+## As HatsuTechnique.release(), except that a move which goes off later
+## (armed for a blow, a lit fuse) pays what a use costs afterwards (Spent
+## Nodes) when it goes off, not now.
+func release() -> void:
+	if _swallow:
+		_swallow = false
+		_last_tap_msec = -100000
+		return
+	var now := Time.get_ticks_msec()
+	_last_tap_msec = now if now - _press_msec <= int(TAP_TIME * 1000.0) else -100000
+	if vows and not vows.end_press():
+		return
+	var pressed := _pressed_move
+	_pressed_move = -1
+	_release()
+	if vows == null:
+		return
+	if pressed >= 0 and pressed < _cost_owed.size() and (is_armed(pressed) or fuse_left(pressed) >= 0.0):
+		_cost_owed[pressed] = true
+		vows.defer_after_use()
+	else:
+		vows.after_release()
+
+
+## Guard held (any device), or a second tap right after a tap on a controller.
+func _switch_gesture(now: int) -> bool:
+	if move_count() < 2:
+		return false
+	if Input.is_action_pressed(&"guard"):
+		return true
+	return _pad_press and now - _last_tap_msec <= int(DOUBLE_TAP * 1000.0)
+
+
+## A double tap takes back what its first tap did (an arming, a fuse).
+func _undo_last_tap(now: int) -> void:
+	if _last_tap_effect.is_empty() or now - int(_last_tap_effect.msec) > int((DOUBLE_TAP + TAP_TIME) * 1000.0):
+		return
+	var i: int = _last_tap_effect.move
+	match _last_tap_effect.kind:
+		&"arm":
+			if i < _armed.size():
+				_armed[i] = false
+		&"fuse":
+			if i < _fuse.size():
+				_fuse[i] = -1.0
+	_last_tap_effect = {}
+
+
+func _press() -> void:
+	var move := current_move()
+	if move.is_empty():
+		return
+	var i := move_index
+	var c := _carrier(i)
+	if c == null:
+		_say(missing_reason(i))
+		return
+	_pressed_move = i
+	match HatsuParts.trigger_of(move):
+		&"press":
+			c.potency = _potencies(i).get(&"carrier", 1.0)
+			c.begin(1.0)
+			_input_move = i
+			move_fired.emit(i)
+		&"charge":
+			_charging = true
+			_charge = 0.0
+			_charge_move = i
+			_charge_full_noted = false
+			NenSfx.play(&"leak_gather", player, -6.0, 1.15)
+		&"after_strike", &"on_hit":
+			if _armed[i]:
+				_armed[i] = false
+				_say("Stood down")
+			else:
+				_armed[i] = true
+				_last_tap_effect = {"move": i, "kind": &"arm", "msec": Time.get_ticks_msec()}
+				_puff_left = 0.3
+				NenSfx.play(&"gyo_on", player, -8.0, 0.8)
+		&"proximity":
+			_go(i, 1.0, null)
+		&"delay":
+			if _fuse[i] >= 0.0:
+				_fuse[i] = -1.0
+				_say("Fuse put out")
+			else:
+				_fuse[i] = HatsuParts.delay_seconds(move)
+				_last_tap_effect = {"move": i, "kind": &"fuse", "msec": Time.get_ticks_msec()}
+				_puff_left = 0.25
+
+
+func _hold(delta: float) -> void:
+	if _input_move >= 0:
+		var c := carrier_of_move(_input_move)
+		if c:
+			c.hold(delta)
+	if _charging:
+		var move: Dictionary = moves()[_charge_move]
+		var rate := lerpf(0.6, 1.5, HatsuParts.param_value(move, HatsuParts.KIND_TRIGGER, &"gather"))
+		rate *= lerpf(0.55, 1.0, clampf(_potencies(_charge_move).get(&"carrier", 1.0), 0.0, 1.0))
+		_charge = minf(1.0, _charge + rate * delta / CHARGE_TIME)
+		if _charge >= 1.0 and not _charge_full_noted:
+			_charge_full_noted = true
+			NenSfx.play(&"ko_full", player, -6.0, 1.1)
+			player.camera_rig.kick_fov(0.8)
+
+
+func _release() -> void:
+	if _input_move >= 0:
+		var c := carrier_of_move(_input_move)
+		_input_move = -1
+		if c:
+			c.release()
+	if _charging:
+		if _charge < MIN_CHARGE:
+			_fizzle()
+			return
+		var eased := 1.0 - pow(1.0 - _charge, 2.0)
+		var i := _charge_move
+		_charging = false
+		_charge = 0.0
+		_charge_move = -1
+		_go(i, eased, null)
+
+
+## Sets move `index` off: begin(charge) and release() at once.
+func _go(index: int, amount: float, trigger_target: Node3D) -> void:
+	var owed := index < _cost_owed.size() and _cost_owed[index]
+	if owed:
+		_cost_owed[index] = false
+	if not nen.techniques_available:
+		# The nodes are shut or the aura spent: what lay in wait is gone.
+		_say("The aura gave out")
+		return
+	var c := _carrier(index)
+	if c == null:
+		_say(missing_reason(index))
+		return
+	if owed and vows:
+		vows.pay_after_use.call_deferred()
+	c.potency = _potencies(index).get(&"carrier", 1.0) * lerpf(0.6, 1.0, amount)
+	if trigger_target and is_instance_valid(trigger_target):
+		c.set_meta(&"trigger_target", trigger_target)
+	elif c.has_meta(&"trigger_target"):
+		c.remove_meta(&"trigger_target")
+	c.begin(amount)
+	c.release()
+	move_fired.emit(index)
+
+
+func _fizzle() -> void:
+	_charging = false
+	_charge = 0.0
+	_charge_move = -1
+	_puff_left = 0.15
+	NenSfx.play(&"shot_fizzle", player, -8.0, 1.2)
+
+
+func _say(text: String) -> void:
+	_flash = text
+	_flash_left = FLASH_TIME
+
+
+# --- Every frame -------------------------------------------------------------------
+
+func tick(delta: float) -> void:
+	_bind_combat()
+	_since_strike_start += delta
+	_flash_left = maxf(0.0, _flash_left - delta)
+	for i in _fuse.size():
+		if _fuse[i] < 0.0:
+			continue
+		_fuse[i] -= delta
+		if _fuse[i] <= 0.0:
+			_fuse[i] = -1.0
+			_go(i, 1.0, null)
+	for c: Variant in _carriers:
+		if is_instance_valid(c):
+			(c as HatsuCarrier).tick(delta)
+	if _charging:
+		_face_aim()
+	_step_look(delta)
+
+
+func cancel() -> void:
+	_input_move = -1
+	_charging = false
+	_charge = 0.0
+	_charge_move = -1
+	_swallow = false
+	for i in _armed.size():
+		_armed[i] = false
+	for i in _fuse.size():
+		_fuse[i] = -1.0
+	for i in _cost_owed.size():
+		_cost_owed[i] = false
+	_pressed_move = -1
+	for c: Variant in _carriers:
+		if is_instance_valid(c):
+			(c as HatsuCarrier).cancel()
+	_w_charge = 0.0
+	_puff_left = 0.0
+	_set_overlay(false)
+	_show_gather(false)
+
+
+func is_active() -> bool:
+	if _charging or _input_move >= 0:
+		return true
+	for i in _armed.size():
+		if _armed[i] or _fuse[i] >= 0.0:
+			return true
+	for c: Variant in _carriers:
+		if is_instance_valid(c) and (c as HatsuCarrier).is_active():
+			return true
+	return false
+
+
+func drain_per_second() -> float:
+	var total := 0.0
+	for c: Variant in _carriers:
+		if is_instance_valid(c):
+			total += (c as HatsuCarrier).drain_per_second()
+	for armed in _armed:
+		if armed:
+			total += ARMED_DRAIN
+	if _charging:
+		total += CHARGE_HOLD_COST if _charge >= 1.0 else CHARGE_COST
+	return total
+
+
+func strength_multiplier() -> float:
+	return _carrier_product(&"strength_multiplier")
+
+
+func speed_multiplier() -> float:
+	return _carrier_product(&"speed_multiplier") * lerpf(1.0, CHARGE_SPEED, _w_charge)
+
+
+func jump_multiplier() -> float:
+	return _carrier_product(&"jump_multiplier")
+
+
+## Carriers that change the body (the whole-body carrier's surge) say so
+## with the HatsuTechnique multiplier methods; they multiply.
+func _carrier_product(method: StringName) -> float:
+	var total := 1.0
+	for c: Variant in _carriers:
+		if is_instance_valid(c) and (c as Object).has_method(method):
+			total *= float((c as Object).call(method))
+	return total
+
+
+# --- Contacts ------------------------------------------------------------------------
+
+func _on_contact(contact: HatsuContact, index: int) -> void:
+	if contact == null or design == null or index >= move_count():
+		return
+	if contact.move.is_empty():
+		contact.move = moves()[index]
+	var potencies := _potencies(index)
+	contact = _redirect_swap(contact, potencies)
+	HatsuEffects.apply(contact, potencies)
+	var property := HatsuParts.property_of(contact.move)
+	if property != &"plain":
+		HatsuProperty.apply_contact(contact, potencies.get(&"property", 1.0))
+	contacts_made += 1
+	contact_made.emit(contact, index)
+
+
+## A swap from the user's own body (Whole Body, target = the caster) trades
+## places with the nearest body the user has marked: that becomes its own
+## contact, and the rest of the move still works on the user.
+func _redirect_swap(contact: HatsuContact, potencies: Dictionary) -> HatsuContact:
+	if contact.target != player or not HatsuParts.has_effect(contact.move, &"swap"):
+		return contact
+	var rest := contact.move.duplicate()
+	var rest_effects: Array[Dictionary] = []
+	var swap_effects: Array[Dictionary] = []
+	for e in HatsuParts.effects_of(contact.move):
+		(swap_effects if StringName(e.get("id", &"")) == &"swap" else rest_effects).append(e)
+	rest["effects"] = rest_effects
+	var marked := _nearest_marked()
+	if marked:
+		var swap := HatsuContact.new()
+		swap.target = marked
+		swap.caster = player
+		swap.point = marked.global_position
+		swap.normal = Vector3.UP
+		swap.direction = (marked.global_position - player.global_position).normalized()
+		swap.strength = contact.strength
+		swap.move = contact.move.duplicate()
+		swap.move["effects"] = swap_effects
+		swap.potency = contact.potency
+		HatsuEffects.apply(swap, potencies)
+	else:
+		_say("Nothing marked to trade places with")
+	contact.move = rest
+	return contact
+
+
+## The nearest body the user's aura has marked (null if none).
+func _nearest_marked() -> Node3D:
+	var best: Node3D = null
+	var best_d := INF
+	for node in get_tree().get_nodes_in_group(&"strike_target"):
+		var body := node as Node3D
+		if body == null or body == player:
+			continue
+		var effects := NenEffects.find(body)
+		if effects == null or not effects.is_marked_by(player):
+			continue
+		var d := body.global_position.distance_squared_to(player.global_position)
+		if d < best_d:
+			best = body
+			best_d = d
+	return best
+
+
+func _on_finished(c: HatsuCarrier, index: int) -> void:
+	if index < _carriers.size() and _carriers[index] == c:
+		_carriers[index] = null
+		if _input_move == index:
+			_input_move = -1
+	if is_instance_valid(c):
+		c.queue_free()
+
+
+func _bind_combat() -> void:
+	if _combat_bound or player == null or player.combat == null:
+		return
+	_combat_bound = true
+	player.combat.strike_started.connect(_on_strike_started)
+	player.combat.struck.connect(_on_struck)
+	player.combat.hurt.connect(_on_hurt)
+
+
+func _exit_tree() -> void:
+	_set_overlay(false)
+	if _combat_bound and player and player.combat:
+		player.combat.strike_started.disconnect(_on_strike_started)
+		player.combat.struck.disconnect(_on_struck)
+		player.combat.hurt.disconnect(_on_hurt)
+	_combat_bound = false
+
+
+func _on_strike_started(_move: StrikeMove) -> void:
+	_since_strike_start = 0.0
+
+
+## A blow of ours landed: Follow-through moves go off (only for blows of the
+## body, not for what a carrier reported as struck).
+func _on_struck(target: Object, _result: DamageModel.Result) -> void:
+	if _since_strike_start > STRIKE_WINDOW:
+		return
+	for i in _armed.size():
+		if _armed[i] and HatsuParts.trigger_of(moves()[i]) == &"after_strike":
+			_armed[i] = false
+			_go(i, 1.0, target as Node3D)
+
+
+## A blow landed on us: Riposte moves answer.
+func _on_hurt(_result: DamageModel.Result) -> void:
+	var attacker := _nearest_in_front()
+	for i in _armed.size():
+		if _armed[i] and HatsuParts.trigger_of(moves()[i]) == &"on_hit":
+			_armed[i] = false
+			_go(i, 1.0, attacker)
+
+
+## Whoever most likely struck us: the nearest strike target in front, close.
+func _nearest_in_front() -> Node3D:
+	var best: Node3D = null
+	var best_d := RIPOSTE_REACH
+	var forward := player.visual.global_basis.z if player.visual else Vector3.FORWARD
+	for node in get_tree().get_nodes_in_group(&"strike_target"):
+		var body := node as Node3D
+		if body == null or body == player:
+			continue
+		var to := body.global_position - player.global_position
+		to.y = 0.0
+		var d := to.length()
+		if d < best_d and (d < 1.0 or to.normalized().dot(forward) > -0.2):
+			best = body
+			best_d = d
+	return best
+
+
+# --- In --------------------------------------------------------------------------------
+
+func on_concealment_changed() -> void:
+	super()
+	for c: Variant in _carriers:
+		if is_instance_valid(c):
+			(c as HatsuCarrier).concealment = concealment
+			(c as HatsuCarrier).on_concealment_changed()
+
+
+## Only the gather on the hands is this node's own to fade; every carrier
+## hides itself (and joins "in_hidden" for Gyo).
+func _apply_visibility(v: float) -> void:
+	if is_instance_valid(_gather):
+		fade_tree(_gather, v)
+
+
+# --- The gather on the hands, and the pose ------------------------------------------
+
+func _step_look(delta: float) -> void:
+	var gathering := _charging or _puff_left > 0.0 or _any_armed()
+	_puff_left = maxf(0.0, _puff_left - delta)
+	_w_charge = lerpf(_w_charge, 1.0 if _charging else 0.0, 1.0 - exp(-(9.0 if _charging else 12.0) * delta))
+	if _charging:
+		_set_overlay(true)
+	elif _overlay_on and _w_charge < 0.01:
+		_set_overlay(false)
+	if player.remote and not gathering:
+		_show_gather(false)
+		return
+	if not gathering and not is_instance_valid(_gather):
+		return
+	_show_gather(gathering)
+	if not is_instance_valid(_gather):
+		return
+	var hands := _hand_points()
+	var c := _charge if _charging else 0.0
+	var armed := 0.35 if _any_armed() else 0.0
+	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.012)
+	for side in 2:
+		var wisp := _gather_wisps[side]
+		wisp.global_position = hands[side]
+		var glow := _gather_glows[side]
+		glow.global_position = hands[side]
+		var size := 0.1 + 0.3 * c + 0.08 * armed + (0.07 * pulse if c >= 1.0 else 0.0)
+		glow.scale = Vector3.ONE * size
+		var pm := wisp.process_material as ParticleProcessMaterial
+		pm.emission_sphere_radius = lerpf(0.32, 0.14, c)
+		pm.radial_accel_min = -lerpf(1.2, 3.5, c)
+		pm.radial_accel_max = -lerpf(1.8, 5.0, c)
+		wisp.amount_ratio = clampf(0.35 + c * 0.65 + (1.0 if _puff_left > 0.0 else 0.0) + armed, 0.0, 1.0)
+	_gather_glow_mat.set_shader_parameter("strength", clampf(0.25 + 0.75 * c + armed, 0.0, 1.0) * visibility())
+	_gather_glow_mat.set_shader_parameter("roil", 0.3 + 0.5 * c)
+
+
+func _any_armed() -> bool:
+	for armed in _armed:
+		if armed:
+			return true
+	return false
+
+
+func _show_gather(on: bool) -> void:
+	if not on:
+		if is_instance_valid(_gather):
+			for wisp in _gather_wisps:
+				wisp.emitting = false
+			for glow in _gather_glows:
+				glow.visible = false
+		return
+	if not is_instance_valid(_gather):
+		_build_gather()
+	for wisp in _gather_wisps:
+		wisp.emitting = true
+	for glow in _gather_glows:
+		glow.visible = true
+
+
+func _build_gather() -> void:
+	_gather = Node3D.new()
+	_gather.name = "Gather"
+	_gather.top_level = true
+	add_child(_gather)
+	_gather_wisps.clear()
+	_gather_glows.clear()
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
+	pm.emission_sphere_radius = 0.3
+	pm.direction = Vector3.UP
+	pm.spread = 180.0
+	pm.initial_velocity_min = 0.0
+	pm.initial_velocity_max = 0.1
+	pm.gravity = Vector3(0.0, 0.25, 0.0)
+	pm.radial_accel_min = -1.8
+	pm.radial_accel_max = -1.2
+	pm.damping_min = 0.8
+	pm.damping_max = 1.6
+	pm.scale_min = 0.5
+	pm.scale_max = 1.1
+	pm.scale_curve = _curve([Vector2(0, 0.6), Vector2(0.4, 1.0), Vector2(1, 0.15)])
+	pm.color_ramp = _fade_ramp()
+	pm.turbulence_enabled = true
+	pm.turbulence_noise_strength = 1.2
+	pm.turbulence_noise_scale = 2.0
+	pm.turbulence_influence_min = 0.05
+	pm.turbulence_influence_max = 0.15
+	var wisp_mat := ShaderMaterial.new()
+	wisp_mat.shader = WISP_SHADER
+	wisp_mat.set_shader_parameter("energy", 1.6)
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * 0.13
+	quad.material = wisp_mat
+	_gather_glow_mat = ShaderMaterial.new()
+	_gather_glow_mat.shader = GLOW_SHADER
+	_gather_glow_mat.set_shader_parameter("energy", 3.0)
+	_gather_glow_mat.set_shader_parameter("core", 0.16)
+	_gather_glow_mat.set_shader_parameter("halo", 0.45)
+	_gather_glow_mat.set_shader_parameter("pull", 0.7)
+	var glow_quad := QuadMesh.new()
+	glow_quad.size = Vector2.ONE
+	glow_quad.material = _gather_glow_mat
+	for side in 2:
+		var wisp := GPUParticles3D.new()
+		wisp.amount = 56
+		wisp.lifetime = 0.55
+		wisp.randomness = 0.4
+		wisp.local_coords = false
+		wisp.process_material = pm.duplicate() if side == 1 else pm
+		wisp.draw_pass_1 = quad
+		wisp.visibility_aabb = AABB(Vector3(-2, -2, -2), Vector3(4, 4, 4))
+		wisp.emitting = false
+		_gather.add_child(wisp)
+		_gather_wisps.append(wisp)
+		var glow := MeshInstance3D.new()
+		glow.mesh = glow_quad
+		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		glow.visible = false
+		_gather.add_child(glow)
+		_gather_glows.append(glow)
+	if concealment > 0.0:
+		fade_tree(_gather, visibility())
+
+
+## World positions of the two hands (in front of the chest without a skeleton).
+func _hand_points() -> Array[Vector3]:
+	var fallback := player.global_position + Vector3.UP * 1.1
+	var side := player.visual.global_basis.x if player.visual else Vector3.RIGHT
+	var out: Array[Vector3] = [fallback + side * 0.25, fallback - side * 0.25]
+	var pose: ProceduralPose = player.animator.pose if player.animator else null
+	if pose == null or not pose.fists_ready:
+		return out
+	var skeleton := pose.get_skeleton()
+	if skeleton == null:
+		return out
+	var xf := skeleton.get_global_transform_interpolated()
+	out[0] = xf * pose.fists[0]
+	out[1] = xf * pose.fists[1]
+	return out
+
+
+func _face_aim() -> void:
+	var camera := get_viewport().get_camera_3d()
+	if camera == null or player.remote:
+		return
+	var look := -camera.global_basis.z
+	player.aim_yaw = atan2(look.x, look.z)
+
+
+func _set_overlay(on: bool) -> void:
+	if on == _overlay_on or player == null or player.animator == null or player.animator.pose == null:
+		return
+	_overlay_on = on
+	if on:
+		player.animator.pose.add_overlay(_overlay)
+	else:
+		player.animator.pose.remove_overlay(_overlay)
+
+
+## Gathering: the body sinks over its centre, elbows open, forearms level at
+## the navel with the palms turned down as if pressing the aura into a
+## shape; as it fills the shoulders rise and the hands quiver with it.
+## Skeleton space: +X the character's left, +Y up, +Z forward.
+func _pose_layer(pose: ProceduralPose, _delta: float) -> void:
+	var w := _w_charge
+	if w < 0.001:
+		return
+	var c := _charge
+	var quiver := sin(Time.get_ticks_msec() * 0.047) * 1.6 * c * c * w
+	pose.add_rotation("Spine", Vector3.RIGHT, 6.0 * w)
+	pose.add_rotation("Spine2", Vector3.RIGHT, -3.0 * w - 4.0 * c * w)
+	pose.add_rotation("Neck", Vector3.RIGHT, 8.0 * w - 3.0 * c * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Shoulder", Vector3.BACK, (-4.0 - 5.0 * c) * s * w)
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -22.0 * w)
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, (30.0 + 6.0 * c) * s * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, (-72.0 + quiver) * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.UP, -38.0 * s * w)
+		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, (24.0 + quiver * 2.0) * w)
+	pose.add_crouch((8.0 + 5.0 * c) * w)
+
+
+static func _fade_ramp() -> GradientTexture1D:
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(1, 1, 1, 0))
+	gradient.set_color(1, Color(1, 1, 1, 0))
+	gradient.add_point(0.25, Color(1, 1, 1, 0.9))
+	gradient.add_point(0.7, Color(1, 1, 1, 0.5))
+	var texture := GradientTexture1D.new()
+	texture.gradient = gradient
+	return texture
+
+
+static func _curve(points: Array) -> CurveTexture:
+	var curve := Curve.new()
+	for p: Vector2 in points:
+		curve.add_point(p)
+	var texture := CurveTexture.new()
+	texture.curve = curve
+	return texture
+
+
+# --- The move's name, shown on a switch -----------------------------------------
+
+func _show_banner() -> void:
+	if player == null or player.remote or not is_inside_tree():
+		return
+	if not is_instance_valid(_banner):
+		var layer := CanvasLayer.new()
+		layer.name = "MoveBanner"
+		layer.layer = 6
+		add_child(layer)
+		_banner = _MoveBanner.new()
+		layer.add_child(_banner)
+	var move := current_move()
+	_banner.show_move(HatsuParts.move_name(move), HatsuParts.effects_title(move),
+		HatsuParts.part_name(HatsuParts.KIND_CARRIER, HatsuParts.carrier_of(move)), move_index, move_count())
+
+
+## A quiet line low on the screen: the move's name drawn out from a brush
+## stroke, small pips for which of the moves it is, the parts beneath.
+class _MoveBanner extends Control:
+	var _name := ""
+	var _detail := ""
+	var _index := 0
+	var _count := 1
+	var _age := INF
+
+	func _init() -> void:
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func show_move(move_name: String, effects: String, carrier: String, index: int, count: int) -> void:
+		_name = move_name
+		_detail = "%s  ·  %s" % [carrier, effects] if not effects.is_empty() else carrier
+		_index = index
+		_count = count
+		_age = 0.0
+		queue_redraw()
+
+	func _process(delta: float) -> void:
+		if _age > BANNER_TIME:
+			return
+		_age += delta
+		queue_redraw()
+
+	func _draw() -> void:
+		if _age > BANNER_TIME:
+			return
+		var fade_in := smoothstep(0.0, 0.14, _age)
+		var fade_out := 1.0 - smoothstep(BANNER_TIME - 0.5, BANNER_TIME, _age)
+		var a := fade_in * fade_out
+		if a <= 0.001:
+			return
+		var font := get_theme_default_font()
+		var view := get_viewport_rect().size
+		var centre := Vector2(view.x * 0.5, view.y * 0.23 - 6.0 * smoothstep(0.0, 0.3, _age))
+		# A soft dark band behind it all, so it reads over sky and snow alike.
+		var band_h := 74.0
+		for k in 8:
+			var u := float(k) / 7.0
+			var half := lerpf(260.0, 120.0, u)
+			draw_rect(Rect2(centre.x - half, centre.y - 46.0, half * 2.0, band_h), Color(0, 0, 0, 0.035 * a))
+		# The stroke: drawn out from the middle, thick in the centre, thinning
+		# to the ends, with a dry-brush second pass.
+		var reach := 150.0 * (1.0 - pow(1.0 - smoothstep(0.0, 0.32, _age), 3.0))
+		var y := centre.y + 10.0
+		var steps := 24
+		for i in steps:
+			var u0 := float(i) / steps
+			var u1 := float(i + 1) / steps
+			var x0 := lerpf(-reach, reach, u0)
+			var x1 := lerpf(-reach, reach, u1)
+			var thick := 2.6 * (1.0 - absf(u0 * 2.0 - 1.0)) + 0.4
+			draw_line(Vector2(centre.x + x0, y), Vector2(centre.x + x1, y), Color(1, 1, 1, 0.55 * a), thick, true)
+			draw_line(Vector2(centre.x + x0, y + 2.5), Vector2(centre.x + x1, y + 2.5), Color(1, 1, 1, 0.16 * a * (1.0 - absf(u0 * 2.0 - 1.0))), 1.0, true)
+		# The name, letter-spaced, settling as it appears.
+		var size := 26
+		var spacing := lerpf(6.0, 2.5, smoothstep(0.0, 0.4, _age))
+		var width := 0.0
+		for ch in _name:
+			width += font.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + spacing
+		width -= spacing
+		var x := centre.x - width * 0.5
+		for ch in _name:
+			draw_string(font, Vector2(x + 1.5, centre.y + 1.5), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(0, 0, 0, 0.45 * a))
+			draw_string(font, Vector2(x, centre.y), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1, 1, 1, 0.95 * a))
+			x += font.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + spacing
+		# Which move: small diamonds above the name.
+		if _count > 1:
+			var gap := 16.0
+			var left := centre.x - gap * (_count - 1) * 0.5
+			for i in _count:
+				var p := Vector2(left + gap * i, centre.y - size - 6.0)
+				var r := 4.0 if i == _index else 2.6
+				var points := PackedVector2Array([p + Vector2(0, -r), p + Vector2(r, 0), p + Vector2(0, r), p + Vector2(-r, 0)])
+				draw_colored_polygon(points, Color(1, 1, 1, (0.95 if i == _index else 0.35) * a))
+		# The parts, small and grey.
+		var detail_size := 13
+		var dw := font.get_string_size(_detail, HORIZONTAL_ALIGNMENT_LEFT, -1, detail_size).x
+		draw_string(font, Vector2(centre.x - dw * 0.5, y + 20.0), _detail, HORIZONTAL_ALIGNMENT_LEFT, -1, detail_size,
+			Color(0.82, 0.86, 0.9, 0.7 * a))
