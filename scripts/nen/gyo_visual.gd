@@ -4,7 +4,8 @@ extends Node3D
 ## - Two small, very bright points just in front of the eyes.
 ## - A streak behind each eye that trails when the head moves or turns (a
 ##   ribbon through the eye's recent positions), gone when the head is still.
-## - A thin flicker of wisps lifting off the eyes.
+## - A thin flicker of aura licking up off the eyes (soft streaks, the same
+##   as the shroud's licks), and the points themselves burn a little upward.
 ## The faint denser shroud on the head comes from AuraVisual (gyo_head_boost).
 ## A novice's Gyo (stats.gyo_clarity below 1) burns dimmer and gutters like a
 ## candle; a master's is steady and bright.
@@ -157,6 +158,7 @@ func _build() -> void:
 	_glow_material.set_shader_parameter("roil", 0.25)
 	_glow_material.set_shader_parameter("roil_speed", 4.0)
 	_glow_material.set_shader_parameter("pull", 0.02)
+	_glow_material.set_shader_parameter("lift", 0.3)
 	_glow_material.set_shader_parameter("noise_tex", visual.noise)
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE
@@ -196,11 +198,12 @@ func _build() -> void:
 	process.gravity = Vector3(0, 0.35, 0)
 	process.damping_min = 0.5
 	process.damping_max = 1.0
-	process.scale_min = 0.5
+	process.particle_flag_align_y = true
+	process.scale_min = 0.6
 	process.scale_max = 1.0
-	process.scale_curve = AuraVisual.curve_texture([Vector2(0, 1.0), Vector2(1, 0.2)])
-	process.color = Color(color, 0.7)
-	process.color_ramp = AuraVisual.fade_ramp()
+	process.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.7), Vector2(0.3, 1.0), Vector2(1, 0.5)])
+	process.color = Color(color, 0.6)
+	process.color_ramp = AuraVisual.lick_ramp()
 	_wisps = GPUParticles3D.new()
 	_wisps.amount = 14
 	_wisps.lifetime = 0.45
@@ -208,7 +211,7 @@ func _build() -> void:
 	_wisps.emitting = false
 	_wisps.local_coords = false
 	_wisps.process_material = process
-	_wisps.draw_pass_1 = AuraVisual.particle_quad(0.035, 2.4)
+	_wisps.draw_pass_1 = AuraVisual.lick_quad(Vector2(0.018, 0.09), 2.4)
 	_wisps.visibility_aabb = AABB(Vector3(-1, -1, -1), Vector3(2, 2, 2))
 	_wisps.top_level = true
 	add_child(_wisps)

@@ -25,5 +25,5 @@ void fragment() {
 	float smoke = smoothstep(0.3, 0.85, a * 0.55 + b * 0.45);
 	float rim = pow(1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0), 1.4);
 	ALBEDO = tint * energy;
-	ALPHA = clamp(haze * smoke * (0.3 + 0.7 * rim), 0.0, 1.0);
+	ALPHA *= clamp(haze * smoke * (0.3 + 0.7 * rim), 0.0, 1.0);
 }

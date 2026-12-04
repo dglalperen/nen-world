@@ -25,6 +25,8 @@ var _join_port: LineEdit
 var _host_button: Button
 var _join_button: Button
 var _leave_button: Button
+var _pvp: CheckBox
+var _pvp_note: Label
 var _status: Label
 var _people: Label
 var _gate: Label
@@ -44,6 +46,15 @@ func _ready() -> void:
 	_host_port = _field("Port", str(Net.last_port), 5)
 	_host_button = _button("Host", _on_host)
 	_row("Port", _host_port, _host_button, false)
+	_pvp = CheckBox.new()
+	_pvp.text = "Sparring between players"
+	_pvp.button_pressed = Net.pvp
+	_pvp.tooltip_text = "Blows and Hatsu reach other players. Each player's own aura and guard decide what lands; at zero health they yield, then stand."
+	_pvp.toggled.connect(func(on: bool) -> void: Net.set_pvp(on))
+	add_child(_pvp)
+	_pvp_note = _text("", 12, COLOR_DIM)
+	_pvp_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(_pvp_note)
 	add_child(_text("Join a friend", 15, COLOR_AURA))
 	_address = _field("IP address", Net.last_ip, 64)
 	_row("Address", _address)
@@ -59,6 +70,7 @@ func _ready() -> void:
 	add_child(_people)
 	Net.state_changed.connect(func(_s: int) -> void: refresh())
 	Net.roster_changed.connect(refresh)
+	Net.rules_changed.connect(refresh)
 	Net.notice.connect(func(text: String) -> void: _status.text = text)
 	refresh()
 
@@ -84,6 +96,10 @@ func refresh() -> void:
 	_host_button.disabled = not allowed or busy
 	_join_button.disabled = not allowed or busy
 	_leave_button.visible = busy
+	_pvp.set_pressed_no_signal(Net.pvp)
+	_pvp.disabled = not allowed or (busy and not Net.is_host)
+	_pvp_note.text = ("Set by the host." if busy and not Net.is_host
+		else "Blows and Hatsu reach other players; at zero health a player yields.")
 	var lines := PackedStringArray()
 	if Net.state == Net.State.HOSTING:
 		var addresses := Net.local_addresses()

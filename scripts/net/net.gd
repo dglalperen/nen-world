@@ -5,10 +5,18 @@ extends Node
 ## One player hosts (a port), up to three join (IP + port). Every player keeps
 ## full control of their own body: each sends snapshots of themselves
 ## (NetSnapshot, 30 Hz, unreliable-ordered) and reliable time-stamped events
-## (Ren burst, strike, Ko release, Ken giving out); the host relays them to
-## the others. Everyone else is a puppet (RemotePlayer) played back ~100 ms in
-## the past. A co-op / sparring sandbox, not a competitive game: nothing is
-## validated beyond the protocol version.
+## (Ren burst, strike, Ko release, Ken giving out, Hatsu use); the host
+## relays them to the others. Everyone else is a puppet (RemotePlayer) played
+## back ~100 ms in the past. A co-op / sparring sandbox, not a competitive
+## game: nothing is validated beyond the protocol version.
+##
+## Sparring between players (host setting `pvp`, on by default): blows and
+## Hatsu reach other players. The attacker's machine finds the hit, the
+## defender's machine resolves it against the real aura and guard, everyone
+## sees the result (NetPvp). Hatsu: designs travel in the profile, use is
+## replayed on puppets, contacts are decided by the caster and applied by the
+## one they reach, lasting effects are mirrored (NetHatsu). Training dummies
+## and loose props are the host's; clients show them (NetWorld).
 ##
 ## Free training only: the apprenticeship is single-player, so starting one
 ## ends the session (Progress.replaced) and the entry points refuse while
@@ -17,7 +25,11 @@ extends Node
 ## Protocol (PROTOCOL): client -> host `_hello(protocol, name)`; host -> all
 ## `_roster({id: name})` on every join and leave (or `_refuse(reason)`); every
 ## peer -> all `_snapshot(bytes)`, `_event(kind, time_ms, data)` and
-## `_profile({name, type, stats})` (on join and whenever stats change).
+## `_profile({name, stats, design, design_key, hatsu_category})` (on join and
+## whenever they change). Protocol 2 adds: host -> all `_rules({pvp})`;
+## `_hit` / `_hit_result` (NetPvp); `_effect`, `_compel`, `_fx` (NetHatsu);
+## `_world`, `_dummy_hit`, `_dummy_struck`, `_dummy_spar`, `_prop_push`
+## (NetWorld); `_notice_all(text)`.
 ##
 ## Offline costs nothing: no processing until a session starts.
 
@@ -29,17 +41,20 @@ signal peer_left(id: int, player_name: String)
 signal notice(text: String)
 ## Test synchronisation (autotest suites): `label` sent by peer `id`.
 signal marker_received(id: int, label: String)
+## The host's rules changed (sparring between players on or off).
+signal rules_changed
 
 enum State { OFFLINE, HOSTING, CONNECTING, CONNECTED }
 
-const PROTOCOL := 1
+const PROTOCOL := 2
 const DEFAULT_PORT := 24680
 const MAX_PLAYERS := 4
 const SNAPSHOT_HZ := 30.0
 const CONFIG_PATH := "user://net.cfg"
 const NAME_LENGTH := 20
 const HELLO_TIMEOUT := 6.0
-## ENet channels (in the @rpc lines): 1 snapshots, 2 everything reliable.
+## ENet channels (in the @rpc lines): 1 snapshots and the world, 2 everything
+## reliable, 3 steering (compel).
 
 var state := State.OFFLINE
 var player_name := ""
@@ -58,6 +73,16 @@ var bytes_up := 0
 var bytes_down := 0
 ## Snapshot payload size (bytes) of the last one sent.
 var snapshot_size := 0
+## Sparring between players: blows and Hatsu reach other players. The host
+## decides (set_pvp); everyone follows its `_rules`.
+var pvp := true
+## The session's helpers (made by _begin, dropped by leave).
+var pvp_link: NetPvp
+var hatsu_link: NetHatsu
+var world: NetWorld
+## Reliable events sent in the last second (bandwidth log).
+var _events_sent := 0
+var _events_second := 0
 
 var _peer: ENetMultiplayerPeer
 var _local: Player
@@ -176,6 +201,7 @@ func leave(silent := false) -> void:
 		_peer = null
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	state = State.OFFLINE
+	_uninstall()
 	set_physics_process(false)
 	set_process(false)
 	if _container and is_instance_valid(_container):
@@ -192,9 +218,31 @@ func _begin(new_state: State) -> void:
 	_seq = 0
 	_placed = not place_on_join or new_state == State.HOSTING
 	_ensure_hud()
+	_install()
 	set_physics_process(true)
 	set_process(true)
 	state_changed.emit(state)
+
+
+## The helpers and their hooks into combat, Hatsu and the dummies.
+func _install() -> void:
+	if pvp_link == null:
+		pvp_link = NetPvp.new()
+		hatsu_link = NetHatsu.new()
+		world = NetWorld.new()
+	pvp_link.install()
+	hatsu_link.install()
+	world.install()
+
+
+func _uninstall() -> void:
+	if pvp_link:
+		pvp_link.uninstall()
+		hatsu_link.uninstall()
+		world.uninstall()
+	pvp_link = null
+	hatsu_link = null
+	world = null
 
 
 ## The clock snapshots and events are stamped with, and remote playback runs
@@ -302,7 +350,7 @@ func _hello(protocol: int, name_: String) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	_waiting_hello.erase(id)
 	if protocol != PROTOCOL:
-		_refuse.rpc_id(id, "Version mismatch (host %d, you %d)" % [PROTOCOL, protocol])
+		_refuse.rpc_id(id, "Different game versions: this valley speaks network version %d, your game %d. Update both to the same version." % [PROTOCOL, protocol])
 		_kick_later(id)
 		return
 	if roster.size() >= MAX_PLAYERS:
@@ -365,6 +413,169 @@ func _marker(label: String) -> void:
 	marker_received.emit(multiplayer.get_remote_sender_id(), label)
 
 
+@rpc("authority", "call_remote", "reliable", 2)
+func _rules(rules: Dictionary) -> void:
+	_apply_rules(bool(rules.get("pvp", true)))
+
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _notice_all(text: String) -> void:
+	var clean := ""
+	for c in text.substr(0, 80):
+		if c.unicode_at(0) >= 32:
+			clean += c
+	notice.emit(clean)
+
+
+# Blows between players (NetPvp) ------------------------------------------------------
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _hit(attacker_type: int, attacker_id: int, data: PackedByteArray, caption: String) -> void:
+	if pvp_link and _sender_may_be(attacker_type, attacker_id):
+		pvp_link.on_hit(attacker_type, attacker_id, data, caption)
+
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _hit_result(attacker_type: int, attacker_id: int, data: PackedByteArray, caption: String) -> void:
+	if pvp_link:
+		pvp_link.on_hit_result(multiplayer.get_remote_sender_id(), attacker_type, attacker_id, data, caption)
+
+
+# Hatsu between players (NetHatsu) ------------------------------------------------------
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _effect(target_type: int, target_id: int, data: PackedByteArray) -> void:
+	if hatsu_link:
+		hatsu_link.on_effect(multiplayer.get_remote_sender_id(), target_type, target_id, data)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered", 3)
+func _compel(target_type: int, target_id: int, direction: Vector3, strength: float, hold: float) -> void:
+	if hatsu_link:
+		hatsu_link.on_compel(multiplayer.get_remote_sender_id(), target_type, target_id, direction, strength, hold)
+
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _fx(target_type: int, target_id: int, effect: StringName, strength: float, left: float,
+		source_type: int, source_id: int, tint: Color) -> void:
+	if hatsu_link:
+		hatsu_link.on_fx(multiplayer.get_remote_sender_id(), target_type, target_id, effect, strength, left,
+			source_type, source_id, tint)
+
+
+# The shared world (NetWorld) ------------------------------------------------------------
+
+@rpc("authority", "call_remote", "unreliable_ordered", 1)
+func _world(data: PackedByteArray) -> void:
+	if world:
+		world.on_state(data)
+
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _dummy_hit(index: int, region: int, data: PackedByteArray, caption: String) -> void:
+	if world and is_host:
+		world.on_dummy_hit(multiplayer.get_remote_sender_id(), index, region, data, caption)
+
+
+@rpc("authority", "call_remote", "reliable", 2)
+func _dummy_struck(index: int, hit_data: PackedByteArray, result_data: PackedByteArray, caption: String) -> void:
+	if world:
+		world.on_dummy_struck(index, hit_data, result_data, caption)
+
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _dummy_spar(index: int, on: bool) -> void:
+	if world and is_host:
+		world.on_dummy_spar(multiplayer.get_remote_sender_id(), index, on)
+
+
+@rpc("any_peer", "call_remote", "reliable", 2)
+func _prop_push(index: int, impulse: Vector3, point: Vector3) -> void:
+	if world and is_host:
+		world.on_prop_push(index, impulse, point)
+
+
+## A blow from a player must come from that player; dummies only from the host.
+func _sender_may_be(kind: int, id: int) -> bool:
+	var sender := multiplayer.get_remote_sender_id()
+	match kind:
+		NetRef.PLAYER: return id == sender
+		NetRef.DUMMY: return sender == 1
+	return false
+
+
+# --- Rules, names of bodies ------------------------------------------------------------
+
+## Host: turns sparring between players on or off for everyone.
+func set_pvp(on: bool) -> void:
+	if state != State.OFFLINE and not is_host:
+		return
+	_apply_rules(on)
+	if is_host and roster.size() > 1:
+		_rules.rpc({"pvp": pvp})
+
+
+func _apply_rules(on: bool) -> void:
+	var changed := on != pvp
+	pvp = on
+	for id: int in avatars:
+		var avatar: RemotePlayer = avatars[id]
+		if avatar and avatar.hurtbox:
+			avatar.hurtbox.set_enabled(pvp)
+	if changed:
+		if state != State.OFFLINE:
+			notice.emit("Sparring between players is %s" % ("on" if pvp else "off"))
+		rules_changed.emit()
+
+
+## The local player (null until there is one).
+func local_player() -> Player:
+	return _local if _bind_local() else null
+
+
+## How the network names `node` (NetRef): [kind, id].
+func ref_of(node: Node) -> Array:
+	if node == null or not is_instance_valid(node):
+		return [NetRef.NONE, 0]
+	if node == _local:
+		return [NetRef.PLAYER, my_id()]
+	if node is NetHurtbox:
+		return [NetRef.PLAYER, (node as NetHurtbox).peer_id]
+	if node is Player and (node as Player).remote:
+		var driver := node.get_node_or_null(^"Net") as RemotePlayer
+		return [NetRef.PLAYER, driver.peer_id] if driver else [NetRef.NONE, 0]
+	if world:
+		var index := world.index_of_dummy(node)
+		if index >= 0:
+			return [NetRef.DUMMY, index]
+		index = world.index_of_prop(node)
+		if index >= 0:
+			return [NetRef.PROP, index]
+	return [NetRef.NONE, 0]
+
+
+## The body `kind`/`id` names here (null if none): our own player, another's
+## puppet, a dummy, a prop.
+func node_of(kind: int, id: int) -> Node3D:
+	match kind:
+		NetRef.PLAYER:
+			if id == my_id():
+				return local_player()
+			var avatar: RemotePlayer = avatars.get(id)
+			return avatar.player if avatar and is_instance_valid(avatar.player) else null
+		NetRef.DUMMY:
+			return world.dummy(id) if world else null
+		NetRef.PROP:
+			return world.prop(id) if world else null
+	return null
+
+
+## Tells everyone else a short line (their toast).
+func send_notice(text: String) -> void:
+	if online and roster.size() > 1:
+		_notice_all.rpc(text)
+
+
 # --- Roster and avatars --------------------------------------------------------------
 
 func _apply_roster(old: Dictionary, now: Dictionary) -> void:
@@ -375,6 +586,8 @@ func _apply_roster(old: Dictionary, now: Dictionary) -> void:
 		if not avatars.has(id):
 			_spawn(id, now[id])
 			_profile.rpc_id(id, _my_profile())
+			if is_host:
+				_rules.rpc_id(id, {"pvp": pvp})
 			if old.has(me) or is_host:
 				notice.emit("%s joined" % now[id])
 			peer_joined.emit(id, now[id])
@@ -440,11 +653,15 @@ func _fits(feet: Vector3) -> bool:
 
 # --- Sending ----------------------------------------------------------------------------
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	_tick_clock = clock_ms()
 	_tick_real_ms = Time.get_ticks_usec() / 1000.0
 	if not online:
 		return
+	if world:
+		world.tick(delta)
+	if hatsu_link and roster.size() > 1 and _bind_local():
+		hatsu_link.poll_classic(_local.nen)
 	var every := maxi(1, roundi(Engine.physics_ticks_per_second / SNAPSHOT_HZ))
 	if roster.size() > 1 and Engine.get_physics_frames() % every == 0 and _bind_local():
 		var now := clock_ms()
@@ -467,10 +684,13 @@ func _process(delta: float) -> void:
 		_second = 0.0
 		bytes_up = int(_peer.host.pop_statistic(ENetConnection.HOST_TOTAL_SENT_DATA))
 		bytes_down = int(_peer.host.pop_statistic(ENetConnection.HOST_TOTAL_RECEIVED_DATA))
+		_events_second = _events_sent
 		if verbose and online:
-			print("[net] id=%d peers=%d up=%d B/s down=%d B/s snapshots=%d/s (%d B)" % [
-				my_id(), roster.size(), bytes_up, bytes_down, _sent_snapshots, snapshot_size])
+			print("[net] id=%d peers=%d up=%d B/s down=%d B/s snapshots=%d/s (%d B) events=%d/s world=%d B%s" % [
+				my_id(), roster.size(), bytes_up, bytes_down, _sent_snapshots, snapshot_size, _events_second,
+				world.last_size if world else 0, "" if pvp else " pvp=off"])
 		_sent_snapshots = 0
+		_events_sent = 0
 
 
 ## Finds the local player and listens to the moments worth sending.
@@ -487,6 +707,8 @@ func _bind_local() -> bool:
 	nen.flow.ko_spent.connect(_on_local_ko_spent)
 	nen.stats_changed.connect(_send_profile)
 	nen.type_changed.connect(_on_local_type_changed)
+	nen.hatsu_changed.connect(_on_local_hatsu_changed)
+	nen.design_changed.connect(_on_local_design_changed)
 	_local.combat.strike_started.connect(_on_local_strike)
 	_send_profile()
 	return true
@@ -497,16 +719,23 @@ func _unbind_local() -> void:
 		var nen := _local.nen
 		for pair: Array in [[nen.ren_burst, _on_local_ren_burst], [nen.ken_broke, _on_local_ken_broke],
 				[nen.flow.ko_spent, _on_local_ko_spent], [nen.stats_changed, _send_profile],
-				[nen.type_changed, _on_local_type_changed], [_local.combat.strike_started, _on_local_strike]]:
+				[nen.type_changed, _on_local_type_changed], [_local.combat.strike_started, _on_local_strike],
+				[nen.hatsu_changed, _on_local_hatsu_changed], [nen.design_changed, _on_local_design_changed]]:
 			var sig: Signal = pair[0]
 			if sig.is_connected(pair[1]):
 				sig.disconnect(pair[1])
 	_local = null
 
 
-func _send_event(kind: int, data: Array) -> void:
+## Sends a reliable event stamped with our clock (RemotePlayer.Event).
+func send_event(kind: int, data: Array) -> void:
 	if online and roster.size() > 1:
 		_event.rpc(kind, clock_ms(), data)
+		_events_sent += 1
+
+
+func _send_event(kind: int, data: Array) -> void:
+	send_event(kind, data)
 
 
 func _on_local_ren_burst(strength: float) -> void:
@@ -529,6 +758,16 @@ func _on_local_type_changed(_type: int) -> void:
 	_send_profile()
 
 
+func _on_local_hatsu_changed(technique: HatsuTechnique) -> void:
+	_send_profile()
+	if hatsu_link:
+		hatsu_link.bind_technique(technique)
+
+
+func _on_local_design_changed(_design: HatsuDesign) -> void:
+	_send_profile()
+
+
 func _send_profile() -> void:
 	if online and roster.size() > 1:
 		_profile.rpc(_my_profile())
@@ -543,6 +782,8 @@ func _my_profile() -> Dictionary:
 			if property.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
 				stats[property.name] = source.get(property.name)
 		profile["stats"] = stats
+		if hatsu_link:
+			hatsu_link.add_to_profile(profile, _local.nen)
 	return profile
 
 

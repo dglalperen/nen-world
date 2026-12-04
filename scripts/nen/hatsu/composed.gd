@@ -41,6 +41,16 @@ signal move_changed(index: int, move: Dictionary)
 signal move_fired(index: int)
 ## A carrier reached something; the effects have been applied.
 signal contact_made(contact: HatsuContact, index: int)
+## Multiplayer (scripts/net/net_hatsu.gd): a use the owner's puppets replay
+## with remote_drive(). `kind`: &"press", &"release" (amount = charge),
+## &"go" (a carrier set off: amount, trigger target), &"select", &"cancel".
+signal net_used(kind: StringName, index: int, amount: float, target: Node3D)
+
+## Multiplayer hook (set by scripts/net/net_hatsu.gd): called for every
+## contact before its effects apply; returning true takes it over (a puppet's
+## carriers only show, a contact on another player is applied on their
+## machine). Unset offline.
+static var net_contact_hook: Callable
 
 ## Seconds between a tap's release and the next press that make a double tap.
 const DOUBLE_TAP := 0.3
@@ -331,6 +341,7 @@ func select_move(index: int) -> void:
 	if player and not player.remote:
 		NenSfx.play(&"ryu_whoosh", player, -4.0, 1.25 + 0.08 * index)
 	move_changed.emit(index, current_move())
+	net_used.emit(&"select", index, 0.0, null) # Multiplayer (see net_used).
 
 
 func next_move() -> void:
@@ -433,6 +444,7 @@ func _press() -> void:
 		_say(missing_reason(i))
 		return
 	_pressed_move = i
+	net_used.emit(&"press", i, 0.0, null) # Multiplayer (see net_used).
 	match HatsuParts.trigger_of(move):
 		&"press":
 			c.potency = _potencies(i).get(&"carrier", 1.0)
@@ -483,6 +495,8 @@ func _hold(delta: float) -> void:
 
 
 func _release() -> void:
+	if _input_move >= 0 or _charging: # Multiplayer (see net_used).
+		net_used.emit(&"release", _input_move if _input_move >= 0 else _charge_move, _charge, null)
 	if _input_move >= 0:
 		var c := carrier_of_move(_input_move)
 		_input_move = -1
@@ -520,6 +534,7 @@ func _go(index: int, amount: float, trigger_target: Node3D) -> void:
 		c.set_meta(&"trigger_target", trigger_target)
 	elif c.has_meta(&"trigger_target"):
 		c.remove_meta(&"trigger_target")
+	net_used.emit(&"go", index, amount, trigger_target if is_instance_valid(trigger_target) else null) # Multiplayer.
 	c.begin(amount)
 	c.release()
 	move_fired.emit(index)
@@ -560,6 +575,7 @@ func tick(delta: float) -> void:
 
 
 func cancel() -> void:
+	net_used.emit(&"cancel", -1, 0.0, null) # Multiplayer (see net_used).
 	_input_move = -1
 	_charging = false
 	_charge = 0.0
@@ -636,6 +652,9 @@ func _on_contact(contact: HatsuContact, index: int) -> void:
 	if contact.move.is_empty():
 		contact.move = moves()[index]
 	var potencies := _potencies(index)
+	# Multiplayer (see net_contact_hook).
+	if net_contact_hook.is_valid() and net_contact_hook.call(self, contact, index, potencies):
+		return
 	contact = _redirect_swap(contact, potencies)
 	HatsuEffects.apply(contact, potencies)
 	var property := HatsuParts.property_of(contact.move)
@@ -761,6 +780,74 @@ func _nearest_in_front() -> Node3D:
 			best = body
 			best_d = d
 	return best
+
+
+# --- Multiplayer: a puppet replaying its owner's use --------------------------------
+
+## Replays a use the owner's composed Hatsu reported with net_used, on a
+## remote player's puppet (scripts/net/net_hatsu.gd). Skips vows, costs and
+## input gestures: the owner's machine already decided all that. Contacts of
+## the puppet's carriers only show (net_contact_hook). Call `_hold(delta)`
+## and `tick(delta)` every physics tick as well.
+func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = null) -> void:
+	if kind == &"cancel":
+		cancel()
+		return
+	if index < 0 or index >= move_count():
+		return
+	match kind:
+		&"select":
+			select_move(index)
+		&"press":
+			move_index = index
+			var c := _carrier(index)
+			if c == null:
+				return
+			match HatsuParts.trigger_of(moves()[index]):
+				&"press":
+					c.potency = _potencies(index).get(&"carrier", 1.0)
+					c.begin(1.0)
+					_input_move = index
+					move_fired.emit(index)
+				&"charge":
+					_charging = true
+					_charge = 0.0
+					_charge_move = index
+					_charge_full_noted = false
+				&"after_strike", &"on_hit":
+					_armed[index] = not _armed[index]
+					_puff_left = 0.3
+		&"release":
+			if _input_move == index:
+				_input_move = -1
+				var c := carrier_of_move(index)
+				if c:
+					c.release()
+			if _charging and _charge_move == index:
+				if amount < MIN_CHARGE:
+					_fizzle()
+				else:
+					_charging = false
+					_charge = 0.0
+					_charge_move = -1
+		&"go":
+			_armed[index] = false
+			_fuse[index] = -1.0
+			if _charging and _charge_move == index:
+				_charging = false
+				_charge = 0.0
+				_charge_move = -1
+			var c := _carrier(index)
+			if c == null:
+				return
+			c.potency = _potencies(index).get(&"carrier", 1.0) * lerpf(0.6, 1.0, amount)
+			if target and is_instance_valid(target):
+				c.set_meta(&"trigger_target", target)
+			elif c.has_meta(&"trigger_target"):
+				c.remove_meta(&"trigger_target")
+			c.begin(amount)
+			c.release()
+			move_fired.emit(index)
 
 
 # --- In --------------------------------------------------------------------------------

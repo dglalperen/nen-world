@@ -36,5 +36,5 @@ void fragment() {
 	float soft_rim = pow(1.0 - facing, 1.2);
 	float glow = rim * (0.6 + 0.6 * shimmer) + threads * 0.1 * soft_rim;
 	ALBEDO = tint * energy * glow * (surge + 1.6 * flash);
-	ALPHA = 1.0;
+	ALPHA *= 1.0;
 }

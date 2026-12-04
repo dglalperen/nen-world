@@ -68,6 +68,20 @@ class Profile:
 	var reach := 1.05
 	## Top footwork speed (m/s).
 	var speed := 1.6
+	## Chance a committed attack carries on into a combination, and how often
+	## a combination breaks its rhythm (a held half-beat before the next blow).
+	var combo_chance := 0.0
+	var broken_rhythm := 0.0
+	## How readily it reaches for its Hatsu when the moment is right (0 = never).
+	var hatsu_chance := 0.0
+	## Seconds it waits between Hatsu moves.
+	var hatsu_gap := 8.0
+	## Strongest hold (bind/compel strength) a Ren flare breaks (0 = can't).
+	var ren_break := 0.0
+	## Share of a compel's steering its own legs fight off.
+	var compel_resist := 0.15
+	## Turns habits it has seen against the opponent (0..1).
+	var adapts := 0.0
 
 
 static func progress_for(level: int) -> NenProgress:
@@ -111,4 +125,13 @@ static func profile(level: int) -> Profile:
 	out.gyo_hold = lerpf(2.0, 4.0, gyo)
 	out.max_health = roundf(lerpf(120.0, 220.0, quantity))
 	out.speed = lerpf(1.3, 2.1, control)
+	# Fighting sense that comes with the same training.
+	var tier := out.level
+	out.combo_chance = [0.0, 0.3, 0.5][tier]
+	out.broken_rhythm = [0.0, 0.15, 0.45][tier]
+	out.hatsu_chance = [0.0, 0.2, 0.32][tier]
+	out.hatsu_gap = [99.0, 7.0, 4.5][tier]
+	out.ren_break = [0.0, 0.7, 1.05][tier]
+	out.compel_resist = lerpf(0.12, 0.45, control)
+	out.adapts = [0.2, 0.6, 1.0][tier]
 	return out

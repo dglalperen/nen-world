@@ -163,8 +163,8 @@ func _tick(delta: float) -> void:
 
 func _step_hold(delta: float) -> void:
 	_left -= delta
-	var input := player.move_input
-	var wish := player.camera_relative(input)
+	var input: Vector2 = player.move_input
+	var wish: Vector3 = player.camera_relative(input)
 	wish.y = 0.0
 	_steer = wish.limit_length(1.0)
 	_resist = _aura_of(_target)
@@ -290,7 +290,7 @@ func _find_target() -> Node3D:
 			if fx and fx.is_marked_by(player):
 				candidates.append(body)
 	var camera := get_viewport().get_camera_3d()
-	var look := -camera.global_basis.z if camera else player.visual.global_basis.z
+	var look: Vector3 = -camera.global_basis.z if camera else player.visual.global_basis.z
 	var chest := player.global_position + Vector3.UP * 1.3
 	var best: Node3D = null
 	var best_score := INF
@@ -368,7 +368,7 @@ func _name_of(body: Node3D) -> String:
 
 ## Movement override while puppeteering: rooted, turned toward the body.
 func _stand(delta: float) -> void:
-	var p := player
+	var p: Player = player
 	var v := p.velocity
 	v.x = move_toward(v.x, 0.0, 30.0 * delta)
 	v.z = move_toward(v.z, 0.0, 30.0 * delta)
@@ -471,7 +471,7 @@ func _update_threads() -> void:
 		else:
 			# Nothing taken: the threads lash out along the aim and fall slack.
 			var camera := get_viewport().get_camera_3d()
-			var look := -camera.global_basis.z if camera else player.visual.global_basis.z
+			var look: Vector3 = -camera.global_basis.z if camera else player.visual.global_basis.z
 			end = _tips[i] + (look + Vector3.DOWN * 0.25 * float(i % 4)).normalized() * (3.0 + 0.3 * float(i))
 		if strain > 0.3 and _phase == Phase.HOLD:
 			end += Vector3(_rng.randf_range(-1, 1), _rng.randf_range(-1, 1), _rng.randf_range(-1, 1)) * 0.025 * strain

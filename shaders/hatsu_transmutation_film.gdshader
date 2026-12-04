@@ -28,5 +28,5 @@ void fragment() {
 	float evaporate = in_condense(haze, 1.0 - age * 0.9);
 	float alpha = (body * (0.16 + 0.2 * haze) + rim * 0.22) * evaporate;
 	ALBEDO = tint * energy;
-	ALPHA = clamp(alpha * COLOR.a, 0.0, 1.0);
+	ALPHA *= clamp(alpha * COLOR.a, 0.0, 1.0);
 }

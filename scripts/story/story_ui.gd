@@ -33,6 +33,21 @@ var _prompt_text := ""
 var _prompt_alpha := 0.0
 var _prompt_label: RichTextLabel
 
+## Trials: a marker on the apprentice where a blow is about to land. A ring
+## closes in on the spot as contact nears; the key that sends the aura
+## there sits beside it. null hides it.
+var strike_point: Variant = null
+var strike_label := ""
+var strike_key := ""
+## 0 at the start of the tell .. 1 at contact.
+var strike_progress := 0.0
+## The aura is already there (the ring firms up).
+var strike_covered := false
+var _strike_alpha := 0.0
+var _strike_shown_at := Vector2.ZERO
+## A short flash after contact: +1 covered, -1 missed.
+var _strike_result := 0.0
+
 var _flash := 0.0
 var _banner_time := -1.0
 var _banner := {}
@@ -101,6 +116,11 @@ func prompt(text: String) -> void:
 		_prompt_label.text = "[center]%s[/center]" % StoryDialogueBox.expand_tokens(text)
 
 
+## Flashes the strike marker once the blow has landed.
+func strike_landed(covered: bool) -> void:
+	_strike_result = 1.0 if covered else -1.0
+
+
 func flash(amount := 1.0) -> void:
 	_flash = maxf(_flash, amount)
 
@@ -126,6 +146,8 @@ func _process(delta: float) -> void:
 	fade = move_toward(fade, fade_target, delta * fade_speed)
 	cinematic = lerpf(cinematic, cinematic_target, 1.0 - exp(-4.0 * delta))
 	_flash = move_toward(_flash, 0.0, delta * 1.6)
+	_strike_alpha = move_toward(_strike_alpha, 1.0 if strike_point != null else 0.0, delta / UiStyle.FADE_TIME)
+	_strike_result = move_toward(_strike_result, 0.0, delta * 1.4)
 	_vignette_amount = lerpf(_vignette_amount, vignette_target, 1.0 - exp(-3.0 * delta))
 	_vignette.modulate = Color(vignette_color.lightened(0.0), _vignette_amount)
 	if objective != _objective_shown:
@@ -157,6 +179,7 @@ func _process(delta: float) -> void:
 func _draw_canvas() -> void:
 	var view := _canvas.get_viewport_rect().size
 	_draw_marker(view)
+	_draw_strike(view)
 	_draw_objective(view)
 	_draw_title(view)
 	_draw_banner(view)
@@ -176,10 +199,21 @@ func _draw_objective(view: Vector2) -> void:
 		return
 	var a := _objective_alpha * (1.0 - fade) * (1.0 - cinematic)
 	var font := _canvas.get_theme_default_font()
-	var at := Vector2(34, 46)
+	# Under the control hints' row when they are up.
+	var at := Vector2(34, 46 + 34.0 * _hints_shown())
 	_canvas.draw_rect(Rect2(at + Vector2(-12, -15), Vector2(2, 20)), Color(COLOR_AURA, 0.7 * a))
 	_canvas.draw_string_outline(font, at, _objective_shown, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, 4, Color(0, 0, 0, 0.35 * a))
 	_canvas.draw_string(font, at, _objective_shown, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(COLOR_TEXT, 0.92 * a))
+
+
+## 0..1 how much of the control hints' row is showing at the top-left.
+func _hints_shown() -> float:
+	var scene := get_tree().current_scene
+	var hints := scene.get_node_or_null(^"HUD/Controls") as CanvasItem if scene else null
+	var hud := scene.get_node_or_null(^"HUD") as CanvasLayer if scene else null
+	if hints == null or not hints.visible or (hud and not hud.visible):
+		return 0.0
+	return hints.modulate.a
 
 
 func _draw_marker(view: Vector2) -> void:
@@ -214,6 +248,52 @@ func _draw_marker(view: Vector2) -> void:
 		var distance := camera.global_position.distance_to(point)
 		var font := _canvas.get_theme_default_font()
 		_canvas.draw_string(font, p + Vector2(-40, 24), "%d m" % roundi(distance), HORIZONTAL_ALIGNMENT_CENTER, 80, 12, Color(COLOR_DIM, 0.8 * a))
+
+
+func _draw_strike(_view: Vector2) -> void:
+	if _strike_alpha <= 0.01 and absf(_strike_result) <= 0.01:
+		return
+	var camera := _canvas.get_viewport().get_camera_3d()
+	if camera == null:
+		return
+	if strike_point != null:
+		var point: Vector3 = strike_point
+		if camera.is_position_behind(point):
+			return
+		_strike_shown_at = camera.unproject_position(point)
+	var at := _strike_shown_at
+	var a := maxf(_strike_alpha, absf(_strike_result)) * (1.0 - fade)
+	var font := _canvas.get_theme_default_font()
+	var p := clampf(strike_progress, 0.0, 1.0)
+	# The closing ring: wide at the start of the tell, tight at contact.
+	var r_end := 15.0
+	var radius := lerpf(64.0, r_end, p * p * (3.0 - 2.0 * p))
+	var tone := UiStyle.COLOR_AURA
+	if _strike_result > 0.0:
+		tone = UiStyle.COLOR_GOOD
+	elif _strike_result < 0.0:
+		tone = UiStyle.COLOR_WARN
+	if strike_point != null:
+		_canvas.draw_arc(at, r_end, 0.0, TAU, 40, Color(tone, (0.55 if strike_covered else 0.3) * a), 1.5, true)
+		_canvas.draw_arc(at, radius, 0.0, TAU, 56, Color(tone, (0.5 + 0.4 * p) * a), 2.0 + 1.5 * p, true)
+		if strike_covered:
+			_canvas.draw_circle(at, r_end - 4.0, Color(tone, 0.35 * a), true, -1.0, true)
+		# Label and key, to the side so the body stays visible.
+		var x := at.x + 76.0
+		var label_size := 18
+		var key_size := 17
+		var key_w := UiStyle.key_cap_width(font, strike_key, key_size) if not strike_key.is_empty() else 0.0
+		var label_w := font.get_string_size(strike_label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
+		var backing := UiStyle.panel(Color(0.03, 0.04, 0.06, 0.55 * a), 8, Color(tone, 0.25 * a))
+		_canvas.draw_style_box(backing, Rect2(x - 8.0, at.y - 18.0, key_w + label_w + 26.0, 34.0))
+		if not strike_key.is_empty():
+			UiStyle.draw_key_cap(_canvas, font, Vector2(x, at.y + 6.0), strike_key, key_size, a, strike_covered)
+		_canvas.draw_string(font, Vector2(x + key_w + 9.0, at.y + 6.0), strike_label, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			label_size, Color(UiStyle.COLOR_TEXT, a))
+		_canvas.draw_line(at + Vector2(radius + 4.0, 0), Vector2(x - 8.0, at.y), Color(tone, 0.35 * a), 1.0, true)
+	if absf(_strike_result) > 0.01:
+		var k := 1.0 - absf(_strike_result)
+		_canvas.draw_arc(at, r_end + 30.0 * k, 0.0, TAU, 48, Color(tone, absf(_strike_result) * 0.8 * (1.0 - fade)), 3.0, true)
 
 
 func _draw_banner(view: Vector2) -> void:

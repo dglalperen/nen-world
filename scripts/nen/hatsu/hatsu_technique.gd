@@ -217,6 +217,10 @@ func refresh_concealment() -> void:
 
 ## Fades every GeometryInstance3D under `root` to `v` (0 = gone) through its
 ## instance transparency, and switches lights off while mostly hidden.
+## Instance transparency is only the default of a shader's ALPHA, so every
+## aura and Hatsu shader multiplies its own alpha into it (`ALPHA *= ...`,
+## never `ALPHA = ...`): smoke, ribbons, hazes and orbs all fade with it.
+## Keep it that way in new shaders, or they stay visible under In.
 func fade_tree(root: Node, v: float) -> void:
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():

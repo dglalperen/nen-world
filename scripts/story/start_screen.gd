@@ -243,7 +243,14 @@ func _make_theme() -> Theme:
 	theme.set_stylebox("hover", "Button", _box(Color(1, 1, 1, 0.10), 8))
 	theme.set_stylebox("pressed", "Button", _box(Color(COLOR_AURA, 0.20), 8, Color(COLOR_AURA, 0.35)))
 	theme.set_stylebox("disabled", "Button", _box(Color(1, 1, 1, 0.015), 8))
-	theme.set_stylebox("focus", "Button", _box(Color(0, 0, 0, 0), 8, Color(COLOR_AURA, 0.7)))
+	# Focus reads the same as in the pause menu: a bright double-weight outline.
+	var focus := _box(Color(COLOR_AURA, 0.06), 8, Color(COLOR_AURA, 0.95))
+	focus.set_border_width_all(2)
+	focus.expand_margin_left = 2
+	focus.expand_margin_right = 2
+	focus.expand_margin_top = 2
+	focus.expand_margin_bottom = 2
+	theme.set_stylebox("focus", "Button", focus)
 	theme.set_color("font_color", "Button", COLOR_TEXT)
 	theme.set_color("font_hover_color", "Button", Color.WHITE)
 	theme.set_color("font_focus_color", "Button", Color.WHITE)

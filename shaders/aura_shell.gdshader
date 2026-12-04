@@ -148,5 +148,5 @@ void fragment() {
 	float alpha = wisps * view * layer_opacity * presence * (1.0 - 0.5 * layer) * mix(0.42, 1.25, ren)
 		* (1.0 + focus_opacity * v_focus);
 	ALBEDO = aura_color * energy * (1.0 + 0.5 * (1.0 - layer) + 0.5 * ren + focus_glow * v_focus * (1.0 - 0.4 * layer));
-	ALPHA = clamp(alpha, 0.0, 1.0);
+	ALPHA *= clamp(alpha, 0.0, 1.0);
 }

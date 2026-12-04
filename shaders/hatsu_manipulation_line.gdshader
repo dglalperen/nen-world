@@ -26,5 +26,5 @@ void fragment() {
 	float ends = smoothstep(0.0, 0.04, along) * (1.0 - smoothstep(0.9, 1.0, along) * 0.6);
 	float a = (core * (0.55 + 0.45 * beads) * shimmer + halo + flash * core) * ends;
 	ALBEDO = tint * energy * (1.0 + flash);
-	ALPHA = clamp(a * COLOR.a, 0.0, 1.0);
+	ALPHA *= clamp(a * COLOR.a, 0.0, 1.0);
 }

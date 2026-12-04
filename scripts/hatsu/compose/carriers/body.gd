@@ -208,7 +208,7 @@ func _chest() -> Vector3:
 
 ## Where the knot gathers: in the cupped hands, before the solar plexus.
 func _core_point() -> Vector3:
-	var forward := player.visual.global_basis.z
+	var forward: Vector3 = player.visual.global_basis.z
 	return player.global_position + Vector3.UP * 1.24 + forward * 0.36
 
 
@@ -243,7 +243,7 @@ func _pose_layer(pose: ProceduralPose, delta: float) -> void:
 	pose.add_rotation("Neck", Vector3.RIGHT, 9.0 * g - 12.0 * p)
 	pose.add_rotation("Head", Vector3.RIGHT, 7.0 * g - 7.0 * p - tremor * 0.5)
 	pose.add_crouch(10.0 * g + 4.0 * p)
-	var combat := player.combat
+	var combat: PlayerCombat = player.combat
 	if combat and (combat.striking or combat.guarding):
 		return
 	for side in 2:

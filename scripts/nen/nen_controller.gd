@@ -218,14 +218,17 @@ func select_hatsu(category: int) -> void:
 
 ## Makes `new_design` the user's own Hatsu (null clears it): its category's
 ## technique takes it, that technique is selected, and progress keeps it.
-func apply_design(new_design: HatsuDesign) -> void:
+## With `persist` false the design is only worn for now (the builder's "Try
+## it"): progress and the save file keep the one the user really has.
+func apply_design(new_design: HatsuDesign, persist := true) -> void:
 	design = new_design
-	progress.hatsu_design = new_design.to_dict() if new_design else {}
+	if persist:
+		progress.hatsu_design = new_design.to_dict() if new_design else {}
 	_hand_out_design()
 	if new_design:
 		select_hatsu(new_design.category)
 	var store := get_node_or_null(^"/root/Progress")
-	if store and store.data == progress:
+	if persist and store and store.data == progress:
 		store.save_progress()
 	design_changed.emit(new_design)
 

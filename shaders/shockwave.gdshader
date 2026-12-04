@@ -16,5 +16,5 @@ void fragment() {
 	vec2 offset = NORMAL.xy * rim * strength * fade;
 	vec3 behind = textureLod(screen_tex, SCREEN_UV - offset, 0.0).rgb;
 	ALBEDO = behind + tint * rim * fade * tint_amount;
-	ALPHA = clamp(rim * 2.0, 0.0, 1.0) * fade;
+	ALPHA *= clamp(rim * 2.0, 0.0, 1.0) * fade;
 }

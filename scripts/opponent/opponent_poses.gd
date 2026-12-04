@@ -109,6 +109,92 @@ static func check(pose: ProceduralPose, w: float) -> void:
 	pose.add_rotation("Spine", Vector3.BACK, -3.0 * w)
 
 
+## Raw Silk's tell (Spindle Line): the right fist comes up before the chest,
+## the left hand pinches at its wrist and draws away, spinning the filament
+## off the wraps as the name is spoken; the body turns a little side-on.
+## `u` 0..1 through the chant, `t` the clock (the pinch works the thread).
+static func spin_tell(pose: ProceduralPose, w: float, u: float, t: float) -> void:
+	if w < 0.001:
+		return
+	var k := _smooth(u)
+	var work := sin(t * 18.0) * 3.0 * w
+	pose.add_rotation("Spine1", Vector3.UP, -10.0 * w)
+	pose.add_rotation("Spine2", Vector3.UP, -6.0 * w)
+	pose.add_rotation("Spine", Vector3.RIGHT, 3.0 * w)
+	pose.add_rotation("Neck", Vector3.UP, 8.0 * w)
+	# Right: forearm up before the chest, the wrapped fist turned in.
+	pose.add_rotation("RightArm", Vector3.RIGHT, -38.0 * w)
+	pose.add_rotation("RightArm", Vector3.BACK, -18.0 * w)
+	pose.add_rotation("RightForeArm", Vector3.RIGHT, -78.0 * w)
+	pose.add_rotation("RightForeArm", Vector3.UP, 30.0 * w)
+	pose.add_rotation("RightHand", Vector3.RIGHT, 12.0 * w)
+	# Left: from the right wrist, drawn out and back as the thread lengthens.
+	pose.add_rotation("LeftArm", Vector3.RIGHT, lerpf(-44.0, -18.0, k) * w)
+	pose.add_rotation("LeftArm", Vector3.BACK, lerpf(-6.0, 38.0, k) * w + work * 0.5)
+	pose.add_rotation("LeftForeArm", Vector3.RIGHT, lerpf(-96.0, -30.0, k) * w + work)
+	pose.add_rotation("LeftForeArm", Vector3.UP, lerpf(-58.0, -10.0, k) * w)
+	pose.add_rotation("LeftHand", Vector3.RIGHT, -20.0 * w)
+	pose.add_crouch(7.0 * w)
+
+
+## Raw Silk's tell (Cocoon): the wrapped forearms cross before the chest and
+## press in, the body sinks and folds round them as the name is spoken.
+static func cocoon_tell(pose: ProceduralPose, w: float, u: float) -> void:
+	if w < 0.001:
+		return
+	var k := 0.5 + 0.5 * _smooth(u)
+	pose.add_rotation("Spine", Vector3.RIGHT, 6.0 * k * w)
+	pose.add_rotation("Spine2", Vector3.RIGHT, 5.0 * k * w)
+	pose.add_rotation("Neck", Vector3.RIGHT, -4.0 * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -42.0 * w)
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, -10.0 * s * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -96.0 * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.UP, (-52.0 - 6.0 * side) * s * k * w)
+		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, 18.0 * w)
+	pose.add_crouch(10.0 * k * w)
+
+
+## Fighting a Nen hold (compel, bind): the body leans away from where it is
+## being dragged, the arms thrash for balance, the knees dig in. `local` is
+## the pull in skeleton space (x = her left, z = forward), `t` the clock.
+static func struggle(pose: ProceduralPose, w: float, local: Vector3, t: float) -> void:
+	if w < 0.001:
+		return
+	var thrash := sin(t * 11.0) * w
+	var thrash2 := sin(t * 8.3 + 1.2) * w
+	pose.add_rotation("Spine", Vector3.RIGHT, (-14.0 * local.z) * w)
+	pose.add_rotation("Spine1", Vector3.RIGHT, (-8.0 * local.z) * w + 3.0 * thrash2)
+	pose.add_rotation("Spine1", Vector3.BACK, (10.0 * local.x) * w + 3.0 * thrash)
+	pose.add_rotation("Neck", Vector3.RIGHT, 6.0 * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		var flail := thrash if side == 0 else thrash2
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, (28.0 * w + 14.0 * flail) * s)
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -20.0 * w + 16.0 * flail)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -40.0 * w + 12.0 * flail)
+	pose.add_crouch(14.0 * w)
+
+
+## A Ren flare that breaks a hold: arms flung down and out, chest open,
+## chin up. `k` 0..1..0 through the burst.
+static func burst_free(pose: ProceduralPose, k: float) -> void:
+	if k < 0.001:
+		return
+	pose.add_rotation("Spine1", Vector3.RIGHT, -8.0 * k)
+	pose.add_rotation("Spine2", Vector3.RIGHT, -6.0 * k)
+	pose.add_rotation("Neck", Vector3.RIGHT, -8.0 * k)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, 40.0 * s * k)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -10.0 * k)
+	pose.add_crouch(12.0 * k)
+
+
 static func _smooth(x: float) -> float:
 	x = clampf(x, 0.0, 1.0)
 	return x * x * (3.0 - 2.0 * x)

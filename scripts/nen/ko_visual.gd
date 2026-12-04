@@ -4,14 +4,16 @@ extends Node3D
 ##
 ## The shroud itself already collapses into the limb through AuraVisual's Ryu
 ## flow. This adds what only a full concentration has:
-## - a hot, churning core of aura at the fist that throbs faster as it charges,
+## - a hot, churning core of aura at the fist that throbs faster as it
+##   charges, burning upward like a tongue of flame (glow_point `lift`),
 ## - a light that lets the fist glow on the body and the ground,
 ## - a crackle of short bright streaks snapping off the fist,
 ## - on release (AuraFlow.ko_spent): a flash, shreds of aura flung forward,
-##   smoke torn off with them, a small pressure wave and a camera kick.
+##   long licks of smoke torn off with them (stretched along their flight,
+##   thinning away), a small pressure wave and a camera kick.
 ## - A novice's Ko (stats.ko_spill above 0) can't be held whole: the core
 ##   jitters and gutters, and aura keeps slopping out of the fist in heavy
-##   puffs that sag and drift off instead of staying gathered.
+##   licks that sag and drift off instead of staying gathered.
 
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
 const STREAK_SHADER := preload("res://shaders/aura_streak.gdshader")
@@ -29,7 +31,7 @@ var visual: AuraVisual
 
 @export_group("Charging")
 ## Core quad size (m) at no / full charge.
-@export var core_size := Vector2(0.16, 0.42)
+@export var core_size := Vector2(0.2, 0.56)
 ## Heartbeat of the core (Hz) at no / full charge.
 @export var pulse_rate := Vector2(1.6, 6.5)
 @export var light_energy := 1.6
@@ -185,6 +187,7 @@ func _build() -> void:
 	_core_material.set_shader_parameter("halo", 0.45)
 	_core_material.set_shader_parameter("roil_speed", 3.0)
 	_core_material.set_shader_parameter("pull", 0.1)
+	_core_material.set_shader_parameter("lift", 0.75)
 	_core_material.set_shader_parameter("noise_tex", visual.noise)
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE
@@ -275,11 +278,12 @@ func _build() -> void:
 	_smoke_material.damping_min = 6.0
 	_smoke_material.damping_max = 9.0
 	_smoke_material.gravity = Vector3(0, 0.8, 0)
-	_smoke_material.scale_min = 0.8
-	_smoke_material.scale_max = 1.8
-	_smoke_material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.5), Vector2(0.3, 1.0), Vector2(1, 1.4)])
-	_smoke_material.color = Color(color, 0.6)
-	_smoke_material.color_ramp = AuraVisual.fade_ramp()
+	_smoke_material.particle_flag_align_y = true
+	_smoke_material.scale_min = 0.7
+	_smoke_material.scale_max = 1.5
+	_smoke_material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.6), Vector2(0.3, 1.0), Vector2(1, 0.8)])
+	_smoke_material.color = Color(color, 0.55)
+	_smoke_material.color_ramp = AuraVisual.lick_ramp()
 	_smoke_material.turbulence_enabled = true
 	_smoke_material.turbulence_noise_strength = 2.0
 	_smoke_material.turbulence_noise_scale = 1.5
@@ -294,7 +298,7 @@ func _build() -> void:
 	_smoke.emitting = false
 	_smoke.local_coords = false
 	_smoke.process_material = _smoke_material
-	_smoke.draw_pass_1 = AuraVisual.particle_quad(0.2, 1.8)
+	_smoke.draw_pass_1 = AuraVisual.lick_quad(Vector2(0.09, 0.5), 1.8)
 	_smoke.visibility_aabb = AABB(Vector3(-5, -5, -5), Vector3(10, 10, 10))
 	_smoke.top_level = true
 	add_child(_smoke)
@@ -311,11 +315,12 @@ func _build() -> void:
 	_spill_material.gravity = Vector3(0, -0.5, 0)
 	_spill_material.damping_min = 1.5
 	_spill_material.damping_max = 2.5
+	_spill_material.particle_flag_align_y = true
 	_spill_material.scale_min = 0.7
-	_spill_material.scale_max = 1.6
-	_spill_material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.35, 1.0), Vector2(1, 1.5)])
+	_spill_material.scale_max = 1.3
+	_spill_material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.5), Vector2(0.35, 1.0), Vector2(1, 0.9)])
 	_spill_material.color = Color(color, 0.5)
-	_spill_material.color_ramp = AuraVisual.fade_ramp()
+	_spill_material.color_ramp = AuraVisual.lick_ramp()
 	_spill_material.turbulence_enabled = true
 	_spill_material.turbulence_noise_strength = 1.8
 	_spill_material.turbulence_noise_scale = 1.6
@@ -329,7 +334,7 @@ func _build() -> void:
 	_spill.emitting = false
 	_spill.local_coords = false
 	_spill.process_material = _spill_material
-	_spill.draw_pass_1 = AuraVisual.particle_quad(0.13, 1.7)
+	_spill.draw_pass_1 = AuraVisual.lick_quad(Vector2(0.07, 0.3), 1.7)
 	_spill.visibility_aabb = AABB(Vector3(-2, -2, -2), Vector3(4, 4, 4))
 	_spill.top_level = true
 	add_child(_spill)

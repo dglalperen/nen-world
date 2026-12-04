@@ -31,6 +31,15 @@ extends Node
 signal applied(effect: StringName, strength: float)
 signal ended(effect: StringName)
 
+## Multiplayer hooks (set by scripts/net/net_hatsu.gd, unset offline).
+## Mirror: `func(effects: NenEffects, effect: StringName, entry: Dictionary)`
+## after an effect starts or strengthens, and with an empty entry when it is
+## cleared, so other machines show it on this body's puppet.
+static var net_mirror_hook: Callable
+## Steering a body another machine owns: `func(effects, direction, strength,
+## source, hold) -> bool`; true takes the set_compel() call over.
+static var net_compel_hook: Callable
+
 ## Effect ids that last (the rest of HatsuParts.EFFECTS are one-offs).
 const LASTING: Array[StringName] = [&"shield", &"compel", &"mark", &"bind", &"seal", &"slow", &"stun", &"drain"]
 ## Bind and compel at or above this hold the body completely (it can't act).
@@ -166,6 +175,8 @@ func apply(effect: StringName, strength: float, duration: float, source: Node3D,
 			visual.refresh(entry.strength)
 	if fresh or strength > old_strength + 0.05:
 		applied.emit(effect, entry.strength)
+		if net_mirror_hook.is_valid(): # Multiplayer (see net_mirror_hook).
+			net_mirror_hook.call(self, effect, entry)
 
 
 func clear(effect: StringName) -> void:
@@ -179,6 +190,8 @@ func clear(effect: StringName) -> void:
 		visual.finish()
 	_visuals.erase(effect)
 	ended.emit(effect)
+	if net_mirror_hook.is_valid(): # Multiplayer (see net_mirror_hook).
+		net_mirror_hook.call(self, effect, {})
 
 
 ## Ends everything at once.
@@ -264,6 +277,8 @@ func defence_scale() -> float:
 ## Lapses `hold` seconds after the last call unless a compel effect (applied
 ## by a contact) keeps it on longer.
 func set_compel(direction: Vector3, strength: float, source: Node3D = null, hold := 0.25) -> void:
+	if net_compel_hook.is_valid() and net_compel_hook.call(self, direction, strength, source, hold):
+		return # Multiplayer: steered on its owner's machine (net_compel_hook).
 	var flat := Vector3(direction.x, 0.0, direction.z)
 	_compel_direction = flat.normalized() if flat.length_squared() > 1e-6 else Vector3.ZERO
 	_compel_strength = clampf(strength, 0.0, 1.0)

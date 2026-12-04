@@ -20,9 +20,15 @@ signal contact(contact: HatsuContact)
 ## spent, the construct dissolved). ComposedHatsu frees it.
 signal finished
 
-## Set by ComposedHatsu before add_child.
-var player: Player
-var nen: NenController
+## Set by ComposedHatsu before add_child. The ability's user: the Player,
+## or another Nen user driving a carrier (Tsumugi, SparringPartner, through
+## OpponentHatsu). Typed loosely so either fits; carriers read it duck-typed
+## (global_position, visual, velocity, get_rid(), animator.pose, aim_yaw,
+## camera_rig; `combat` only through user_combat(), since a partner has none
+## of the player's). `nen` is the user's NenController, or any object with
+## `aura` (AuraState) for spend()/reserve and `hatsu`.
+var player: Node3D
+var nen: Object
 ## The move (HatsuDesign.moves entry): carrier params are in move.params.
 var move: Dictionary = {}
 ## Property id from HatsuParts.PROPERTIES (&"plain" if none).
@@ -76,6 +82,13 @@ func status_text() -> String:
 ## `concealment` changed: fade for the naked eye, join "in_hidden" (Gyo).
 func on_concealment_changed() -> void:
 	pass
+
+
+## The user's PlayerCombat (null for a user without one, such as the
+## sparring partner). Carriers that only need it for feel (hit stop) go
+## through this rather than player.combat.
+func user_combat() -> Object:
+	return player.get(&"combat") if player else null
 
 
 ## A param of this carrier (0..1, default from HatsuParts if unset).

@@ -55,7 +55,7 @@ func _tick(delta: float) -> void:
 func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 	if not technique.get("_held") or not (target is Node3D):
 		return
-	var combat := player.combat
+	var combat: PlayerCombat = player.combat
 	var side: int = combat.seq.current.side if combat.seq.current else 1
 	var at := combat.fist_position(side)
 	var away := (at - player.global_position).normalized()

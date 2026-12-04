@@ -8,9 +8,12 @@ extends Control
 ##   in the still zone. An arc around it fills with calm. In the forced
 ##   awakening a reserve arc drains on the outside with a heartbeat.
 ## - CLASH: Ren against the mentor: two pressures meet at a seam on a bar.
-## - ROUNDS: pips for trial rounds, with a countdown arc.
+## - ROUNDS: pips for trial rounds, with a countdown arc. Optionally a depth
+##   meter under them (a value against the line it has to pass, with a note
+##   saying what that means right now), e.g. how deep In has settled.
+## - PRACTICE: the same pips, hollow and marked "practice": nothing counts.
 
-enum Mode { NONE, BREATH, BALANCE, CLASH, ROUNDS }
+enum Mode { NONE, BREATH, BALANCE, CLASH, ROUNDS, PRACTICE }
 
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
 const COLOR_DIM := Color(0.62, 0.66, 0.74)
@@ -50,6 +53,14 @@ var rounds_total := 3
 var rounds_done := 0
 var rounds_ok: Array[bool] = []
 var countdown := 0.0
+## Depth meter under the pips (ROUNDS / PRACTICE); < 0 hides it. 0..1.
+var depth := -1.0
+## Where the meter has to reach (a tick on the bar).
+var depth_needed := 0.5
+var depth_label := ""
+## A short line under the meter (what it means right now).
+var depth_note := ""
+var _depth_shown := 0.0
 
 var _shown := Mode.NONE
 var _fade := 0.0
@@ -72,6 +83,8 @@ func _process(delta: float) -> void:
 			_shown = mode
 	else:
 		_fade = move_toward(_fade, 1.0 if mode != Mode.NONE else 0.0, delta * 3.0)
+	if depth >= 0.0:
+		_depth_shown = lerpf(_depth_shown, depth, 1.0 - exp(-12.0 * delta))
 	if show_reserve and reserve < 0.5:
 		_beat += delta * lerpf(1.2, 2.6, 1.0 - reserve * 2.0)
 	queue_redraw()
@@ -88,7 +101,7 @@ func _draw() -> void:
 		Mode.BREATH: _draw_breath(Vector2(view.x * 0.5, view.y * 0.3), a)
 		Mode.BALANCE: _draw_balance(centre, a)
 		Mode.CLASH: _draw_clash(Vector2(view.x * 0.5, view.y * 0.16), a)
-		Mode.ROUNDS: _draw_rounds(Vector2(view.x * 0.5, view.y * 0.14), a)
+		Mode.ROUNDS, Mode.PRACTICE: _draw_rounds(Vector2(view.x * 0.5, view.y * 0.14), a)
 	if not caption.is_empty():
 		var y := centre.y + 118.0
 		var left := 0.0
@@ -102,9 +115,11 @@ func _draw() -> void:
 			width = 600.0
 		elif _shown == Mode.CLASH:
 			y = view.y * 0.16 + 56.0
-		elif _shown == Mode.ROUNDS:
-			y = view.y * 0.14 + 52.0
+		elif _shown == Mode.ROUNDS or _shown == Mode.PRACTICE:
+			y = view.y * 0.14 + 46.0
 		_text(Vector2(left, y), caption, 17, Color(COLOR_TEXT, 0.85 * a), width)
+	if (_shown == Mode.ROUNDS or _shown == Mode.PRACTICE) and depth >= 0.0:
+		_draw_depth(Vector2(view.x * 0.5, view.y * 0.14 + (82.0 if not caption.is_empty() else 50.0)), a)
 
 
 func _draw_breath(c: Vector2, a: float) -> void:
@@ -187,10 +202,17 @@ func _meter(at: Vector2, value: float, color: Color, a: float) -> void:
 func _draw_rounds(c: Vector2, a: float) -> void:
 	var spacing := 36.0
 	var start := c.x - spacing * (rounds_total - 1) * 0.5
+	var practice := _shown == Mode.PRACTICE
+	if practice:
+		_text(Vector2(c.x - 200.0, c.y - 24.0), "PRACTICE  ·  NOTHING COUNTS", 12, Color(COLOR_DIM, 0.9 * a), 400.0)
 	for i in rounds_total:
 		var p := Vector2(start + spacing * i, c.y)
 		if i < rounds_ok.size():
-			draw_circle(p, 8.0, Color(COLOR_AURA, 0.95 * a) if rounds_ok[i] else Color(COLOR_WARN, 0.8 * a))
+			var color := Color(COLOR_AURA, 0.95 * a) if rounds_ok[i] else Color(COLOR_WARN, 0.8 * a)
+			if practice:
+				_ring(p, 8.0, 2.5, color)
+			else:
+				draw_circle(p, 8.0, color)
 		else:
 			_ring(p, 8.0, 1.5, Color(COLOR_AURA, 0.4 * a))
 	if countdown > 0.0:
@@ -200,10 +222,35 @@ func _draw_rounds(c: Vector2, a: float) -> void:
 			draw_arc(p, 14.0, -PI * 0.5, -PI * 0.5 + TAU * countdown, 32, Color(COLOR_AURA, 0.8 * a), 2.0, true)
 
 
+## A horizontal meter: the value, a tick where it has to reach, a label on
+## the left and a note under it.
+func _draw_depth(c: Vector2, a: float) -> void:
+	var w := 300.0
+	var h := 8.0
+	var rect := Rect2(c.x - w * 0.5, c.y, w, h)
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.03, 0.04, 0.06, 0.5 * a)
+	bg.set_corner_radius_all(10)
+	draw_style_box(bg, rect.grow_individual(22, 30, 22, 36))
+	draw_rect(rect, Color(1, 1, 1, 0.1 * a))
+	var value := clampf(_depth_shown, 0.0, 1.0)
+	var past := value >= depth_needed
+	var fill := COLOR_AURA if past else COLOR_AURA.lerp(COLOR_WARN, 0.45)
+	draw_rect(Rect2(rect.position, Vector2(w * value, h)), Color(fill, 0.9 * a))
+	var tick_x := rect.position.x + w * clampf(depth_needed, 0.0, 1.0)
+	draw_line(Vector2(tick_x, rect.position.y - 6.0), Vector2(tick_x, rect.end.y + 6.0), Color(1, 1, 1, 0.9 * a), 2.0)
+	_text(Vector2(rect.position.x - 4.0, rect.position.y - 8.0), depth_label, 12, Color(COLOR_DIM, a), w * 0.6, HORIZONTAL_ALIGNMENT_LEFT)
+	_text(Vector2(rect.position.x + w * 0.4 + 4.0, rect.position.y - 8.0), "%d%%" % roundi(value * 100.0), 12,
+		Color(COLOR_TEXT if past else COLOR_DIM, a), w * 0.6, HORIZONTAL_ALIGNMENT_RIGHT)
+	if not depth_note.is_empty():
+		_text(Vector2(c.x - 260.0, rect.end.y + 20.0), depth_note, 14, Color(COLOR_TEXT if past else COLOR_WARN.lerp(COLOR_TEXT, 0.4), a), 520.0)
+
+
 func _ring(c: Vector2, r: float, width: float, color: Color) -> void:
 	draw_arc(c, r, 0.0, TAU, 96, color, width, true)
 
 
-func _text(at: Vector2, text: String, size: int, color: Color, width: float) -> void:
-	draw_string_outline(_font, at, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, 4, Color(0, 0, 0, 0.35 * color.a))
-	draw_string(_font, at, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, color)
+func _text(at: Vector2, text: String, size: int, color: Color, width: float,
+		align := HORIZONTAL_ALIGNMENT_CENTER) -> void:
+	draw_string_outline(_font, at, text, align, width, size, 4, Color(0, 0, 0, 0.35 * color.a))
+	draw_string(_font, at, text, align, width, size, color)

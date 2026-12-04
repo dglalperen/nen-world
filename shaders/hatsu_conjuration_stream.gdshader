@@ -20,5 +20,5 @@ void fragment() {
 	float pulses = 0.45 + 0.55 * smoothstep(0.35, 0.75, in_fbm(vec2(along * 4.0 - TIME * 3.0, UV2.x * 3.0 + 1.0)));
 	float ends = smoothstep(0.0, 0.08, along) * (1.0 - smoothstep(0.75, 1.0, along));
 	ALBEDO = tint * energy;
-	ALPHA = clamp(core * pulses * ends * 0.5 * COLOR.a, 0.0, 1.0);
+	ALPHA *= clamp(core * pulses * ends * 0.5 * COLOR.a, 0.0, 1.0);
 }

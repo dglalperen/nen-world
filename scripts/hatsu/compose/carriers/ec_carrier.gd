@@ -32,6 +32,11 @@ static func strike_target_of(collider: Object) -> Node3D:
 	while node:
 		if node.has_method(&"take_strike"):
 			return node as Node3D
+		# (Generalised: the player takes blows through its PlayerCombat, so a
+		# carrier driven by someone else, the sparring partner, can reach it.
+		# A player's own carriers still skip it: contact_target_of excludes the user.)
+		if NenTarget.kind(node) == NenTarget.Kind.PLAYER:
+			return node as Node3D
 		node = node.get_parent()
 	return null
 
@@ -133,12 +138,17 @@ func overlaps(shape: Shape3D, xform: Transform3D, max_results := 24) -> Array[Di
 		query.exclude = [player.get_rid()]
 	var seen := {}
 	var found: Array[Dictionary] = []
-	for hit in get_world_3d().direct_space_state.intersect_shape(query, max_results):
+	# Ask for far more raw hits than targets wanted: the terrain alone is a
+	# static body of a hundred-odd shapes and would fill a small result list
+	# before any body got in. `max_results` caps the targets returned.
+	for hit in get_world_3d().direct_space_state.intersect_shape(query, maxi(max_results * 16, 512)):
 		var target := contact_target_of(hit.collider)
 		if target == null or seen.has(target):
 			continue
 		seen[target] = true
 		found.append({"target": target, "collider": hit.collider, "shape": hit.shape})
+		if found.size() >= max_results:
+			break
 	return found
 
 
@@ -169,6 +179,9 @@ static func shove(target: Node3D, point: Vector3, impulse: Vector3) -> void:
 
 ## The camera's ray through the screen centre: {origin, normal}.
 func aim_ray() -> Dictionary:
+	# (Generalised: another Nen user, such as the sparring partner, aims with its own eyes.)
+	if player and player.has_method(&"hatsu_aim_ray"):
+		return player.call(&"hatsu_aim_ray")
 	var camera := get_viewport().get_camera_3d()
 	if camera == null:
 		return {"origin": player.global_position + Vector3.UP * 1.5, "normal": player.visual.global_basis.z}
@@ -278,12 +291,9 @@ func _concealable() -> Array[Node]:
 	return []
 
 
-## Instance transparency only sets a material's default alpha: shaders that
-## write ALPHA themselves (smoke particles, hazes, ribbons) ignore it. So
-## particles get their colour's alpha scaled, a ball of aura its own
-## visibility, and haze shells (no alpha to scale) are switched off once
-## mostly hidden. Ribbons drawn each frame multiply their alpha by
-## visibility() where they are drawn.
+## Instance transparency fades every mesh, particle system and ribbon: the
+## aura and Hatsu shaders multiply their alpha into the instance's own
+## (`ALPHA *= ...`). A ball of aura gets its own visibility.
 func _fade_tree(root: Node, v: float) -> void:
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
@@ -292,23 +302,10 @@ func _fade_tree(root: Node, v: float) -> void:
 			(node as AuraShot).visibility = v
 			continue
 		if node is GeometryInstance3D:
-			var geometry := node as GeometryInstance3D
-			geometry.transparency = clampf(1.0 - v, 0.0, 1.0)
-			if node is GPUParticles3D:
-				_fade_particles(node as GPUParticles3D, v)
-			elif _writes_alpha(geometry):
-				_switch(geometry, v >= 0.3)
+			(node as GeometryInstance3D).transparency = clampf(1.0 - v, 0.0, 1.0)
 		elif node is Light3D:
 			_switch(node, v >= 0.35)
 		stack.append_array(node.get_children())
-
-
-const _ALPHA_SHELLS := [preload("res://shaders/hatsu_conjuration_haze.gdshader")]
-
-
-static func _writes_alpha(geometry: GeometryInstance3D) -> bool:
-	var material := geometry.material_override as ShaderMaterial
-	return material != null and _ALPHA_SHELLS.has(material.shader)
 
 
 ## Hides `node` while `on` is false and shows it again once true, touching
@@ -321,16 +318,6 @@ func _switch(node: Node, on: bool) -> void:
 	elif on and _hidden_lights.has(id):
 		node.visible = true
 		_hidden_lights.erase(id)
-
-
-static func _fade_particles(particles: GPUParticles3D, v: float) -> void:
-	var material := particles.process_material as ParticleProcessMaterial
-	if material == null:
-		return
-	if not material.has_meta(&"ec_alpha"):
-		material.set_meta(&"ec_alpha", material.color.a)
-	var base: float = material.get_meta(&"ec_alpha")
-	material.color.a = base * clampf(v, 0.0, 1.0)
 
 
 # --- Pose ------------------------------------------------------------------------

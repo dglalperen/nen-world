@@ -29,5 +29,5 @@ void fragment() {
 	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.0);
 	float body = 0.05 + 0.4 * rim;
 	ALBEDO = tint * energy * (1.0 + pulse);
-	ALPHA = clamp((body * (0.25 + 0.75 * smoke) + pulse * 0.3 * smoke) * strength, 0.0, 0.7);
+	ALPHA *= clamp((body * (0.25 + 0.75 * smoke) + pulse * 0.3 * smoke) * strength, 0.0, 0.7);
 }

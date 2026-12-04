@@ -10,7 +10,8 @@ extends MentorAura
 ## - Focus wisps: a concentrated fist or foot spews dense, churning smoke.
 ## - In: with `in_hidden` 1 the drawn shroud is even (Ten everywhere) unless
 ##   someone looks with Gyo (`gyo_reveal`), which shows the real distribution.
-## - Gyo of its own: a faint glow at the eyes while it looks.
+## - Gyo of its own: two small points of aura burning at the eyes while it
+##   looks (glow_point, as the player's GyoVisual).
 
 const FOCUS_POINTS := [["LeftHand", "LeftHandMiddle1"], ["RightHand", "RightHandMiddle1"],
 	["LeftFoot", "LeftToeBase"], ["RightFoot", "RightToeBase"]]
@@ -40,7 +41,7 @@ var _focus_material: ParticleProcessMaterial
 var _focus: Array[GPUParticles3D] = []
 var _focus_bones: Array[PackedInt32Array] = []
 var _eye_glow: Array[MeshInstance3D] = []
-var _eye_material: StandardMaterial3D
+var _eye_material: ShaderMaterial
 var _head_bone := -1
 
 
@@ -92,7 +93,7 @@ func _process(delta: float) -> void:
 		glow.visible = eye_on > 0.02
 	if eye_on > 0.02 and _head_bone >= 0:
 		var head := skeleton.global_transform * skeleton.get_bone_global_pose(_head_bone)
-		_eye_material.albedo_color = Color(AURA_COLOR, 0.85 * eye_on)
+		_eye_material.set_shader_parameter("strength", 0.85 * eye_on)
 		for i in _eye_glow.size():
 			var side := 1.0 if i == 0 else -1.0
 			_eye_glow[i].global_position = head * Vector3(3.2 * side, 9.5, 9.0)
@@ -221,14 +222,19 @@ func _build_focus() -> void:
 
 
 func _build_eyes() -> void:
-	_eye_material = StandardMaterial3D.new()
-	_eye_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_eye_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_eye_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_eye_material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	_eye_material.no_depth_test = false
+	_eye_material = ShaderMaterial.new()
+	_eye_material.shader = preload("res://shaders/glow_point.gdshader")
+	_eye_material.set_shader_parameter("color", AURA_COLOR)
+	_eye_material.set_shader_parameter("energy", 6.0)
+	_eye_material.set_shader_parameter("core", 0.2)
+	_eye_material.set_shader_parameter("halo", 0.5)
+	_eye_material.set_shader_parameter("roil", 0.25)
+	_eye_material.set_shader_parameter("roil_speed", 4.0)
+	_eye_material.set_shader_parameter("pull", 0.02)
+	_eye_material.set_shader_parameter("lift", 0.3)
+	_eye_material.set_shader_parameter("noise_tex", noise)
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.035, 0.035)
+	quad.size = Vector2(0.06, 0.06)
 	for i in 2:
 		var glow := MeshInstance3D.new()
 		glow.name = "EyeGlow%d" % i

@@ -40,5 +40,5 @@ void fragment() {
 	float a = body * mix(0.85, 0.5, layer) * mix(1.0, wisps, 0.45 + 0.55 * layer) * alpha;
 	float hot = (1.0 - layer) * facing * facing * (1.0 - 0.6 * fray);
 	ALBEDO = color * energy * (1.0 + 1.3 * hot + 0.25 * n);
-	ALPHA = clamp(a, 0.0, 1.0);
+	ALPHA *= clamp(a, 0.0, 1.0);
 }

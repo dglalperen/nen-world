@@ -37,5 +37,5 @@ void fragment() {
 	float across = exp(-4.0 * (x * x) / max(width * width, 0.01));
 	float along = smoothstep(0.0, 0.22, y) * pow(1.0 - y, 1.3);
 	ALBEDO = COLOR.rgb * energy;
-	ALPHA = clamp(across * along * COLOR.a, 0.0, 1.0);
+	ALPHA *= clamp(across * along * COLOR.a, 0.0, 1.0);
 }

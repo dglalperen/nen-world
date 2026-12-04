@@ -29,5 +29,5 @@ void fragment() {
 	vec2 wobble = vec2(texture(noise_tex, p * 0.5).r, texture(noise_tex, p * 0.5 + vec3(9.0, 3.0, 5.0)).r) - 0.5;
 	vec2 uv = SCREEN_UV + wobble * strength * surge * (0.4 + 0.6 * rim) * 2.0;
 	ALBEDO = textureLod(screen_tex, uv, 0.0).rgb;
-	ALPHA = clamp(surge * (0.35 + 0.65 * rim), 0.0, 1.0) * smoothstep(0.0, 0.25, 1.0 - facing * 0.8);
+	ALPHA *= clamp(surge * (0.35 + 0.65 * rim), 0.0, 1.0) * smoothstep(0.0, 0.25, 1.0 - facing * 0.8);
 }

@@ -151,10 +151,10 @@ func _ignite() -> void:
 func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 	if _phase != Phase.ARMED and _phase != Phase.IGNITE or _blows <= 0 or not (target is Node3D):
 		return
-	var combat := player.combat
+	var combat: PlayerCombat = player.combat
 	var side: int = combat.seq.current.side if combat.seq.current else 1
 	var at := combat.fist_position(side)
-	var facing := player.visual.global_basis.z
+	var facing: Vector3 = player.visual.global_basis.z
 	var direction := (facing + Vector3.UP * 0.12).normalized()
 	_blows -= 1
 	var strength := lerpf(0.6, 1.3, param(&"density"))
@@ -259,7 +259,7 @@ func _step_wakes(delta: float, vis: float) -> void:
 	if player.combat == null:
 		return
 	for side in _wakes.size():
-		var at := player.combat.fist_position(side)
+		var at: Vector3 = player.combat.fist_position(side)
 		var speed := 0.0
 		if _prev_fist[side].is_finite() and delta > 0.0:
 			speed = at.distance_to(_prev_fist[side]) / delta
@@ -299,7 +299,7 @@ func _pose_layer(pose: ProceduralPose, delta: float) -> void:
 	pose.add_rotation("Spine2", Vector3.RIGHT, 8.0 * c - 7.0 * tear + 2.0 * a)
 	pose.add_rotation("Neck", Vector3.RIGHT, 6.0 * c - 3.0 * tear)
 	pose.add_crouch(6.0 * c + 4.0 * a + 4.0 * tear)
-	var combat := player.combat
+	var combat: PlayerCombat = player.combat
 	if combat and (combat.striking or combat.guarding):
 		return
 	for side in 2:
@@ -323,7 +323,7 @@ func _meet_fists(pose: ProceduralPose, c: float) -> void:
 	if not _ik.valid:
 		return
 	var unit := 1.0 / _ik.skeleton_transform().basis.get_scale().x
-	var forward := player.visual.global_basis.z
+	var forward: Vector3 = player.visual.global_basis.z
 	var meet := _ik.to_skeleton(player.global_position + Vector3.UP * 1.22 + forward * 0.32)
 	var w := c * c * (3.0 - 2.0 * c)
 	for side in 2:

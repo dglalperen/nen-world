@@ -1,22 +1,26 @@
 class_name HatsuCapacityPanel
 extends Control
 ## The builder's dark side panel, an inkstone beside the washi: how much of
-## the mind the design takes, and how strong it will be.
+## the mind the design takes, what each part of it costs, and how strong
+## each part comes out.
 ##
 ## - Memory capacity: a glass vessel filling with white aura smoke as the
 ##   design grows. Past the brim it boils over in red, the vessel shakes and
 ##   the count turns red. Capacity lost to a forgotten ability (story mode)
-##   is a scarred band at the top that nothing can fill.
-## - Strength: the affinity for the category times the conditions'
-##   multiplier, the product large, then what the form's effects come to
-##   where HatsuForms gives numbers.
+##   is a scarred band at the top that nothing can fill. Beside it, `totals`:
+##   what each move takes, the tax of holding several, the scars.
+## - Below, `rows`: the parts of the move being written (or the moves of the
+##   whole ability), each with its strength and the memory it takes; the
+##   dearest is marked and says why ("far from your type ×1.80").
 ##
 ## The builder sets the public fields every frame; the panel eases toward them.
 
 const SIZE := Vector2(370, 800)
-const VESSEL_RECT := Rect2(40, 150, 86, 330)
+const VESSEL_RECT := Rect2(38, 116, 78, 262)
 ## Share of the vessel rect above the brim, where an over-full design spills.
 const HEADROOM := 0.16
+const ROWS_TOP := 494.0
+const ROW_H := 46.0
 
 const VESSEL_SHADER := """
 shader_type canvas_item;
@@ -86,23 +90,27 @@ var capacity_total := HatsuDesign.CAPACITY
 var scar := 0.0
 ## Scar a rewrite would add (shown pulsing).
 var scar_pending := 0.0
-## Breakdown lines: Array of [label, value text].
-var breakdown: Array = []
-var affinity := 1.0
-var multiplier := 1.0
-## [label, value] pairs of the form's effects at this strength.
-var effects: Array = []
-var category := -1
-var own_type := 0
+## Beside the vessel: Array of [label, value text] (a third element true
+## marks the line).
+var totals: Array = []
+## The lower half's heading and the line under it.
+var section_title := ""
+var section_line := ""
+## The lower half: Array of {name, strength (float, <0 = none), memory
+## (float, <0 = none), why, heaviest, bad, value (text instead of numbers)}.
+var rows: Array = []
+## Shown when there are no rows.
+var empty_line := ""
 
 var ink: HatsuInk
 var _vessel: ColorRect
 var _vessel_material: ShaderMaterial
 var _shown_used := 0.0
-var _shown_strength := 1.0
 var _shake := 0.0
 var _was_over := false
 var _time := 0.0
+## Eased widths of the rows' cost bars.
+var _bars := {}
 
 
 func _ready() -> void:
@@ -124,7 +132,7 @@ func _ready() -> void:
 ## Starts the gauge from empty (opening the builder).
 func reset() -> void:
 	_shown_used = 0.0
-	_shown_strength = 1.0
+	_bars.clear()
 	_was_over = capacity_used > capacity_total
 
 
@@ -135,7 +143,6 @@ func is_over() -> bool:
 func _process(delta: float) -> void:
 	_time += delta
 	_shown_used = lerpf(_shown_used, capacity_used, 1.0 - exp(-7.0 * delta))
-	_shown_strength = lerpf(_shown_strength, affinity * multiplier, 1.0 - exp(-8.0 * delta))
 	var over := is_over()
 	if over and not _was_over:
 		# Over the brim: a crack of strain.
@@ -153,6 +160,12 @@ func _process(delta: float) -> void:
 	_vessel_material.set_shader_parameter("scar", scar / cap)
 	_vessel_material.set_shader_parameter("pending", scar_pending / cap)
 	_vessel_material.set_shader_parameter("time_s", _time)
+	var most := 0.01
+	for row: Dictionary in rows:
+		most = maxf(most, float(row.get("memory", 0.0)))
+	for i in rows.size():
+		var target := maxf(float(rows[i].get("memory", 0.0)), 0.0) / most
+		_bars[i] = lerpf(float(_bars.get(i, 0.0)), target, 1.0 - exp(-9.0 * delta))
 	queue_redraw()
 
 
@@ -171,32 +184,27 @@ func _draw() -> void:
 	var over := is_over()
 	var jolt := _vessel.position - (VESSEL_RECT.position - Vector2(0, VESSEL_RECT.size.y * HEADROOM))
 	_draw_capacity(over, jolt)
-	_draw_strength()
+	_draw_rows()
 
 
 func _draw_capacity(over: bool, jolt: Vector2) -> void:
 	var aura := HatsuInk.AURA
 	var dim := HatsuInk.AURA_DIM
-	draw_string(ink.kanji, Vector2(30, 70), "記憶", HORIZONTAL_ALIGNMENT_LEFT, -1, 34, Color(aura, 0.9))
-	ink.spaced(self, ink.serif, "MEMORY CAPACITY", Vector2(124, 50), 12, 2.5, Color(dim, 0.95))
-	draw_string(ink.italic, Vector2(124, 72), "What the mind can hold at once", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(dim, 0.75))
+	draw_string(ink.kanji, Vector2(28, 64), "記憶", HORIZONTAL_ALIGNMENT_LEFT, -1, 32, Color(aura, 0.9))
+	ink.spaced(self, ink.serif, "MEMORY CAPACITY", Vector2(110, 44), 14, 2.5, Color(dim, 0.95))
+	draw_string(ink.italic, Vector2(110, 67), "What the mind can hold at once", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(dim, 0.8))
 	# The vessel's marks: a tick every quarter, the brim heavier.
 	var v := Rect2(VESSEL_RECT.position + jolt, VESSEL_RECT.size)
 	var cap := HatsuDesign.CAPACITY
 	for i in 5:
 		var y := v.end.y - v.size.y * i / 4.0
 		var long := i == 4
-		draw_line(Vector2(v.end.x + 4, y), Vector2(v.end.x + (16.0 if long else 9.0), y), Color(aura, 0.55 if long else 0.25), 1.4 if long else 1.0, true)
-		if i > 0:
-			draw_string(ink.serif, Vector2(v.end.x + 20, y + 4), "%d" % roundi(cap * i / 4.0), HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
-				Color(dim, 0.55 if not long else 0.85))
+		draw_line(Vector2(v.end.x + 4, y), Vector2(v.end.x + (14.0 if long else 8.0), y), Color(aura, 0.55 if long else 0.25), 1.4 if long else 1.0, true)
 	# The brim, and where the scar starts.
 	draw_line(Vector2(v.position.x - 6, v.position.y), Vector2(v.end.x + 4, v.position.y), Color(aura, 0.5), 1.5, true)
 	if scar + scar_pending > 0.0:
 		var scar_y := v.position.y + v.size.y * (scar + scar_pending) / cap
 		draw_line(Vector2(v.position.x - 6, scar_y), Vector2(v.end.x + 4, scar_y), Color(0.85, 0.3, 0.25, 0.7), 1.2, true)
-		draw_string(ink.italic, Vector2(v.position.x - 4, v.position.y - 8), "scarred", HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
-			Color(0.9, 0.42, 0.36, 0.85))
 	# Boiling over: red smoke runs down the outside of the glass.
 	if over:
 		var spill := clampf((capacity_used - capacity_total) / (cap * 0.3), 0.15, 1.0)
@@ -210,12 +218,12 @@ func _draw_capacity(over: bool, jolt: Vector2) -> void:
 				colors.append(Color(0.95, 0.4, 0.32, 0.65 * (1.0 - k)))
 			draw_polyline_colors(points, colors, 2.4, true)
 	# The count.
-	var x := 196.0
+	var x := 150.0
 	var used_text := "%d" % ceili(_shown_used - 0.05)
 	var count_color := Color(0.97, 0.45, 0.38) if over else aura
-	var shake := jolt * 0.6
-	draw_string(ink.serif, Vector2(x, 236) + shake, used_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 64, count_color)
-	draw_string(ink.italic, Vector2(x + 2, 262), "of %d" % roundi(capacity_total), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(dim, 0.9))
+	draw_string(ink.serif, Vector2(x, 168) + jolt * 0.6, used_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 58, count_color)
+	var of_x := x + ink.width(ink.serif, used_text, 58) + 10.0
+	draw_string(ink.italic, Vector2(of_x, 166), "of %d" % roundi(capacity_total), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(dim, 0.9))
 	var state := "room to spare"
 	if over:
 		state = "too much to hold"
@@ -223,19 +231,25 @@ func _draw_capacity(over: bool, jolt: Vector2) -> void:
 		state = "close to the brim"
 	elif capacity_used <= 0.0:
 		state = "empty"
-	draw_string(ink.italic, Vector2(x + 2, 284), state, HORIZONTAL_ALIGNMENT_LEFT, -1, 14,
-		Color(0.97, 0.5, 0.42) if over else Color(dim, 0.8))
-	var y := 330.0
-	for line: Array in breakdown:
-		draw_string(ink.serif, Vector2(x, y), String(line[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(dim, 0.85))
-		draw_string(ink.serif, Vector2(x, y), String(line[1]), HORIZONTAL_ALIGNMENT_RIGHT, SIZE.x - x - 26, 13, Color(aura, 0.9))
-		y += 22.0
+	draw_string(ink.italic, Vector2(x + 2, 194), state, HORIZONTAL_ALIGNMENT_LEFT, -1, 16,
+		Color(0.97, 0.5, 0.42) if over else Color(dim, 0.85))
+	var y := 232.0
+	for line: Array in totals:
+		if y > VESSEL_RECT.end.y + 10.0:
+			break
+		var marked := line.size() > 2 and bool(line[2])
+		draw_string(ink.serif, Vector2(x, y), String(line[0]), HORIZONTAL_ALIGNMENT_LEFT, SIZE.x - x - 70, 15,
+			Color(aura, 0.95) if marked else Color(dim, 0.9))
+		draw_string(ink.serif, Vector2(x, y), String(line[1]), HORIZONTAL_ALIGNMENT_RIGHT, SIZE.x - x - 24, 16, Color(aura, 0.95))
+		if marked:
+			draw_line(Vector2(x - 10, y - 5), Vector2(x - 4, y - 5), Color(0.95, 0.55, 0.45, 0.9), 2.0, true)
+		y += 25.0
 
 
-func _draw_strength() -> void:
+func _draw_rows() -> void:
 	var aura := HatsuInk.AURA
 	var dim := HatsuInk.AURA_DIM
-	var top := 512.0
+	var top := 410.0
 	# A thin aura line between the halves.
 	var points := PackedVector2Array()
 	var colors := PackedColorArray()
@@ -244,40 +258,54 @@ func _draw_strength() -> void:
 		points.append(Vector2(26 + (SIZE.x - 52) * k, top + sin(k * 6.0 + _time * 0.6) * 0.8))
 		colors.append(Color(aura, 0.3 * sin(k * PI)))
 	draw_polyline_colors(points, colors, 1.4, true)
-	draw_string(ink.kanji, Vector2(30, top + 52), "威力", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(aura, 0.9))
-	ink.spaced(self, ink.serif, "STRENGTH", Vector2(124, top + 32), 12, 2.5, Color(dim, 0.95))
-	if category < 0:
-		draw_string(ink.italic, Vector2(124, top + 54), "Choose a category first.", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(dim, 0.75))
+	var title_size := 19
+	while title_size > 14 and ink.width(ink.bold, section_title, title_size) > SIZE.x - 60:
+		title_size -= 1
+	draw_string(ink.bold, Vector2(28, top + 36), section_title, HORIZONTAL_ALIGNMENT_LEFT, SIZE.x - 56, title_size, Color(aura, 0.95))
+	draw_string(ink.italic, Vector2(28, top + 60), section_line, HORIZONTAL_ALIGNMENT_LEFT, SIZE.x - 56, 15, Color(dim, 0.85))
+	if rows.is_empty():
+		ink.wrapped(self, ink.italic, empty_line, Vector2(28, ROWS_TOP + 10), SIZE.x - 56, 15, Color(dim, 0.85), 5)
 		return
-	draw_string(ink.italic, Vector2(124, top + 54), "of the basic technique", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(dim, 0.75))
-	# The product, large, with what it is made of beside it.
-	var product := "×%.2f" % _shown_strength
-	draw_string(ink.serif, Vector2(30, top + 128), product, HORIZONTAL_ALIGNMENT_LEFT, -1, 54, aura)
-	var fx := 210.0
-	draw_string(ink.serif, Vector2(fx, top + 94), "affinity", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(dim, 0.85))
-	draw_string(ink.serif, Vector2(fx, top + 94), "%d%%" % roundi(affinity * 100.0), HORIZONTAL_ALIGNMENT_RIGHT, SIZE.x - fx - 26, 13,
-		Color(aura, 0.9) if affinity > 0.0 else Color(0.97, 0.45, 0.38))
-	draw_string(ink.serif, Vector2(fx, top + 116), "conditions", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(dim, 0.85))
-	draw_string(ink.serif, Vector2(fx, top + 116), "×%.2f" % multiplier, HORIZONTAL_ALIGNMENT_RIGHT, SIZE.x - fx - 26, 13, Color(aura, 0.9))
-	# Two meters: the affinity cap and the conditions' gain toward its limit.
-	var meter := Rect2(30, top + 146, SIZE.x - 60, 5)
-	draw_rect(meter, Color(aura, 0.08))
-	draw_rect(Rect2(meter.position, Vector2(meter.size.x * clampf(affinity, 0.0, 1.0), meter.size.y)), Color(aura, 0.55))
-	var gain := (multiplier - 1.0) / HatsuDesign.MAX_CONDITION_GAIN
-	var meter2 := Rect2(30, top + 156, SIZE.x - 60, 3)
-	draw_rect(meter2, Color(aura, 0.06))
-	draw_rect(Rect2(meter2.position, Vector2(meter2.size.x * clampf(gain, 0.0, 1.0), meter2.size.y)), Color(0.95, 0.62, 0.5, 0.7))
-	var y := top + 186.0
-	if effects.is_empty():
-		var line := "Your own category: full strength." if affinity >= 1.0 else \
-			"Far from your type, it reaches only %d%% of what it could." % roundi(affinity * 100.0)
-		if affinity <= 0.0:
-			line = "Beyond your reach entirely."
-		ink.wrapped(self, ink.italic, line, Vector2(30, y), SIZE.x - 60, 13, Color(dim, 0.85), 3)
-		return
-	for effect: Array in effects:
-		if y > SIZE.y - 18:
+	var x0 := 28.0
+	var strength_x := 236.0
+	var memory_x := SIZE.x - 26.0
+	draw_string(ink.serif, Vector2(x0, ROWS_TOP - 4), "part", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(dim, 0.7))
+	draw_string(ink.serif, Vector2(strength_x - 90, ROWS_TOP - 4), "strength", HORIZONTAL_ALIGNMENT_RIGHT, 90, 14, Color(dim, 0.7))
+	draw_string(ink.serif, Vector2(memory_x - 90, ROWS_TOP - 4), "memory", HORIZONTAL_ALIGNMENT_RIGHT, 90, 14, Color(dim, 0.7))
+	var y := ROWS_TOP + 6.0
+	for i in rows.size():
+		if y + ROW_H > SIZE.y - 6.0:
 			break
-		draw_string(ink.serif, Vector2(30, y), String(effect[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(dim, 0.85))
-		draw_string(ink.serif, Vector2(30, y), String(effect[1]), HORIZONTAL_ALIGNMENT_RIGHT, SIZE.x - 56, 13, Color(aura, 0.95))
-		y += 21.0
+		var row: Dictionary = rows[i]
+		var heavy := bool(row.get("heaviest", false))
+		var bad := bool(row.get("bad", false))
+		var warm := Color(0.97, 0.58, 0.46)
+		# The cost bar under the row, as long as its share of the dearest.
+		var bar_w := (memory_x - x0) * float(_bars.get(i, 0.0))
+		draw_rect(Rect2(x0, y + 26, bar_w, 3), Color(warm, 0.55) if heavy else Color(aura, 0.16))
+		var name_text := String(row.get("name", ""))
+		var name_size := 17
+		while name_size > 13 and ink.width(ink.serif, name_text, name_size) > strength_x - x0 - 70:
+			name_size -= 1
+		draw_string(ink.serif, Vector2(x0, y + 20), name_text, HORIZONTAL_ALIGNMENT_LEFT, -1, name_size,
+			Color(0.97, 0.45, 0.38) if bad else Color(aura, 0.95))
+		if row.has("value"):
+			draw_string(ink.serif, Vector2(x0, y + 20), String(row.value), HORIZONTAL_ALIGNMENT_RIGHT, memory_x - x0, 17, Color(aura, 0.95))
+		else:
+			var strength := float(row.get("strength", -1.0))
+			if strength >= 0.0:
+				var s_color := Color(0.97, 0.45, 0.38) if strength <= 0.0 else (Color(aura, 0.95) if strength >= 0.95 else Color(dim, 0.95))
+				draw_string(ink.serif, Vector2(strength_x - 90, y + 20), "%d%%" % roundi(strength * 100.0), HORIZONTAL_ALIGNMENT_RIGHT, 90, 17, s_color)
+			var memory := float(row.get("memory", -1.0))
+			if memory >= 0.0:
+				draw_string(ink.serif, Vector2(memory_x - 90, y + 20), "%.1f" % memory, HORIZONTAL_ALIGNMENT_RIGHT, 90, 17,
+					warm if heavy else Color(aura, 0.95))
+		var why := String(row.get("why", ""))
+		if heavy and not why.is_empty():
+			why = "dearest: " + why
+		elif heavy:
+			why = "the dearest part"
+		if not why.is_empty():
+			draw_string(ink.italic, Vector2(x0, y + 44), why, HORIZONTAL_ALIGNMENT_LEFT, memory_x - x0, 14,
+				Color(warm, 0.95) if heavy else Color(dim, 0.85))
+		y += ROW_H

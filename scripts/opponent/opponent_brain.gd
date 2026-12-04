@@ -15,13 +15,15 @@ extends RefCounted
 ##   reads it, it aims at the thinnest region (a guard on the forearms leaves
 ##   the legs and body thin). In hides that from it, until it looks with Gyo.
 
-enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO }
+enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO, HATSU }
 enum Move { JAB, HEAVY, KICK, FEINT }
 enum Reflex { NONE, GUARD, SLIP }
 
 const R := AuraFlow.Region
 const MOVE_NAMES := ["jab", "heavy", "kick", "feint"]
-const ACTION_NAMES := ["hold", "circle", "approach", "retreat", "attack", "gyo"]
+const ACTION_NAMES := ["hold", "circle", "approach", "retreat", "attack", "gyo", "hatsu"]
+const LINE := &"line"
+const COCOON := &"cocoon"
 ## Target zones it chooses between (legs read as the lead leg).
 const ZONES := [R.HEAD, R.TORSO, R.LEFT_LEG]
 
@@ -43,6 +45,18 @@ class Seen:
 	var densities := {}
 	var health := 1.0
 	var exhausted := false
+	## Her own Hatsu holds them: bind strength on them from her (0 = none), slowed by her.
+	var bound := 0.0
+	var slowed := false
+	## Their own field (or trap): metres from her to its edge (< 0 inside; INF if none).
+	var their_field := INF
+	## Their ranged Hatsu is gathering or flying.
+	var their_ranged := false
+	## Their blow just ended (the beat after it), and they have swung lately.
+	var recovering := false
+	var pressing := false
+	## Keeping out of reach.
+	var kiting := false
 
 
 ## Its own state.
@@ -53,6 +67,13 @@ class Own:
 	## Seconds since its last attack ended.
 	var since_attack := 10.0
 	var circle := 1.0
+	## Hatsu moves ready to use now (ids), Cocoon lying armed, seconds since
+	## its last Hatsu move, seconds into the bout, how far its line reaches.
+	var hatsu_ready: Array[StringName] = []
+	var cocoon_armed := false
+	var since_hatsu := 99.0
+	var bout_time := 99.0
+	var line_range := 8.0
 
 
 class Plan:
@@ -64,10 +85,19 @@ class Plan:
 	## The heavy blow is a true Ko this time.
 	var ko := false
 	var reason := ""
+	## Action.HATSU: which move (OpponentHatsu id).
+	var hatsu: StringName = &""
+	## A combination: the blows that follow (Move) and the pause before each (s).
+	var combo: Array[int] = []
+	var rhythm: Array[float] = []
+	## Keep the guard up while doing it (against their ranged Hatsu).
+	var guard := false
 
 
 var profile: OpponentTier.Profile
 var rng := RandomNumberGenerator.new()
+## What it has noticed this bout (null = nothing): turns habits against them.
+var notebook: OpponentNotebook
 
 
 func _init(profile_: OpponentTier.Profile = null, seed_ := -1) -> void:
@@ -99,8 +129,28 @@ func decide(seen: Seen, me: Own) -> Plan:
 		plan.action = Action.ATTACK if seen.distance < reach + 1.4 else Action.APPROACH
 		plan.reason = "ko is bare"
 		return plan
-	# They hide their aura: look with Gyo now and then.
-	if hidden_from(seen, me) and me.reserve > 0.3 and rng.randf() < 0.25 + 0.5 * profile.read_chance:
+	# Held by its silk: punish it now, before it wears off.
+	if seen.bound > 0.25 or (seen.slowed and seen.distance < reach + 1.0):
+		plan.target = _thinnest(seen, [R.TORSO, R.HEAD])
+		plan.move = Move.HEAVY
+		plan.ko = profile.uses_ko and me.reserve > 0.45 and rng.randf() < 0.4
+		plan.action = Action.ATTACK if seen.distance < reach + 1.4 else Action.APPROACH
+		plan.reason = "punish the held"
+		return plan
+	# Their field: don't stand in it.
+	if seen.their_field < 0.8:
+		plan.action = Action.RETREAT
+		plan.reason = "out of the field"
+		return plan
+	# Their ranged Hatsu coming: guard turned to it, moving off the line.
+	if seen.their_ranged and seen.distance > reach + 0.4:
+		plan.guard = profile.level >= OpponentTier.Level.STEADY
+		plan.action = Action.APPROACH if habit(&"ranged") > 0.5 else Action.CIRCLE
+		plan.circle = me.circle if rng.randf() < 0.5 else -me.circle
+		plan.reason = "shield vs shot"
+		return plan
+	# They hide their aura: look with Gyo now and then (sooner once it knows they do).
+	if hidden_from(seen, me) and me.reserve > 0.3 and rng.randf() < 0.25 + 0.5 * profile.read_chance + 0.4 * habit(&"in_user"):
 		plan.action = Action.GYO
 		plan.reason = "in hides it"
 		return plan
@@ -117,6 +167,19 @@ func decide(seen: Seen, me: Own) -> Plan:
 	if seen.distance < reach - 0.35:
 		plan.action = Action.RETREAT
 		plan.reason = "too close"
+		return plan
+	# The ability, when the moment is right for it.
+	var hatsu := choose_hatsu(seen, me)
+	if hatsu != &"":
+		plan.action = Action.HATSU
+		plan.hatsu = hatsu
+		plan.reason = "hatsu %s" % hatsu
+		return plan
+	# Their field is up and she is just outside it: wait at its edge rather
+	# than walking back in (her line still reaches across).
+	if seen.their_field < 1.6:
+		plan.action = Action.CIRCLE if rng.randf() < 0.6 else Action.HOLD
+		plan.reason = "edge of the field"
 		return plan
 	if seen.distance > outside + 0.7:
 		plan.action = Action.APPROACH
@@ -157,6 +220,74 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 			plan.move = Move.JAB if rng.randf() < 0.65 else Move.HEAVY
 	plan.ko = plan.move == Move.HEAVY and profile.uses_ko and me.reserve > 0.5 and rng.randf() < 0.35
 	plan.reason = "read %s" % AuraFlow.REGION_NAMES[plan.target] if read else "guess"
+	_add_combo(plan)
+
+
+## A trained fighter strings blows together, and varies the beat between
+## them: mostly a quick follow, now and then a held half-beat that catches a
+## guard coming down too early.
+func _add_combo(plan: Plan) -> void:
+	if plan.ko or rng.randf() >= profile.combo_chance:
+		return
+	var follow: Array[int] = []
+	match plan.move:
+		Move.JAB:
+			var r := rng.randf()
+			follow.append(Move.JAB if r < 0.35 else (Move.HEAVY if r < 0.75 else Move.KICK))
+		Move.KICK:
+			follow.append(Move.JAB)
+		Move.HEAVY:
+			follow.append(Move.KICK if rng.randf() < 0.5 else Move.JAB)
+	if profile.level >= OpponentTier.Level.ADEPT and follow[0] == Move.JAB and rng.randf() < 0.45:
+		follow.append(Move.HEAVY)
+	for m in follow:
+		plan.combo.append(m)
+		plan.rhythm.append(rng.randf_range(0.26, 0.42) if rng.randf() < profile.broken_rhythm else rng.randf_range(0.02, 0.09))
+
+
+## How sure it is of one of their habits, as far as it turns habits against them.
+func habit(id: StringName) -> float:
+	return notebook.habit(id) * profile.adapts if notebook else 0.0
+
+
+## Which Hatsu move to use now (&"" for none). The line from range (an
+## opener, against someone keeping away, into a recovering or spent body),
+## Cocoon armed against someone who keeps rushing in. Never into a guard it
+## can see costing it, never when its reserve can't spare it, never on a
+## partner already beaten.
+func choose_hatsu(seen: Seen, me: Own) -> StringName:
+	if me.hatsu_ready.is_empty() or me.since_hatsu < profile.hatsu_gap or seen.health < 0.3:
+		return &""
+	if LINE in me.hatsu_ready and seen.distance > profile.reach + 1.2 and seen.distance < me.line_range:
+		var chance := profile.hatsu_chance + 0.35 * habit(&"kites") + 0.2 * habit(&"ranged")
+		if seen.recovering or seen.exhausted:
+			chance += 0.25
+		if me.bout_time < 4.0 and profile.level >= OpponentTier.Level.ADEPT:
+			chance += 0.3 # An opener.
+		if seen.guarding:
+			chance *= 0.45 # Ryu on the forearms takes the gum.
+		if seen.ken:
+			chance *= 0.5
+		if rng.randf() < chance:
+			return LINE
+	if COCOON in me.hatsu_ready and not me.cocoon_armed and seen.distance < profile.outside + 0.6:
+		var chance := 0.06 + 0.45 * habit(&"rushes") + (0.2 if seen.pressing else 0.0)
+		if rng.randf() < chance:
+			return COCOON
+	return &""
+
+
+## Their blow has just ended near it: is the guard down long enough to hit?
+func counter_after_strike(seen: Seen) -> bool:
+	if profile.level < OpponentTier.Level.STEADY or seen.distance > profile.reach + 0.45:
+		return false
+	var h := habit(&"drops_guard")
+	return h > 0.25 and rng.randf() < 0.35 + 0.5 * h
+
+
+## Held by someone's Nen (bind or compel of `strength`): flare Ren to break it?
+func break_hold(strength: float, reserve: float) -> bool:
+	return profile.ren_break > strength and reserve > 0.25 and rng.randf() < 0.6
 
 
 ## The zone (of `zones`) where their aura is thinnest. Legs read as both legs.

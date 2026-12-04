@@ -53,6 +53,8 @@ var glow := true
 var hud_scale := 1.4
 var glyphs := Glyphs.XBOX
 var show_control_hints := true
+## The control hints list everything (true) or only what matters right now.
+var hints_expanded := false
 
 # Audio (linear 0..1, applied to the buses of the same name)
 var volume_master := 0.8
@@ -86,6 +88,7 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			autotest = true
+	_add_ui_actions()
 	for action: StringName in InputMap.get_actions():
 		if str(action).begins_with("ui_"):
 			continue
@@ -98,6 +101,33 @@ func _ready() -> void:
 	apply_all()
 	get_tree().node_added.connect(_on_node_added)
 	get_tree().root.size_changed.connect(func() -> void: _apply_scene(get_tree().current_scene))
+
+
+## Interface actions registered here (InputSetup holds the game's): the key
+## that opens or shortens the control hints (F1 / right stick click).
+func _add_ui_actions() -> void:
+	if InputMap.has_action(&"hints_toggle"):
+		return
+	InputMap.add_action(&"hints_toggle", 0.2)
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_F1
+	InputMap.action_add_event(&"hints_toggle", key)
+	var button := InputEventJoypadButton.new()
+	button.button_index = JOY_BUTTON_RIGHT_STICK
+	InputMap.action_add_event(&"hints_toggle", button)
+
+
+## The hints key: shows the full list, or back to the short row (and turns
+## the hints back on if they were off).
+func toggle_hints() -> void:
+	if not show_control_hints:
+		show_control_hints = true
+		hints_expanded = false
+		_apply_scene(get_tree().current_scene)
+	else:
+		hints_expanded = not hints_expanded
+	changed.emit()
+	save_settings()
 
 
 func _input(event: InputEvent) -> void:
@@ -298,7 +328,7 @@ static func string_to_event(text: String) -> InputEvent:
 const _SAVED := {
 	"camera": ["mouse_sensitivity", "stick_sensitivity", "invert_y", "fov", "camera_shake", "stick_deadzone"],
 	"display": ["window_mode", "vsync", "fps_cap", "render_scale", "msaa", "shadow_quality", "ssao", "glow"],
-	"interface": ["hud_scale", "glyphs", "show_control_hints"],
+	"interface": ["hud_scale", "glyphs", "show_control_hints", "hints_expanded"],
 	"audio": ["volume_master", "volume_music", "volume_sfx", "volume_ambience", "volume_ui"],
 }
 
@@ -411,6 +441,8 @@ func _apply_scene(scene: Node) -> void:
 	var hints := scene.get_node_or_null("HUD/Controls") as CanvasItem
 	if hints:
 		hints.visible = show_control_hints
+	# Hiding and showing the HUD fades rather than pops.
+	HudFader.attach(scene.get_node_or_null("HUD") as CanvasLayer)
 
 
 ## HUD scale, shrunk if needed so the control still fits across the screen

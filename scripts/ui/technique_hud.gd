@@ -33,8 +33,8 @@ const CHIP_HEIGHT := 48.0
 const CHIP_GAP := 6.0
 const MAX_MOTES := 70
 ## Readout row baselines.
-const ROW_1 := 88.0
-const ROW_2 := 112.0
+const ROW_1 := 94.0
+const ROW_2 := 122.0
 
 const COLOR_PANEL := Color(0.05, 0.06, 0.09, 0.72)
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
@@ -133,6 +133,7 @@ func _ready() -> void:
 	custom_minimum_size = PANEL_SIZE
 	size = PANEL_SIZE
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiStyle.arrange_panels.call_deferred(get_parent())
 	# Distance-field rendering keeps glyphs sharp when the panels are scaled up.
 	_kanji_font.multichannel_signed_distance_field = true
 	_kanji_font.font_names = PackedStringArray(["Hiragino Mincho ProN", "Hiragino Sans", "Yu Mincho",
@@ -567,10 +568,10 @@ func _draw_chips() -> void:
 		var label: String = technique.name
 		var label_color := Color(COLOR_DIM, (0.4 + 0.5 * on) * (1.0 - 0.45 * locked))
 		if refused > 0.0 and locked > 0.5:
-			label = "NOT LEARNED"
+			label = "SEALED"
 			label_color = Color(SEAL_RED.lerp(COLOR_DIM, 1.0 - refused), 0.5 + 0.5 * refused)
-		draw_string(font, Vector2(rect.position.x, rect.position.y + 40.0), label, HORIZONTAL_ALIGNMENT_CENTER,
-			width, 9 if label.length() < 6 else 7, label_color)
+		draw_string(font, Vector2(rect.position.x, rect.position.y + 41.0), label, HORIZONTAL_ALIGNMENT_CENTER,
+			width, UiStyle.SIZE_LABEL if label.length() <= 6 else 9, label_color)
 		if locked > 0.01 or _unsealed[key] > 0.0:
 			_draw_seal(rect, locked, refused, _unsealed[key])
 		elif not _nen.progress.sandbox:
@@ -652,25 +653,17 @@ func _draw_readouts() -> void:
 	var cost_on := _drain_shown > 0.05
 	var regen := _nen.aura.stats.regen
 	var cost_color := COLOR_LOSS if _drain_shown > regen else (COLOR_TEXT if cost_on else Color(COLOR_DIM, 0.6))
-	draw_string(font, Vector2(right, ROW_2), "COST", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, COLOR_DIM)
-	draw_string(font, Vector2(right, ROW_2), "%.1f AP/s" % _drain_shown, HORIZONTAL_ALIGNMENT_RIGHT, cell, 13, cost_color)
-
-	# Thin rule under the readouts, then the combat keys.
-	draw_line(Vector2(left, ROW_2 + 10.0), Vector2(PANEL_SIZE.x - 14.0, ROW_2 + 10.0), Color(COLOR_AURA, 0.06), 1.0)
-	draw_string(font, Vector2(left, PANEL_SIZE.y - 8.0), "%s strike  ·  %s guard" % [Settings.hint(&"attack"), _guard_hint()],
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(COLOR_DIM, 0.7))
-
-
-func _guard_hint() -> String:
-	var events := Settings.events_for(&"guard", Settings.active_device)
-	if events.size() < 2:
-		return Settings.hint(&"guard")
-	return "%s / %s" % [Settings.event_label(events[0]), Settings.event_label(events[1])]
+	draw_string(font, Vector2(right, ROW_2), "COST", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, COLOR_DIM)
+	draw_string(font, Vector2(right, ROW_2), "%.1f AP/s" % _drain_shown, HORIZONTAL_ALIGNMENT_RIGHT, cell, UiStyle.SIZE_BODY, cost_color)
+	# A hairline between the two rows (the keys live in the control hints).
+	draw_line(Vector2(left, (ROW_1 + ROW_2) * 0.5 - 4.0), Vector2(PANEL_SIZE.x - 14.0, (ROW_1 + ROW_2) * 0.5 - 4.0),
+		Color(COLOR_AURA, 0.05), 1.0)
 
 
 func _readout(font: Font, at: Vector2, width: float, label: String, value: String, active: bool) -> void:
-	draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, COLOR_DIM)
-	draw_string(font, at, value, HORIZONTAL_ALIGNMENT_RIGHT, width, 13, COLOR_TEXT if active else Color(COLOR_DIM, 0.6))
+	draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, COLOR_DIM)
+	draw_string(font, at, value, HORIZONTAL_ALIGNMENT_RIGHT, width, UiStyle.SIZE_BODY,
+		COLOR_TEXT if active else Color(COLOR_DIM, 0.45))
 
 
 # --- Held techniques (Ken, In, Shu) ------------------------------------------
@@ -718,14 +711,14 @@ func _draw_held_strip() -> void:
 		var label: String = technique.name
 		var label_color := Color(COLOR_DIM, (0.45 + 0.5 * on) * alpha)
 		if refused > 0.0 and locked > 0.5:
-			label = "NOT LEARNED"
+			label = "SEALED"
 			label_color = Color(SEAL_RED.lerp(COLOR_DIM, 1.0 - refused), (0.5 + 0.5 * refused) * _strip)
 		elif broke > 0.3:
 			label = "SPENT"
 			label_color = Color(COLOR_LOSS, _strip)
-		draw_string(font, Vector2(text_x, rect.position.y + 13.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1,
-			9 if label.length() < 6 else 7, label_color)
-		draw_string(font, Vector2(text_x, rect.position.y + 13.0), _held_value(key), HORIZONTAL_ALIGNMENT_RIGHT, text_w, 10,
+		draw_string(font, Vector2(text_x, rect.position.y + 14.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			UiStyle.SIZE_LABEL if label.length() <= 6 else 9, label_color)
+		draw_string(font, Vector2(text_x, rect.position.y + 14.0), _held_value(key), HORIZONTAL_ALIGNMENT_RIGHT, text_w, UiStyle.SIZE_LABEL,
 			Color(COLOR_TEXT if on > 0.5 else COLOR_DIM, (0.4 + 0.6 * on) * alpha))
 		# The level: Ken's endurance left, In's depth, Shu's coat.
 		var bar := Rect2(text_x, rect.position.y + 19.0, text_w, 3.0)

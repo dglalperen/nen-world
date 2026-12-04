@@ -18,17 +18,20 @@ extends Control
 ## and ring travel, and a reveal flourish plays when `type_revealed` fires.
 ##
 ## Progression: until Hatsu is learned the Hatsu block reads as sealed, and
-## pressing V flashes "not learned". Story mode drops the debug type switch
-## from the hints.
+## pressing V flashes "not learned".
+##
+## Long Hatsu status (vows: "Sealed 3:12 · Chant 0.4 s · 2 of 3 uses left")
+## wraps onto a second line rather than being cut; the keys live in the
+## control hints at the top, not here.
 
-const PANEL_SIZE := Vector2(286, 150)
-const HEX_CENTRE := Vector2(74, 64)
-const HEX_RADIUS := 30.0
-const DIVIDER_X := 154.0
-const RIGHT_X := 164.0
-const RIGHT_W := PANEL_SIZE.x - RIGHT_X - 12.0
-const KANJI_SIZE := 10
-const PERCENT_SIZE := 8
+const PANEL_SIZE := Vector2(340, 150)
+const HEX_CENTRE := Vector2(76, 72)
+const HEX_RADIUS := 32.0
+const DIVIDER_X := 156.0
+const RIGHT_X := 168.0
+const RIGHT_W := PANEL_SIZE.x - RIGHT_X - 14.0
+const KANJI_SIZE := 11
+const PERCENT_SIZE := 10
 
 const COLOR_PANEL := Color(0.05, 0.06, 0.09, 0.72)
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
@@ -53,8 +56,6 @@ var _select_flash := 0.0
 var _active := 0.0
 var _power := 0.0
 var _last_type := -1
-var _hint := ""
-var _hint_timer := 0.0
 var _kanji_font := SystemFont.new()
 var _refused := 0.0
 const COLOR_SEAL := Color(0.86, 0.25, 0.2)
@@ -64,6 +65,7 @@ func _ready() -> void:
 	custom_minimum_size = PANEL_SIZE
 	size = PANEL_SIZE
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiStyle.arrange_panels.call_deferred(get_parent())
 	# Distance-field rendering keeps glyphs sharp when the panels are scaled up.
 	_kanji_font.multichannel_signed_distance_field = true
 	_kanji_font.font_names = PackedStringArray(["Hiragino Mincho ProN", "Hiragino Sans", "Yu Mincho",
@@ -87,19 +89,7 @@ func _process(delta: float) -> void:
 		_ring = float(_nen.hatsu_category)
 		_ring_ready = true
 	_time += delta
-	_hint_timer -= delta
 	_refused = maxf(0.0, _refused - delta * 1.1)
-	if _hint_timer <= 0.0:
-		_hint_timer = 1.0
-		if _nen.progress.sandbox:
-			_hint = "%s use  ·  %s–%s try other types  ·  %s change type (debug)" % [
-				Settings.hint(&"hatsu", "V"), Settings.hint(&"hatsu_select_1", "1"), Settings.hint(&"hatsu_select_6", "6"),
-				Settings.hint(&"nen_type_cycle", "F2")]
-		elif _nen.knows(NenProgress.Technique.HATSU):
-			_hint = "%s use  ·  %s–%s try other types" % [
-				Settings.hint(&"hatsu", "V"), Settings.hint(&"hatsu_select_1", "1"), Settings.hint(&"hatsu_select_6", "6")]
-		else:
-			_hint = "Hatsu comes after Ren"
 	var own_type := _nen.nen_type
 	var ease := 1.0 - exp(-7.0 * delta)
 	for i in NenType.COUNT:
@@ -149,15 +139,10 @@ func _draw() -> void:
 	panel.border_color = Color(COLOR_AURA, 0.12 + 0.5 * maxf(_reveal, _type_flash * 0.6))
 	panel.set_border_width_all(1)
 	draw_style_box(panel, Rect2(Vector2.ZERO, PANEL_SIZE))
-	draw_line(Vector2(DIVIDER_X, 14), Vector2(DIVIDER_X, PANEL_SIZE.y - 28), Color(COLOR_AURA, 0.08), 1.0)
+	draw_line(Vector2(DIVIDER_X, 14), Vector2(DIVIDER_X, PANEL_SIZE.y - 14), Color(COLOR_AURA, 0.08), 1.0)
 	_draw_hexagon()
 	_draw_type_block()
 	_draw_hatsu_block()
-	var font := get_theme_default_font()
-	var hint_size := 10
-	while hint_size > 7 and font.get_string_size(_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, hint_size).x > PANEL_SIZE.x - 24:
-		hint_size -= 1
-	draw_string(font, Vector2(12, PANEL_SIZE.y - 8), _hint, HORIZONTAL_ALIGNMENT_LEFT, -1, hint_size, Color(COLOR_DIM, 0.7))
 
 
 func _vertex(i: float, radius: float) -> Vector2:
@@ -261,24 +246,24 @@ func _draw_label(i: int, point: Vector2, own: float, known: float, font: Font) -
 
 func _draw_type_block() -> void:
 	var font := get_theme_default_font()
-	draw_string(font, Vector2(RIGHT_X, 21), "NEN TYPE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, COLOR_DIM)
+	draw_string(font, Vector2(RIGHT_X, 22), "NEN TYPE", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, COLOR_DIM)
 	if _nen.type_known:
 		var own := _nen.nen_type
 		var flash := maxf(_type_flash, _reveal)
 		var name: String = NenType.USER_NAMES[own].to_upper()
-		var at := Vector2(RIGHT_X, 39)
+		var at := Vector2(RIGHT_X, 41)
 		if flash > 0.01:
-			draw_string_outline(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, 6, Color(COLOR_AURA, 0.3 * flash))
-		draw_string(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(COLOR_TEXT.lerp(Color.WHITE, flash), _known))
-		draw_string(_kanji_font, Vector2(RIGHT_X, 55), NenType.KANJI[own], HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
+			draw_string_outline(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 6, Color(COLOR_AURA, 0.3 * flash))
+		draw_string(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(COLOR_TEXT.lerp(Color.WHITE, flash), _known))
+		draw_string(_kanji_font, Vector2(RIGHT_X, 58), NenType.KANJI[own], HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 			Color(COLOR_AURA.lerp(Color.WHITE, flash), 0.85 * _known))
-		var kanji_w := _kanji_font.get_string_size(NenType.KANJI[own], HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		draw_string(font, Vector2(RIGHT_X + kanji_w + 6, 54), "own type", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(COLOR_DIM, _known))
+		var kanji_w := _kanji_font.get_string_size(NenType.KANJI[own], HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		draw_string(font, Vector2(RIGHT_X + kanji_w + 6, 57), "own type", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, Color(COLOR_DIM, _known))
 	else:
-		draw_string(font, Vector2(RIGHT_X, 38), "TYPE UNKNOWN", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(COLOR_DIM, 0.9))
-		draw_string(font, Vector2(RIGHT_X, 53), "Find the glass of water", HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+		draw_string(font, Vector2(RIGHT_X, 41), "Unknown", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(COLOR_DIM, 0.9))
+		draw_string(font, Vector2(RIGHT_X, 57), "Find the glass of water", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL,
 			Color(COLOR_AURA, 0.55 + 0.25 * sin(_time * 2.2)))
-	draw_line(Vector2(RIGHT_X, 62), Vector2(PANEL_SIZE.x - 12, 62), Color(COLOR_AURA, 0.06), 1.0)
+	draw_line(Vector2(RIGHT_X, 66), Vector2(PANEL_SIZE.x - 14, 66), Color(COLOR_AURA, 0.06), 1.0)
 
 
 func _draw_hatsu_block() -> void:
@@ -286,39 +271,49 @@ func _draw_hatsu_block() -> void:
 	var category := _nen.hatsu_category
 	var technique := _nen.hatsu
 	var has := technique != null and is_instance_valid(technique)
-	var header: String = "HATSU · " + (NenType.CATEGORY_NAMES[category] as String).to_upper()
-	draw_string(font, Vector2(RIGHT_X, 76), header, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-		COLOR_DIM.lerp(COLOR_AURA, _select_flash))
 	var learned := _nen.knows(NenProgress.Technique.HATSU)
-	var name := _fit(font, technique.display_name() if has and learned else "Sealed", 14, RIGHT_W)
-	# Long status lines shrink a little before they are cut.
-	var status_text: String = technique.status_text() if has else "No technique here yet"
-	if not learned:
-		status_text = "Not learned yet"
-	var status_size := 10
-	while status_size > 8 and font.get_string_size(status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, status_size).x > RIGHT_W:
-		status_size -= 1
-	var status := _fit(font, status_text, status_size, RIGHT_W)
+	# Header with the power (the affinity for this category) on the right.
+	var header: String = "HATSU · " + (NenType.CATEGORY_NAMES[category] as String).to_upper()
+	draw_string(font, Vector2(RIGHT_X, 82), _fit(font, header, UiStyle.SIZE_LABEL, RIGHT_W), HORIZONTAL_ALIGNMENT_LEFT, -1,
+		UiStyle.SIZE_LABEL, COLOR_DIM.lerp(COLOR_AURA, _select_flash))
+
+	var name := _fit(font, technique.display_name() if has and learned else "Sealed", 15, RIGHT_W)
 	var slide := _select_flash * 6.0
 	var name_color := (COLOR_TEXT if has else COLOR_DIM).lerp(Color.WHITE, _active)
-	var at := Vector2(RIGHT_X + slide, 93)
+	var at := Vector2(RIGHT_X + slide, 100)
 	if _active > 0.02:
-		draw_string_outline(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 7,
+		draw_string_outline(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, 7,
 			Color(COLOR_AURA, 0.32 * _active * (0.75 + 0.25 * sin(_time * 8.0))))
-	draw_string(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(name_color, 1.0 - _select_flash * 0.5))
-	var status_color := COLOR_DIM.lerp(COLOR_AURA, _active)
-	if _refused > 0.0:
-		status_color = status_color.lerp(COLOR_SEAL, minf(_refused * 1.5, 1.0))
-	draw_string(font, Vector2(RIGHT_X + sin(_refused * 30.0) * 2.0 * _refused, 107), status, HORIZONTAL_ALIGNMENT_LEFT, -1,
-		status_size, status_color)
+	draw_string(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(name_color, 1.0 - _select_flash * 0.5))
 	if not learned:
-		var seal := Rect2(RIGHT_X + font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 8.0, 81.0, 15.0, 15.0)
+		var seal := Rect2(RIGHT_X + font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 8.0, 87.0, 15.0, 15.0)
 		draw_rect(seal, Color(COLOR_SEAL.lerp(Color(1, 0.5, 0.4), _refused), 0.8))
 		draw_string(_kanji_font, Vector2(seal.position.x, seal.position.y + 12.0), "封", HORIZONTAL_ALIGNMENT_CENTER, 15, 12,
 			Color(1, 0.93, 0.88))
 
-	# Power: the affinity this user has for the category.
-	var bar := Rect2(RIGHT_X, 114, RIGHT_W - 34, 4)
+	# Power bar: thin, under the name, with the affinity beside it. Sealed,
+	# the number means nothing yet, so the room goes to the status instead.
+	if learned:
+		_draw_power_bar(font)
+
+	# Status: up to two lines, wrapped at its " · " parts before it is cut.
+	var status_text: String = technique.status_text() if has else "No technique here yet"
+	if not learned:
+		status_text = "Not learned yet  ·  it comes after Ren"
+	var status_color := COLOR_DIM.lerp(COLOR_AURA, _active)
+	if _refused > 0.0:
+		status_color = status_color.lerp(COLOR_SEAL, minf(_refused * 1.5, 1.0))
+	var lines := UiStyle.wrap(font, status_text, UiStyle.SIZE_SMALL, RIGHT_W, 2)
+	var top := 125.0 if learned else 120.0
+	for i in lines.size():
+		draw_string(font, Vector2(RIGHT_X + sin(_refused * 30.0) * 2.0 * _refused, top + i * 15), lines[i],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL, status_color)
+
+
+func _draw_power_bar(font: Font) -> void:
+	var bar := Rect2(RIGHT_X, 107, RIGHT_W - 38.0, 3)
+	draw_string(font, Vector2(RIGHT_X, 112), "%d%%" % roundi(_power * 100.0), HORIZONTAL_ALIGNMENT_RIGHT, RIGHT_W,
+		UiStyle.SIZE_LABEL, COLOR_TEXT if _power > 0.0 else Color(COLOR_DIM, 0.6))
 	var track := StyleBoxFlat.new()
 	track.bg_color = COLOR_TRACK
 	track.set_corner_radius_all(2)
@@ -328,8 +323,6 @@ func _draw_hatsu_block() -> void:
 		fill.bg_color = Color(COLOR_AURA.lerp(Color.WHITE, _active), 0.5 + 0.5 * maxf(_active, 0.4))
 		fill.set_corner_radius_all(2)
 		draw_style_box(fill, Rect2(bar.position, Vector2(bar.size.x * _power, bar.size.y)))
-	draw_string(font, Vector2(RIGHT_X, 120), "%d%%" % roundi(_power * 100.0), HORIZONTAL_ALIGNMENT_RIGHT, RIGHT_W, 10,
-		COLOR_TEXT if _power > 0.0 else Color(COLOR_DIM, 0.6))
 
 
 ## `text` shortened with an ellipsis to fit `width` at `font_size`.

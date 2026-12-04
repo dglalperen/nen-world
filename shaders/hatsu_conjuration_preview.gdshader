@@ -36,5 +36,5 @@ void fragment() {
 	float stutter = mix(0.35 + 0.35 * step(0.5, fract(TIME * 7.0)), 1.0, valid);
 	float a = (edge * 0.75 + soft_edge * 0.12 + wisps * 0.16 + 0.04 + band) * grow * stutter;
 	ALBEDO = tint * energy;
-	ALPHA = clamp(a, 0.0, 1.0);
+	ALPHA *= clamp(a, 0.0, 1.0);
 }

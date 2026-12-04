@@ -6,7 +6,7 @@ extends Control
 ## grows again while its slip is up updates the same slip (no stacking spam);
 ## at most a few slips show at once. Also used for proficiency milestones.
 
-const SLIP_SIZE := Vector2(250, 46)
+const SLIP_SIZE := Vector2(270, 50)
 const GAP := 8.0
 const MAX_SLIPS := 3
 const SHOW_TIME := 2.8
@@ -63,7 +63,11 @@ func _process(delta: float) -> void:
 
 func _draw() -> void:
 	var right := get_viewport_rect().size.x - 24.0
-	var y := 96.0
+	var y := 64.0
+	# Under the multiplayer roster when it's up (same corner).
+	var net_hud := get_node_or_null(^"/root/Net/NetHud")
+	if net_hud and net_hud.has_method(&"list_bottom"):
+		y = maxf(y, float(net_hud.call(&"list_bottom")) + 10.0)
 	for slip in _slips:
 		var age: float = slip.age
 		var slide_in := _ease_out(clampf(age / SLIDE_TIME, 0.0, 1.0))
@@ -95,20 +99,20 @@ func _draw_slip(rect: Rect2, slip: Dictionary, alpha: float) -> void:
 	draw_colored_polygon(torn, Color(PAPER, 0.93 * alpha))
 
 	# Red stamp with the kanji.
-	var stamp := Rect2(rect.position + Vector2(8, 7), Vector2(32, 32))
+	var stamp := Rect2(rect.position + Vector2(9, 8), Vector2(34, 34))
 	var seal := StyleBoxFlat.new()
 	seal.bg_color = Color(SEAL_RED.lerp(Color(0.9, 0.2, 0.12), flash), 0.9 * alpha)
 	seal.set_corner_radius_all(3)
 	draw_style_box(seal, stamp)
-	draw_string(_kanji_font, Vector2(stamp.position.x, stamp.position.y + 25), slip.kanji, HORIZONTAL_ALIGNMENT_CENTER,
-		stamp.size.x, 21, Color(0.99, 0.94, 0.88, alpha))
+	draw_string(_kanji_font, Vector2(stamp.position.x, stamp.position.y + 26), slip.kanji, HORIZONTAL_ALIGNMENT_CENTER,
+		stamp.size.x, 22, Color(0.99, 0.94, 0.88, alpha))
 
-	var text_x := rect.position.x + 50.0
-	draw_string(_serif, Vector2(text_x, rect.position.y + 19), slip.title, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(INK, alpha))
-	draw_string(_serif, Vector2(text_x, rect.position.y + 19), slip.detail, HORIZONTAL_ALIGNMENT_RIGHT,
-		rect.end.x - text_x - 10.0, 12, Color(0.4, 0.17, 0.11, alpha))
+	var text_x := rect.position.x + 54.0
+	draw_string(_serif, Vector2(text_x, rect.position.y + 21), slip.title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(INK, alpha))
+	draw_string(_serif, Vector2(text_x, rect.position.y + 21), slip.detail, HORIZONTAL_ALIGNMENT_RIGHT,
+		rect.end.x - text_x - 12.0, 14, Color(0.45, 0.15, 0.1, alpha))
 	# Ink bar: a thin brushed line filling to the level, a bright edge on growth.
-	var bar := Rect2(text_x, rect.position.y + 29, rect.end.x - text_x - 12.0, 5)
+	var bar := Rect2(text_x, rect.position.y + 32, rect.end.x - text_x - 14.0, 5)
 	draw_rect(bar, Color(INK, 0.1 * alpha))
 	var fill: float = clampf(slip.shown_level, 0.0, 1.0)
 	if fill > 0.0:

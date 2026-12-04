@@ -77,6 +77,7 @@ func show_line(speaker: String, kanji: String, text: String) -> void:
 	typing = true
 	_done_time = 0.0
 	_clear_choices()
+	_text.custom_minimum_size.y = 78
 	showing = true
 	visible = true
 	_hint.text = ""
@@ -98,6 +99,7 @@ func show_choices(options: Array) -> void:
 		_choice_box.add_child(button)
 		_choice_buttons.append(button)
 	_refresh_choices()
+	_text.custom_minimum_size.y = 0
 	_mouse_before = Input.mouse_mode
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -137,7 +139,8 @@ static func key_cap(action: String) -> String:
 		label = Settings.move_hint()
 	elif InputMap.has_action(action):
 		label = Settings.hint(StringName(action))
-	return "[bgcolor=#dceaff2a][color=#ffffff][b] %s [/b][/color][/bgcolor]" % label
+	# A plate like UiStyle.draw_key_cap's (no synthetic bold: it smears small glyphs).
+	return "[bgcolor=#dceaff30][color=#ffffff] %s [/color][/bgcolor]" % label
 
 
 # --- Frame --------------------------------------------------------------------
@@ -160,13 +163,17 @@ func _process(delta: float) -> void:
 	elif showing:
 		_done_time += delta
 		if choices.is_empty():
-			var blink := 0.55 + 0.45 * sin(_time * 4.0)
-			_hint.text = "%s  ▸" % Settings.hint(&"interact")
+			# Breathes gently once the line is done: this is how to go on.
+			var blink := 0.6 + 0.4 * sin(_time * 4.0)
+			_hint.text = "%s  continue  ▸" % Settings.hint(&"interact")
 			_hint.modulate.a = blink
 			if auto_advance >= 0.0 and _done_time >= auto_advance:
 				_advance(false)
 		else:
-			_hint.text = ""
+			var pad := Settings.active_device == Settings.Device.CONTROLLER
+			_hint.text = "%s choose  ·  %s confirm" % ["Left Stick" if pad else "%s/%s or 1–%d" % [
+				Settings.hint(&"move_forward"), Settings.hint(&"move_back"), choices.size()], Settings.hint(&"interact")]
+			_hint.modulate.a = 0.9
 			if auto_advance >= 0.0 and _done_time >= auto_advance + 0.3:
 				_choose(clampi(auto_choice, 0, choices.size() - 1))
 	_portrait.queue_redraw()

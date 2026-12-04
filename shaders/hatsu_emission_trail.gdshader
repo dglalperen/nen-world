@@ -26,5 +26,5 @@ void fragment() {
 	float wisps = smoothstep(cut, cut + 0.3, n);
 	float head = 1.0 - UV.x;
 	ALBEDO = color * energy * (1.0 + 0.8 * head * head);
-	ALPHA = clamp(soft * wisps * COLOR.a, 0.0, 1.0);
+	ALPHA *= clamp(soft * wisps * COLOR.a, 0.0, 1.0);
 }

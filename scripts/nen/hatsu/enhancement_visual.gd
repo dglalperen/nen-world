@@ -5,7 +5,9 @@ extends Node3D
 ##
 ## - The shroud pulls in to the skin and brightens: AuraVisual's shell
 ##   materials get less lift and thickness and more energy while it lasts
-##   (only uniforms it never writes after building; restored exactly).
+##   (only uniforms it never writes after building; restored exactly), and
+##   the silhouette flame (AuraVisual.flame, AuraFlame.surge) draws in tight,
+##   short-tongued, denser and a little warm.
 ## - A glow shell on the skin itself, lit from within with currents of light
 ##   rising up the limbs (shaders/hatsu_enhancement_glow.gdshader).
 ## - Heat shimmer: the air just off the body wavers
@@ -47,6 +49,7 @@ var _glow_materials: Array[ShaderMaterial] = []
 var _shimmer_materials: Array[ShaderMaterial] = []
 var _shell_materials: Array[ShaderMaterial] = []
 var _shells: Array[MeshInstance3D] = []
+var _flame: AuraFlame
 var _dust: Array[GPUParticles3D] = []
 var _dust_next := 0
 var _feet := PackedInt32Array()
@@ -72,6 +75,7 @@ func _ready() -> void:
 	_skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
 	var visual := player.get_node_or_null("AuraVisual") as AuraVisual
 	var noise: Texture3D = visual.noise if visual else null
+	_flame = visual.flame if visual else null
 	_build_shells(model, noise)
 	_find_aura_shells(model)
 	_build_dust()
@@ -201,6 +205,8 @@ func _update_shock(delta: float) -> void:
 
 
 func _tweak_aura_shells(w: float) -> void:
+	if is_instance_valid(_flame):
+		_flame.surge = w
 	for mat in _shell_materials:
 		for tweak: Array in SHELL_TWEAKS:
 			mat.set_shader_parameter(tweak[0], float(tweak[1]) * lerpf(1.0, float(tweak[2]), w))
@@ -275,7 +281,7 @@ func _build_dust() -> void:
 		dust.emitting = false
 		dust.local_coords = false
 		dust.process_material = process
-		dust.draw_pass_1 = AuraVisual.particle_quad(0.5, 1.0)
+		dust.draw_pass_1 = AuraVisual.particle_quad(0.5, 1.0, 0.0)
 		dust.visibility_aabb = AABB(Vector3(-3, -1, -3), Vector3(6, 4, 6))
 		dust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(dust)
@@ -341,7 +347,7 @@ func _build_shock() -> void:
 	_shock_dust.emitting = false
 	_shock_dust.local_coords = false
 	_shock_dust.process_material = ring
-	_shock_dust.draw_pass_1 = AuraVisual.particle_quad(0.42, 1.0)
+	_shock_dust.draw_pass_1 = AuraVisual.particle_quad(0.42, 1.0, 0.0)
 	_shock_dust.visibility_aabb = AABB(Vector3(-6, -1, -6), Vector3(12, 4, 12))
 	_shock_dust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_shock_dust)

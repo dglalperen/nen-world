@@ -106,7 +106,7 @@ func tick(delta: float) -> void:
 				_light.visible = false
 		State.WIELD:
 			_life += delta
-			var hands := player.combat.hands
+			var hands: HeldObjectHands = player.combat.hands
 			if not is_instance_valid(_weapon):
 				_finish_now()
 			elif hands.held != _weapon:
@@ -134,7 +134,7 @@ func tick(delta: float) -> void:
 func cancel() -> void:
 	_bind_combat(false)
 	if is_instance_valid(_weapon):
-		var hands := player.combat.hands if player and player.combat else null
+		var hands: HeldObjectHands = player.combat.hands if player and player.combat else null
 		if hands and hands.held == _weapon:
 			hands.drop()
 		_weapon.queue_free()
@@ -201,7 +201,7 @@ func _form() -> void:
 	scene_root().add_child(_weapon)
 	_weapon.global_position = _hand_world()
 	_weapon.thrown_hit.connect(_on_thrown_hit)
-	var hands := player.combat.hands
+	var hands: HeldObjectHands = player.combat.hands
 	hands.give(_weapon)
 	NenSfx.play(&"slab_condense", player, -4.0, 1.35)
 	refresh_visibility()
@@ -222,7 +222,7 @@ func _vanish() -> void:
 	_inflow.emitting = false
 	_light.visible = false
 	if is_instance_valid(_weapon):
-		var hands := player.combat.hands
+		var hands: HeldObjectHands = player.combat.hands
 		if hands.held == _weapon:
 			hands.drop()
 		_weapon.freeze = true
@@ -257,7 +257,7 @@ func _on_struck(target: Object, _result: DamageModel.Result) -> void:
 	var node := target as Node3D
 	if node == null or node == player:
 		return
-	var facing := player.visual.global_basis.z
+	var facing: Vector3 = player.visual.global_basis.z
 	var tip := _weapon.point_along(0.85)
 	var at := aim_point_of(node)
 	var point := tip if tip.distance_to(at) < 1.2 else at
@@ -271,7 +271,7 @@ func _on_thrown_hit(target: Node3D, point: Vector3, direction: Vector3) -> void:
 
 
 func _hand_world() -> Vector3:
-	var pose := player.animator.pose
+	var pose: ProceduralPose = player.animator.pose
 	var skeleton := pose.get_skeleton()
 	if skeleton == null or not pose.fists_ready:
 		return player.global_position + Vector3.UP * 1.2 + player.visual.global_basis.z * 0.35

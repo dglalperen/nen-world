@@ -25,15 +25,26 @@ extends CharacterBody3D
 ## up and press interact to bow in. It yields at low health (steps back,
 ## kneels, bows). Trials drive it with begin_drill() / throw().
 ##
+## Her Hatsu (OpponentHatsu, Raw Silk: Steady gets Spindle Line, Adept also
+## Cocoon) runs the same carriers the player's composed Hatsu does: for them
+## she exposes `animator.pose`, `aim_yaw`, `camera_rig` and hatsu_aim(). Its
+## tell is the move's name spoken in full (her limitation) while she draws a
+## filament off her wraps. OpponentNotebook keeps what she notices about your
+## fighting; the brain turns it against you and the post-bout card says it.
+## OpponentBarks gives her a few short lines (rarely).
+##
 ## Nen effects (NenEffects, from composed Hatsu) act on it as on the player:
 ## slowed it steps short and its moves come slower; bound it stands fast and
 ## strains; stunned it reels and drops what it was doing; compelled it is
 ## walked where it is steered; sealed its nodes are shut (Zetsu: no Ten, no
 ## Ren, no Gyo); a shield hardens its defence. With no effects on, nothing
-## here changes.
+## here changes. Steady and Adept fight a hold: they lean and thrash against
+## a compel, and break a bind or compel weaker than they are with a Ren
+## flare that costs a share of the reserve.
 
 signal bout_started
-## "yielded" (it gave the bout), "stopped" (the player was spent), "abandoned".
+## "yielded" (it gave the bout), "stopped" (the player was spent), "time"
+## (the round clock ran out), "abandoned".
 signal bout_ended(outcome: String)
 ## One of its blows finished: the result (null = missed), the zone aimed at, the move.
 signal strike_resolved(result: DamageModel.Result, target: int, move: int)
@@ -49,9 +60,13 @@ const Move := OpponentBrain.Move
 const Action := OpponentBrain.Action
 
 enum Phase { WAITING, BOWING_IN, FIGHTING, YIELDING, BOWING_OUT, WALKING, DRILL }
-enum Act { NONE, TELL, STRIKE, RECOVER, GUARD, STAGGER, SLIP, FEINT_BACK }
+enum Act { NONE, TELL, STRIKE, RECOVER, GUARD, STAGGER, SLIP, FEINT_BACK, HATSU_TELL, HATSU }
 const PHASE_NAMES := ["waiting", "bowing in", "fighting", "yielding", "bowing out", "walking", "drill"]
-const ACT_NAMES := ["none", "tell", "strike", "recover", "guard", "stagger", "slip", "feint back"]
+const ACT_NAMES := ["none", "tell", "strike", "recover", "guard", "stagger", "slip", "feint back", "hatsu tell", "hatsu"]
+const LINE := OpponentHatsu.LINE
+const COCOON := OpponentHatsu.COCOON
+## Share of the reserve a Ren flare that breaks a hold costs.
+const BREAK_COST := 0.12
 
 ## Base tell (wind-up) per move, before the tier's tell_scale.
 const TELL := {Move.JAB: 0.4, Move.HEAVY: 0.75, Move.KICK: 0.55, Move.FEINT: 0.5}
@@ -68,6 +83,8 @@ const TALK_RANGE := 2.2
 const PLAYER_SPENT := 0.18
 
 @export var level := OpponentTier.Level.NOVICE
+## Seconds a bout lasts (0: no clock). When it runs out the bout ends on points.
+@export var round_seconds := 0.0
 ## Where it waits between bouts, and the way it faces there.
 @export var home := Vector3(16.6, 0, 13.2)
 @export var home_yaw := deg_to_rad(-90.0)
@@ -94,6 +111,38 @@ var bouts_lost := 0
 ## Off: in a bout it keeps its footwork and reflexes but decides nothing
 ## itself (scripted tests drive it with throw()).
 var autonomous := true
+## Her Hatsu (Raw Silk; no moves at Novice), what she notices about you, her voice.
+var hatsu: OpponentHatsu
+var notebook := OpponentNotebook.new()
+var barks: OpponentBarks
+var round_left := 0.0
+var bout_time := 0.0
+## The card shown after the last bout ({} before any).
+var last_card := {}
+## What carriers read off their user (HatsuCarrier): her pose, the turn
+## toward the aim, and a camera to jolt (hers reaches the player's view
+## faintly when close). Deliberately no `combat`: NenTarget tells the player
+## apart by camera_rig + combat.
+var animator := _Body.new()
+var camera_rig := _Rig.new()
+var aim_yaw := NAN
+
+
+class _Body:
+	var pose: ProceduralPose
+
+
+class _Rig:
+	var user: Node3D
+	var camera: Camera3D:
+		get: return user.get_viewport().get_camera_3d() if user and user.is_inside_tree() else null
+
+	func add_trauma(amount: float) -> void:
+		if user:
+			user.call(&"_forward_trauma", amount)
+
+	func kick_fov(_amount: float) -> void:
+		pass
 
 var visual: Node3D
 var model: Node3D
@@ -140,9 +189,11 @@ var _gyo_called_msec := -100000
 var _regen_wait := 0.0
 # Look and feel (smoothed weights 0..1).
 var _w := {"post": 1.0, "bow": 0.0, "seiza": 0.0, "fight": 0.0, "guard": 0.0, "coil": 0.0,
-	"tell_jab": 0.0, "tell_heavy": 0.0, "tell_kick": 0.0, "kick": 0.0, "check": 0.0, "ik": 0.0}
+	"tell_jab": 0.0, "tell_heavy": 0.0, "tell_kick": 0.0, "kick": 0.0, "check": 0.0, "ik": 0.0,
+	"spin": 0.0, "cocoon": 0.0}
 var _goal := {"post": 1.0, "bow": 0.0, "seiza": 0.0, "fight": 0.0, "guard": 0.0, "coil": 0.0,
-	"tell_jab": 0.0, "tell_heavy": 0.0, "tell_kick": 0.0, "kick": 0.0, "check": 0.0, "ik": 0.0}
+	"tell_jab": 0.0, "tell_heavy": 0.0, "tell_kick": 0.0, "kick": 0.0, "check": 0.0, "ik": 0.0,
+	"spin": 0.0, "cocoon": 0.0}
 var _tell_u := 0.0
 var _coil := 0.0
 var _kick_chamber := 0.0
@@ -161,6 +212,33 @@ var _tail_lift := 0.3
 var _prev_head := Vector3.ZERO
 var _away := 0.0
 var _number_stack := 0
+# Hatsu in progress, combinations, holds.
+var _hatsu_id: StringName = &""
+var _since_hatsu := 99.0
+var _line_landed := false
+var _combo: Array[int] = []
+var _rhythm: Array[float] = []
+var _combo_wait := -1.0
+var _combo_target := R.HEAD
+var _hold_time := 0.0
+var _hold_tried := false
+var _burst_free := 0.0
+var _struggle_w := 0.0
+var _struggle_local := Vector3.ZERO
+# Reading the opponent over the bout.
+var _their_striking := false
+var _since_their_strike := 99.0
+var _since_their_end := 99.0
+var _after_pending := false
+var _their_guard_seen := false
+var _end_distance := 9.0
+var _dist_slow := 3.0
+var _their_ko_time := 0.0
+var _their_ko_noted := false
+var _their_in := false
+var _their_gyo := false
+var _watched_hatsu: Object
+var _field_away := Vector3.ZERO
 
 const P_LOCOMOTION := &"parameters/locomotion/blend_position"
 
@@ -197,7 +275,16 @@ func _ready() -> void:
 	legs = OpponentLegIK.new()
 	legs.name = "LegIK"
 	skeleton.add_child(legs)
+	animator.pose = pose
+	camera_rig.user = self
 	_dress()
+	hatsu = OpponentHatsu.new()
+	hatsu.name = "Hatsu"
+	add_child(hatsu)
+	hatsu.contact_made.connect(_on_silk_contact)
+	barks = OpponentBarks.new()
+	barks.name = "Barks"
+	add_child(barks)
 	set_level(level)
 	aura_view = OpponentAura.new()
 	aura_view.name = "Aura"
@@ -223,6 +310,9 @@ func set_level(new_level: int) -> void:
 	flow = AuraFlow.new(stats)
 	flow.ko_spent.connect(func(charge: float) -> void: aura.spend(stats.ko_strike_cost * charge))
 	health = profile.max_health
+	brain.notebook = notebook
+	if hatsu:
+		hatsu.setup(self, aura, level)
 	if aura_view:
 		aura_view.flow = flow
 		aura_view.ren_ceiling = stats.ren_ceiling
@@ -243,6 +333,8 @@ var drilling: bool:
 func reset_to(at: Vector3, yaw: float) -> void:
 	_sequence += 1
 	_cancel_move()
+	if hatsu:
+		hatsu.cancel()
 	_connect_opponent(false)
 	_hold_player(false)
 	if hud:
@@ -305,7 +397,17 @@ func start_bout(who: Node3D) -> void:
 	aura.reserve = stats.reserve_max
 	_connect_opponent(true)
 	hud.show_bout(true)
+	hud.hide_card()
 	hud.banner("礼", "bow")
+	notebook.reset()
+	notebook.she_used_in = profile.uses_in
+	barks.reset()
+	bout_time = 0.0
+	round_left = round_seconds
+	_since_hatsu = 99.0
+	_combo.clear()
+	_their_striking = false
+	_after_pending = false
 	_hold_player(true)
 	_face_now(who.global_position)
 	_set_goal({"post": 0.0, "bow": 0.0, "fight": 0.0, "ik": 0.0})
@@ -315,6 +417,9 @@ func start_bout(who: Node3D) -> void:
 	_goal.bow = 1.0
 	Sfx.play_at(FOLEY + "cloth/light", global_position + Vector3.UP * 1.2, &"Body", -12.0)
 	await _wait(1.0)
+	if id != _sequence:
+		return
+	barks.say(&"bow_in", true)
 	if id != _sequence:
 		return
 	_goal.bow = 0.0
@@ -338,12 +443,19 @@ func end_bout(outcome: String) -> void:
 	_sequence += 1
 	var id := _sequence
 	_cancel_move()
+	hatsu.cancel()
 	_connect_opponent(false)
 	_hold_player(false)
+	var card := make_card(outcome)
 	if outcome != "yielded":
 		phase = Phase.BOWING_OUT
 		_leave_fight_mode()
-		hud.banner("止め", "enough" if outcome == "stopped" else "bout over")
+		match outcome:
+			"stopped": hud.banner("止め", "enough")
+			"time": hud.banner("時間", "time")
+			_: hud.banner("止め", "bout over")
+		if outcome == "stopped":
+			barks.say(&"won", true)
 		await _wait(0.6)
 		if id != _sequence:
 			return
@@ -357,11 +469,22 @@ func end_bout(outcome: String) -> void:
 	else:
 		bouts_lost += 1
 	hud.show_bout(false)
-	bout_ended.emit(outcome)
-	print("[partner] bout ended: %s (level %s, health %.0f)" % [outcome, OpponentTier.NAMES[level], health])
 	if outcome == "yielded" and level < OpponentTier.Level.ADEPT:
+		var before := level
 		set_level(level + 1)
 		health = 1.0 # Climbs back up as it recovers.
+		card["tier"] = [before, level]
+		var learnt: Array[String] = []
+		for move_id in OpponentHatsu.ids_for(level):
+			if not move_id in OpponentHatsu.ids_for(before):
+				learnt.append(OpponentHatsu.MOVE_IDS[move_id])
+		card["unlocked"] = learnt
+		barks.say(&"tier_up", true)
+	last_card = card
+	if outcome != "abandoned":
+		hud.show_card(card)
+	bout_ended.emit(outcome)
+	print("[partner] bout ended: %s (level %s, health %.0f)" % [outcome, OpponentTier.NAMES[level], health])
 	await _wait(1.2)
 	if id != _sequence:
 		return
@@ -451,6 +574,7 @@ func _physics_process(delta: float) -> void:
 	_step_held(fx, delta)
 	# Slowed: tells and blows come slower too, not only the feet.
 	_step_act(delta * (lerpf(1.0, fx.speed_scale(), 0.6) if fx and fx.can_act() else 1.0))
+	hatsu.tick(delta)
 	_move_body(delta)
 	_step_body(delta)
 	_update_prompt()
@@ -520,7 +644,7 @@ func _step_nen(delta: float) -> void:
 		if _gyo_left <= 0.0:
 			flow.gyo = false
 	flow.step(delta, aura.intensity, usable)
-	aura.technique_drain = flow.drain_per_second()
+	aura.technique_drain = flow.drain_per_second() + (hatsu.drain_per_second() if hatsu else 0.0)
 	aura.step(delta)
 	aura.strain = move_toward(aura.strain, 0.0, delta * 0.7)
 	if not in_bout and phase != Phase.DRILL:
@@ -585,8 +709,21 @@ func _step_fight(delta: float) -> void:
 	if combat and combat.get(&"health") != null and combat.health / maxf(combat.max_health, 1.0) < PLAYER_SPENT:
 		end_bout("stopped")
 		return
-	_face_target_yaw(player.global_position)
+	bout_time += delta
+	_since_hatsu += delta
+	if round_seconds > 0.0:
+		round_left -= delta
+		if round_left <= 0.0:
+			round_left = 0.0
+			end_bout("time")
+			return
+	if (act == Act.HATSU_TELL or act == Act.HATSU) and not is_nan(aim_yaw):
+		_face_target_yaw_raw(aim_yaw)
+	else:
+		_face_target_yaw(player.global_position)
 	_since_attack += delta
+	_read_opponent(player, distance, delta)
+	_step_hold(delta)
 	if _reflex_in >= 0.0:
 		_reflex_in -= delta
 		if _reflex_in < 0.0:
@@ -597,6 +734,17 @@ func _step_fight(delta: float) -> void:
 	if not NenEffects.can_act_of(self):
 		_wish = Vector3.ZERO
 		return
+	# The next blow of a combination, on its beat.
+	if _combo_wait >= 0.0 and act == Act.NONE:
+		_combo_wait -= delta
+		if _combo_wait < 0.0 and not _combo.is_empty():
+			if distance < profile.reach + 0.8:
+				_start_move(_combo.pop_front(), _combo_target, false, true)
+				_tell *= 0.5
+				_wish = _act_wish(distance)
+				return
+			_combo.clear()
+			_rhythm.clear()
 	_think -= delta
 	if autonomous and (_think <= 0.0 or _plan == null):
 		_think = profile.think * _rng.randf_range(0.8, 1.25)
@@ -606,8 +754,25 @@ func _step_fight(delta: float) -> void:
 			Action.ATTACK:
 				if act != Act.GUARD or _guard_left < 0.15:
 					_start_move(_plan.move, _plan.target, _plan.ko)
+					_combo = _plan.combo.duplicate()
+					_rhythm = _plan.rhythm.duplicate()
+					_combo_target = _plan.target
+					if _plan.reason == "ko is bare" and brain.habit(&"ko_tell") > 0.5:
+						barks.say(&"counter_ko")
 			Action.GYO:
 				_look_with_gyo()
+				if brain.habit(&"in_user") > 0.5:
+					barks.say(&"counter_in")
+			Action.HATSU:
+				if act == Act.NONE:
+					_start_hatsu(_plan.hatsu)
+			Action.RETREAT:
+				if _plan.reason == "out of the field":
+					barks.say(&"counter_field")
+		if _plan.guard and act == Act.NONE:
+			_raise_guard(0.7)
+			if brain.habit(&"ranged") > 0.5:
+				barks.say(&"counter_ranged")
 	_wish = _neutral_wish(distance) if autonomous else Vector3.ZERO
 
 
@@ -641,13 +806,25 @@ func _neutral_wish(distance: float) -> Vector3:
 		Action.RETREAT:
 			want = profile.outside + 0.8
 	var radial := clampf((distance - want) * 2.2, -1.0, 1.0)
-	var wish := toward * radial * speed
-	if action == Action.CIRCLE or action == Action.GYO:
-		wish += side * speed * 0.55
-	# Keep the bout on the open corner of the mat: drift back toward it.
 	var off := arena - global_position
 	off.y = 0.0
-	if off.length() > 1.6:
+	# Out of their field: away from its middle, not only from them, and round
+	# it toward the open mat (straight out may be into a wall). Never drawn
+	# back in toward them while doing it.
+	var escaping := _plan != null and _plan.reason == "out of the field" and _field_away.length_squared() > 0.0
+	if escaping:
+		radial = minf(radial, 0.0)
+	var wish := toward * radial * speed
+	if escaping:
+		var around := _field_away.cross(Vector3.UP)
+		if around.dot(off) < 0.0:
+			around = -around
+		wish += (_field_away + around * 0.7) * speed
+	if action == Action.CIRCLE or action == Action.GYO:
+		wish += side * speed * 0.55
+	# Keep the bout on the open corner of the mat: drift back toward it
+	# (not while getting out of a field: that pull would hold her in it).
+	if off.length() > 1.6 and not escaping:
 		wish += off.normalized() * minf(off.length() - 1.6, 1.0) * speed * 0.6
 	if act == Act.GUARD:
 		wish *= 0.4
@@ -675,6 +852,9 @@ func _act_wish(distance: float) -> Vector3:
 			return -toward * 3.4 * (1.0 - clampf(_act_time / 0.3, 0.0, 1.0)) + toward.cross(Vector3.UP) * _circle * 0.8
 		Act.STAGGER:
 			return Vector3.ZERO
+		Act.HATSU_TELL:
+			# Saying the name she gives a little ground, never steps in.
+			return -toward * (0.5 if distance < profile.reach + 1.0 else 0.0)
 	return Vector3.ZERO
 
 
@@ -697,9 +877,11 @@ func _move_body(delta: float) -> void:
 	var wish := _wish
 	var fx := NenEffects.find(self)
 	if fx:
-		# Its own legs, slowed or held; a puppet's steering on top.
+		# Its own legs, slowed or held; a puppet's steering on top, which a
+		# trained body fights off in part (it digs its heels in).
 		var steer := fx.compel_velocity()
-		wish = wish * fx.speed_scale() + steer
+		var resist := profile.compel_resist if fx.compel_strength() > 0.0 else 0.0
+		wish = wish * fx.speed_scale() + steer * (1.0 - resist)
 		if steer.length_squared() > 1e-4:
 			accel = maxf(accel, 12.0)
 		elif fx.speed_scale() < 0.05:
@@ -716,7 +898,11 @@ func _move_body(delta: float) -> void:
 
 # --- Moves -----------------------------------------------------------------------------
 
-func _start_move(move: int, target: int, ko: bool) -> void:
+func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
+	if not from_combo:
+		_combo.clear()
+		_rhythm.clear()
+		_combo_wait = -1.0
 	_move = move
 	_target = target
 	_ko = ko and move == Move.HEAVY
@@ -815,6 +1001,15 @@ func _step_act(delta: float) -> void:
 			if _act_time > _stagger_time:
 				act = Act.NONE
 				_release_ryu()
+		Act.HATSU_TELL:
+			_tell_u = clampf(_act_time / maxf(_tell, 0.05), 0.0, 1.0)
+			hatsu.set_spin(_tell_u if _hatsu_id == LINE else 0.0)
+			barks.call_name(OpponentHatsu.MOVE_IDS.get(_hatsu_id, ""), _tell_u)
+			if _tell_u >= 1.0:
+				_hatsu_go()
+		Act.HATSU:
+			if not hatsu.is_out(_hatsu_id) or _act_time > 3.5:
+				_hatsu_done()
 		Act.NONE:
 			pass
 
@@ -874,6 +1069,9 @@ func _step_strike() -> void:
 	if t >= duration:
 		if _move == Move.KICK:
 			_plant_kick()
+		if not _combo.is_empty():
+			_end_move() # Straight on into the next blow of the combination.
+			return
 		act = Act.RECOVER
 		_act_time = 0.0
 		_release_ryu()
@@ -941,6 +1139,8 @@ func _land(contact: Vector3) -> void:
 	if combat and combat.has_method(&"hit_stop"):
 		combat.hit_stop(clampf(0.04 + 0.05 * power, 0.04, 0.1))
 	last_result = result
+	if phase == Phase.FIGHTING:
+		notebook.her_blow(result != null and result.blocked)
 	strike_resolved.emit(result, _target, _move)
 
 
@@ -984,9 +1184,23 @@ func _end_move() -> void:
 	_strike = null
 	_release_ryu()
 	_think = minf(_think, 0.25)
+	if not _combo.is_empty():
+		_combo_wait = _rhythm.pop_front() if not _rhythm.is_empty() else 0.05
 
 
 func _cancel_move() -> void:
+	_combo.clear()
+	_rhythm.clear()
+	_combo_wait = -1.0
+	if act == Act.HATSU_TELL or act == Act.HATSU:
+		# The name broken off (or the line dropped): the thread falls apart.
+		if hatsu:
+			hatsu.set_spin(0.0)
+			if act == Act.HATSU:
+				hatsu.let_go(_hatsu_id)
+		if barks:
+			barks.call_name("", -1.0)
+		aim_yaw = NAN
 	if act == Act.STRIKE and _move == Move.KICK:
 		_plant_kick()
 	if flow.ko_held or flow.ko_charge > 0.0:
@@ -1019,6 +1233,10 @@ func _connect_opponent(on: bool) -> void:
 func _on_opponent_strike(move: StrikeMove) -> void:
 	if phase != Phase.FIGHTING:
 		return
+	notebook.strike_started()
+	# Walked straight in from outside and swung first.
+	if opponent and _dist_slow > profile.outside - 0.2 and _flat_distance(opponent.global_position) < profile.reach + 0.9:
+		notebook.rush_seen()
 	# It needs time to see it: the reflex fires after its reaction time.
 	_reflex_in = profile.reaction * _rng.randf_range(0.85, 1.2)
 	_reflex_heavy = move.kind != StrikeMove.Kind.JAB
@@ -1026,6 +1244,9 @@ func _on_opponent_strike(move: StrikeMove) -> void:
 
 func _do_reflex() -> void:
 	if act == Act.STRIKE or act == Act.STAGGER or opponent == null or not NenEffects.can_act_of(self):
+		return
+	# The name once begun is finished (her limitation): no bailing out of it.
+	if act == Act.HATSU_TELL or act == Act.HATSU:
 		return
 	var seen := _seen()
 	seen.striking = true
@@ -1083,6 +1304,15 @@ func _seen() -> OpponentBrain.Seen:
 	if player == null or not is_instance_valid(player):
 		return seen
 	seen.distance = _flat_distance(player.global_position)
+	seen.recovering = _since_their_end < 0.5
+	seen.pressing = _since_their_strike < 2.0
+	seen.kiting = seen.distance > profile.outside + 1.4
+	# Her own silk on them.
+	var their_fx := NenEffects.find(player)
+	if their_fx:
+		if their_fx.has(&"bind") and their_fx.source_of(&"bind") == self:
+			seen.bound = their_fx.strength_of(&"bind")
+		seen.slowed = their_fx.has(&"slow") and their_fx.source_of(&"slow") == self
 	var combat: Object = player.get(&"combat")
 	if combat:
 		seen.guarding = bool(combat.get(&"guarding"))
@@ -1105,6 +1335,7 @@ func _seen() -> OpponentBrain.Seen:
 	var their_aura: AuraState = nen.aura
 	var their_flow: AuraFlow = nen.flow
 	seen.exhausted = their_aura.is_exhausted
+	_read_their_hatsu(nen, seen)
 	# Ren is pressure on the skin: felt even when it can't be seen.
 	seen.ren = (their_aura.ren_power if their_aura.mode == AuraState.Mode.REN else 0.0) * maxf(visible, 0.6)
 	seen.ko = their_flow.ko_charge * visible
@@ -1121,7 +1352,322 @@ func _own() -> OpponentBrain.Own:
 	own.gyo = flow.gyo_strength > 0.4
 	own.since_attack = _since_attack
 	own.circle = _circle
+	own.since_hatsu = _since_hatsu
+	own.bout_time = bout_time
+	if hatsu:
+		for id: StringName in [LINE, COCOON]:
+			if hatsu.ready_to(id):
+				own.hatsu_ready.append(id)
+		own.cocoon_armed = hatsu.is_armed(COCOON)
+		var line := hatsu.carrier(LINE) if hatsu.knows(LINE) else null
+		if line and line.has_method(&"_max_length"):
+			own.line_range = float(line.call(&"_max_length")) * 0.85
 	return own
+
+
+# --- Her Hatsu ----------------------------------------------------------------------------
+
+## Starts move `id` of her Hatsu: the name spoken while the thread is drawn
+## (`chant` s, < 0 = her tier's own). False if it isn't ready.
+func use_hatsu(id: StringName, chant := -1.0) -> bool:
+	if act != Act.NONE and act != Act.GUARD:
+		_cancel_move()
+	if act == Act.GUARD:
+		_drop_guard_quiet()
+	var saved := _tell_scale_override
+	_tell_scale_override = chant
+	var ok := _start_hatsu(id)
+	_tell_scale_override = saved
+	return ok
+
+
+func _start_hatsu(id: StringName) -> bool:
+	if hatsu == null or not hatsu.ready_to(id):
+		return false
+	_combo.clear()
+	_hatsu_id = id
+	act = Act.HATSU_TELL
+	_act_time = 0.0
+	_tell_u = 0.0
+	_tell = hatsu.chant_time() if _tell_scale_override < 0.0 else _tell_scale_override
+	aim_yaw = NAN
+	# The aura gathers in the wrapped hands, where the thread comes from.
+	flow.set_ryu_split({R.LEFT_ARM: profile.strike_ryu * 0.5, R.RIGHT_ARM: profile.strike_ryu * 0.5})
+	NenSfx.play(&"leak_gather", self, -6.0, 1.2)
+	return true
+
+
+func _hatsu_go() -> void:
+	hatsu.set_spin(0.0)
+	barks.call_name("", -1.0)
+	_since_hatsu = 0.0
+	flow.clear_ryu()
+	if not hatsu.use(_hatsu_id):
+		_hatsu_done()
+		return
+	if hatsu.is_armed(_hatsu_id):
+		# Cocoon lies in wait under the skin.
+		act = Act.NONE
+		_act_time = 0.0
+		_tell_u = 0.0
+		_think = minf(_think, 0.2)
+		return
+	act = Act.HATSU
+	_act_time = 0.0
+	_line_landed = false
+
+
+func _hatsu_done() -> void:
+	var was_line := _hatsu_id == LINE and act == Act.HATSU
+	if act == Act.HATSU:
+		hatsu.let_go(_hatsu_id)
+	act = Act.NONE
+	_act_time = 0.0
+	_tell_u = 0.0
+	aim_yaw = NAN
+	_since_attack = 0.0
+	_think = 0.0 # Decide at once: a held body is there to be hit.
+	if was_line and not _line_landed and phase == Phase.FIGHTING:
+		notebook.line_result(&"dodged")
+		barks.say(&"line_dodged")
+
+
+func _on_silk_contact(contact: HatsuContact, index: int) -> void:
+	if contact == null or contact.target != opponent or not contact.first:
+		return
+	var id: StringName = OpponentHatsu.ids_for(level)[index] if index < OpponentHatsu.ids_for(level).size() else &""
+	if id == LINE and act == Act.HATSU and not _line_landed:
+		_line_landed = true
+		var guarded := hatsu.last_resist < 0.9
+		notebook.line_result(&"guarded" if guarded else &"caught")
+		barks.say(&"line_guarded" if guarded else &"line_caught")
+	elif id == COCOON:
+		notebook.cocoon_hits += 1
+		barks.say(&"cocoon")
+
+
+## Carriers aim with her eyes: from `from` at the opponent's chest, an Adept
+## leading a moving target by half of where it is going (a change of
+## direction while she says the name still beats it).
+func hatsu_aim(from: Vector3) -> Vector3:
+	var target := opponent if opponent and is_instance_valid(opponent) else null
+	if target == null:
+		return visual.global_basis.z
+	var aim := target.global_position + Vector3.UP * 1.1
+	if level >= OpponentTier.Level.ADEPT and target is CharacterBody3D:
+		var v := (target as CharacterBody3D).velocity
+		v.y = 0.0
+		aim += v * (from.distance_to(aim) / 34.0) * 0.5
+	var d := aim - from
+	return d.normalized() if d.length() > 0.05 else visual.global_basis.z
+
+
+func hatsu_aim_ray() -> Dictionary:
+	var eyes := global_position + Vector3.UP * 1.55
+	return {"origin": eyes, "normal": hatsu_aim(eyes)}
+
+
+## Her nodes can't make anything right now (sealed, spent).
+func hatsu_blocked() -> bool:
+	return _sealed() or aura.is_exhausted
+
+
+## A carrier of hers jolts "its user's camera": the player's view feels it a
+## little when close.
+func _forward_trauma(amount: float) -> void:
+	var player := _player()
+	if player == null or not ("camera_rig" in player):
+		return
+	var d := _flat_distance(player.global_position)
+	if d < 7.0 and player.camera_rig:
+		player.camera_rig.add_trauma(amount * 0.35 * (1.0 - d / 7.0))
+
+
+## What she reads of the opponent's own Hatsu: a ranged move gathering or
+## flying, a field (its edge, and the way out of it).
+func _read_their_hatsu(nen: Object, seen: OpponentBrain.Seen) -> void:
+	_field_away = Vector3.ZERO
+	var h: Variant = nen.get(&"hatsu")
+	if not (h is Object) or not is_instance_valid(h) or not (h as Object).has_method(&"carrier_of_move"):
+		return
+	var list: Array = (h as Object).call(&"moves")
+	for i in list.size():
+		var reach := HatsuParts.reach(HatsuParts.carrier_of(list[i]))
+		var c: Variant = (h as Object).call(&"carrier_of_move", i)
+		var current := int((h as Object).get(&"move_index")) == i
+		var gathering := current and float((h as Object).get(&"charge")) > 0.05
+		if reach == HatsuParts.Reach.RANGED and (gathering or (c is HatsuCarrier and (c as HatsuCarrier).is_active())):
+			seen.their_ranged = true
+		if not (c is HatsuCarrier) or not (c as HatsuCarrier).is_active():
+			continue
+		var centre: Variant = (c as Object).get(&"_centre")
+		var radius: Variant = (c as Object).get(&"_radius")
+		if centre is Vector3 and (radius is float) and float(radius) > 0.3:
+			var edge := _flat_distance(centre) - float(radius)
+			if edge < seen.their_field:
+				seen.their_field = edge
+				var away: Vector3 = global_position - (centre as Vector3)
+				away.y = 0.0
+				_field_away = away.normalized() if away.length() > 0.05 else -visual.global_basis.z
+
+
+## Everything she keeps track of in the opponent over a bout (OpponentNotebook).
+func _read_opponent(player: Node3D, distance: float, delta: float) -> void:
+	_dist_slow = lerpf(_dist_slow, distance, 1.0 - exp(-2.5 * delta))
+	var combat: Object = player.get(&"combat")
+	var striking := combat != null and bool(combat.get(&"striking"))
+	var guarding := combat != null and bool(combat.get(&"guarding"))
+	_since_their_strike = 0.0 if striking else _since_their_strike + delta
+	_since_their_end += delta
+	if _their_striking and not striking:
+		_since_their_end = 0.0
+		_their_guard_seen = guarding
+		_after_pending = true
+		_end_distance = distance
+		# Their guard keeps dropping after they swing: be there when it does.
+		if autonomous and act == Act.NONE and NenEffects.can_act_of(self) and brain.counter_after_strike(_seen()):
+			_start_move(Move.JAB, R.HEAD, false)
+			_tell *= 0.45
+			if brain.habit(&"drops_guard") > 0.5:
+				barks.say(&"counter_guard")
+	_their_striking = striking
+	if _after_pending:
+		_their_guard_seen = _their_guard_seen or guarding
+		if _since_their_end >= 0.45:
+			_after_pending = false
+			if _end_distance < profile.reach + 1.0:
+				notebook.after_strike(_their_guard_seen)
+	var nen: Object = player.get(&"nen")
+	var ren := false
+	if nen:
+		var their_aura: AuraState = nen.get(&"aura")
+		var their_flow: AuraFlow = nen.get(&"flow")
+		ren = their_aura != null and their_aura.mode == AuraState.Mode.REN
+		if their_flow:
+			if their_flow.ko_charge > 0.12:
+				_their_ko_time += delta
+				if _their_ko_time > 0.5 and not _their_ko_noted:
+					_their_ko_noted = true
+					notebook.ko_seen()
+			elif their_flow.ko_charge < 0.05:
+				_their_ko_time = 0.0
+				_their_ko_noted = false
+			if their_flow.gyo and not _their_gyo:
+				notebook.gyo_seen()
+			_their_gyo = their_flow.gyo
+		var in_s: Variant = nen.get(&"in_strength")
+		var hiding := in_s != null and float(in_s) > 0.3
+		if hiding and not _their_in:
+			notebook.in_seen()
+		_their_in = hiding
+		_watch_their_hatsu(nen.get(&"hatsu"))
+	notebook.observe(delta, ren, distance > profile.outside + 1.4)
+
+
+func _watch_their_hatsu(h: Variant) -> void:
+	var current: Object = h as Object if h is Object and is_instance_valid(h) else null
+	if current == _watched_hatsu:
+		return
+	if _watched_hatsu and is_instance_valid(_watched_hatsu) and _watched_hatsu.has_signal(&"move_fired") \
+			and _watched_hatsu.is_connected(&"move_fired", _on_their_hatsu):
+		_watched_hatsu.disconnect(&"move_fired", _on_their_hatsu)
+	_watched_hatsu = current
+	if current and current.has_signal(&"move_fired"):
+		current.connect(&"move_fired", _on_their_hatsu)
+
+
+func _on_their_hatsu(index: int) -> void:
+	if phase != Phase.FIGHTING or _watched_hatsu == null or not _watched_hatsu.has_method(&"moves"):
+		return
+	var list: Array = _watched_hatsu.call(&"moves")
+	if index < list.size():
+		notebook.hatsu_seen(HatsuParts.reach(HatsuParts.carrier_of(list[index])))
+
+
+## Held by someone's Nen (a bind, a compel): she fights it where it shows,
+## and once it has had her a moment, a Steady or Adept partner tries to
+## break one weaker than she is with a Ren flare (a share of her reserve).
+func _step_hold(delta: float) -> void:
+	var fx := NenEffects.find(self)
+	var held := 0.0
+	var kind := &""
+	var pull := Vector3.ZERO
+	if fx:
+		if fx.has(&"bind"):
+			held = fx.strength_of(&"bind")
+			kind = &"bind"
+			var src := fx.source_of(&"bind")
+			if src:
+				pull = src.global_position - global_position
+		if fx.compel_strength() > maxf(held, 0.05):
+			held = fx.compel_strength()
+			kind = &"compel"
+			pull = fx.compel_direction()
+	if held <= 0.05:
+		_hold_time = 0.0
+		_hold_tried = false
+		_struggle_w = move_toward(_struggle_w, 0.0, delta * 3.0)
+		return
+	_hold_time += delta
+	_struggle_w = move_toward(_struggle_w, clampf(held / NenEffects.FULL_HOLD, 0.35, 1.0), delta * 4.0)
+	pull.y = 0.0
+	if pull.length_squared() > 1e-4:
+		_struggle_local = visual.global_basis.inverse() * pull.normalized()
+	if kind == &"compel" and _hold_time > 0.3:
+		barks.say(&"compelled")
+	if not _hold_tried and _hold_time > 0.45 and phase == Phase.FIGHTING:
+		_hold_tried = true
+		if brain.break_hold(held, aura.reserve_ratio):
+			_ren_break(fx, kind)
+
+
+func _ren_break(fx: NenEffects, kind: StringName) -> void:
+	aura.spend(stats.reserve_max * BREAK_COST)
+	if aura.set_mode(AuraState.Mode.REN):
+		aura.ren_drive = 1.0
+		_ren_left = 0.7
+	aura_view.burst(0.9)
+	NenSfx.play(&"ren_burst", self, -2.0, 0.95)
+	if kind == &"compel":
+		fx.release_compel()
+	else:
+		fx.clear(&"bind")
+	_burst_free = 1.0
+	_struggle_w = 0.0
+	NenEffectCaption.spawn(self, global_position + Vector3.UP * 2.0, "BROKE FREE", Color(1, 1, 1), true)
+	barks.say(&"break_bind")
+
+
+## The post-bout card: how it ended, how long it took, what she noticed.
+func make_card(outcome: String) -> Dictionary:
+	var you := 1.0
+	var player := opponent if opponent and is_instance_valid(opponent) else null
+	var combat: Object = player.get(&"combat") if player else null
+	if combat:
+		you = float(combat.get(&"health")) / maxf(float(combat.get(&"max_health")), 1.0)
+	var her := health / maxf(profile.max_health, 1.0)
+	var title := ""
+	var kanji := ""
+	match outcome:
+		"yielded":
+			kanji = "勝"
+			title = "%s yields" % NAME
+		"stopped":
+			kanji = "止"
+			title = "%s stops it: you are spent" % NAME
+		"time":
+			kanji = "時"
+			title = "Time: you led" if you > her else ("Time: she led" if her > you else "Time: even")
+		_:
+			kanji = "止"
+			title = "Bout over"
+	return {
+		"outcome": outcome, "kanji": kanji, "title": title,
+		"time": bout_time, "level": level,
+		"notes": notebook.notes(3),
+		"ability": OpponentHatsu.ABILITY if hatsu and hatsu.has_moves() else "",
+		"tier": [], "unlocked": [],
+	}
 
 
 # --- Taking blows -----------------------------------------------------------------------
@@ -1144,6 +1690,12 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 		fx.notify_struck()
 	if phase != Phase.YIELDING:
 		health = maxf(0.0, health - result.damage)
+	# Cocoon lying in wait answers the blow.
+	if hatsu and phase == Phase.FIGHTING:
+		var attacker := strike.attacker as Node3D if strike.attacker is Node3D else opponent
+		hatsu.on_struck(attacker)
+	if result.damage > 9.0 and phase == Phase.FIGHTING:
+		barks.say(&"hit_hard")
 	_regen_wait = 3.0
 	aura.strain = maxf(aura.strain, clampf(0.4 + result.damage / 30.0, 0.0, 1.0))
 	var extra := strike.caption
@@ -1225,7 +1777,9 @@ func _yield() -> void:
 	aura.set_mode(AuraState.Mode.TEN)
 	flow.gyo = false
 	_set_goal({"guard": 0.0})
+	hatsu.cancel()
 	hud.banner("参った", "%s yields" % NAME)
+	barks.say(&"yield", true)
 	print("[partner] yields at %.0f/%.0f" % [health, profile.max_health])
 	# Two steps back, hands coming down.
 	var away := global_position - (opponent.global_position if opponent else global_position + visual.global_basis.z)
@@ -1287,6 +1841,9 @@ func _step_body(delta: float) -> void:
 	_goal.tell_heavy = 1.0 if telling and (_move == Move.HEAVY or _move == Move.FEINT) else 0.0
 	_goal.tell_kick = 1.0 if telling and _move == Move.KICK else 0.0
 	_goal.guard = 1.0 if act == Act.GUARD else 0.0
+	_goal.spin = 1.0 if act == Act.HATSU_TELL and _hatsu_id == LINE else 0.0
+	_goal.cocoon = 1.0 if act == Act.HATSU_TELL and _hatsu_id == COCOON else 0.0
+	_burst_free = move_toward(_burst_free, 0.0, delta * 2.2)
 	var kicking := act == Act.STRIKE and _move == Move.KICK
 	_goal.kick = 1.0 if kicking else 0.0
 	# The heavy blow winds up in the Ko coil, its charge rising with the tell.
@@ -1307,6 +1864,7 @@ func _step_body(delta: float) -> void:
 			"bow": rate = 4.0
 			"guard": rate = 16.0
 			"tell_jab", "tell_heavy", "tell_kick", "kick": rate = 18.0
+			"spin", "cocoon": rate = 10.0
 			"ik": rate = 7.0
 			"post": rate = 3.0
 		_w[key] = lerpf(_w[key], _goal[key], 1.0 - exp(-rate * delta))
@@ -1333,6 +1891,7 @@ func _step_body(delta: float) -> void:
 	var held := NenEffects.find(self)
 	if held and held.has(&"bind"):
 		pose.tremble = 0.55 * clampf(held.strength_of(&"bind") / NenEffects.FULL_HOLD, 0.0, 1.0) # Straining against it.
+	pose.tremble = maxf(pose.tremble, 0.4 * _struggle_w)
 	pose.gyo = flow.gyo_strength
 	pose.exhausted = 1.0 if aura.is_exhausted else 0.0
 	pose.zetsu = 1.0 if aura.mode == AuraState.Mode.ZETSU and not aura.is_exhausted else 0.0
@@ -1390,6 +1949,10 @@ func _overlay(p: ProceduralPose, _delta: float) -> void:
 	OpponentPoses.tell_heavy(p, _w.tell_heavy, _tell_u)
 	OpponentPoses.tell_kick(p, _w.tell_kick, _tell_u)
 	OpponentPoses.kick(p, _w.kick, _kick_chamber, _kick_extend)
+	OpponentPoses.spin_tell(p, _w.spin, _tell_u, _time)
+	OpponentPoses.cocoon_tell(p, _w.cocoon, _tell_u)
+	OpponentPoses.struggle(p, _struggle_w, _struggle_local, _time)
+	OpponentPoses.burst_free(p, sin(PI * _burst_free))
 	OpponentPoses.flinch(p, _flinch.x, _flinch.y, _flinch.z, _head_snap)
 	if phase == Phase.WAITING or phase == Phase.WALKING:
 		var player := _player()
@@ -1451,8 +2014,8 @@ func _surface_under(at: Vector3) -> String:
 	var query := PhysicsRayQueryParameters3D.create(at + Vector3.UP * 0.3, at + Vector3.DOWN * 0.3, 1, [get_rid()])
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	if not hit.is_empty() and hit.collider is Object and (hit.collider as Object).has_meta("surface"):
-		var surface: String = (hit.collider as Object).get_meta("surface")
-		if surface in ["tatami", "wood", "stone", "earth", "grass", "gravel", "rock"]:
+		var surface: Variant = (hit.collider as Object).get_meta("surface")
+		if surface is String and surface in ["tatami", "wood", "stone", "earth", "grass", "gravel", "rock"]:
 			return surface
 	return "tatami"
 

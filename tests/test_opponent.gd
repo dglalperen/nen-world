@@ -1,6 +1,9 @@
 extends SceneTree
 ## Unit tests for the sparring partner's logic: OpponentFootwork (step rules,
-## planting), OpponentBrain (what it does against Ko, Ren, In and a guard),
+## planting), OpponentBrain (what it does against Ko, Ren, In and a guard;
+## her Hatsu, combinations, counters to habits, breaking holds),
+## OpponentHatsu's designs and the resistance a guard or Ken gives her silk,
+## OpponentNotebook (habits, the post-bout notes), OpponentBarks (quiet),
 ## OpponentTier (levels ordered by their training), and how blows on the
 ## partner and on the Ko trial's stone resolve through DamageModel. Run headless:
 ##   godot --headless --path . --script res://tests/test_opponent.gd
@@ -33,6 +36,19 @@ func _initialize() -> void:
 	_test_tiers_are_ordered()
 	_test_blows_on_the_partner()
 	_test_stone_needs_ko()
+	_test_tiers_fight_smarter()
+	_test_hatsu_designs()
+	_test_brain_throws_line_from_range()
+	_test_brain_punishes_the_held()
+	_test_brain_leaves_their_field()
+	_test_brain_shields_against_shots()
+	_test_brain_arms_cocoon_against_rushers()
+	_test_brain_strings_combinations()
+	_test_brain_counters_a_dropped_guard()
+	_test_brain_breaks_holds()
+	_test_notebook_habits_and_notes()
+	_test_silk_resisted_by_guard_and_ken()
+	_test_barks_keep_quiet()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -306,6 +322,261 @@ func _test_stone_needs_ko() -> void:
 	var ko := DamageModel.resolve(16.0 * (0.35 + 0.65 * charge), flow.density(R.RIGHT_ARM), BreakingSlab.DEFENCE)
 	_check(ko.damage >= BreakingSlab.BREAK_DAMAGE, "a full novice Ko (%.2f) breaks it (%.1f)" % [charge, ko.damage])
 	_check(flow.density(R.TORSO) < DamageModel.WEAK_BELOW, "…and leaves the body bare while it gathers (%.2f)" % flow.density(R.TORSO))
+
+
+# --- Her Hatsu and the smarter fight ----------------------------------------------
+
+const LINE := OpponentHatsu.LINE
+const COCOON := OpponentHatsu.COCOON
+const LV := OpponentTier.Level
+
+
+func _hatsu_own(ready: Array[StringName]) -> OpponentBrain.Own:
+	var me := _own(1.0)
+	me.hatsu_ready = ready
+	me.since_hatsu = 99.0
+	me.bout_time = 30.0
+	return me
+
+
+func _count(brain: OpponentBrain, seen: OpponentBrain.Seen, me: OpponentBrain.Own, n: int, test: Callable) -> int:
+	var hits := 0
+	for i in n:
+		if test.call(brain.decide(seen, me)):
+			hits += 1
+	return hits
+
+
+func _test_tiers_fight_smarter() -> void:
+	var p := [OpponentTier.profile(LV.NOVICE), OpponentTier.profile(LV.STEADY), OpponentTier.profile(LV.ADEPT)]
+	_check(p[0].combo_chance == 0.0 and p[0].hatsu_chance == 0.0 and p[0].ren_break == 0.0,
+		"a novice strings no combinations, has no Hatsu and can't break a hold")
+	_check(p[1].combo_chance < p[2].combo_chance and p[1].broken_rhythm < p[2].broken_rhythm, "combinations and broken rhythm grow with training")
+	_check(p[1].hatsu_gap > p[2].hatsu_gap and p[1].ren_break < p[2].ren_break, "an adept reaches for its Hatsu sooner and breaks stronger holds")
+	_check(p[0].compel_resist < p[2].compel_resist, "a trained body fights a compel off better")
+
+
+func _test_hatsu_designs() -> void:
+	_check(OpponentHatsu.design_for(LV.NOVICE) == null and OpponentHatsu.ids_for(LV.NOVICE).is_empty(), "no Hatsu at Novice")
+	var steady := OpponentHatsu.design_for(LV.STEADY)
+	var adept := OpponentHatsu.design_for(LV.ADEPT)
+	_check(steady.moves.size() == 1 and adept.moves.size() == 2, "Steady has one move, Adept two")
+	for d: HatsuDesign in [steady, adept]:
+		var problems: Array[String] = []
+		for move in d.moves:
+			problems.append_array(HatsuParts.move_problems(move))
+		_check(problems.is_empty(), "%d-move design is well formed %s" % [d.moves.size(), problems])
+		_check(d.capacity_used(OpponentHatsu.NEN_TYPE) <= HatsuDesign.CAPACITY,
+			"it fits a Transmuter's mind (%.0f)" % d.capacity_used(OpponentHatsu.NEN_TYPE))
+		_check(d.condition_level(&"chant") >= 0 and d.condition_multiplier() > 1.0, "the spoken name is a real condition (×%.2f)" % d.condition_multiplier())
+	_check(OpponentHatsu.chant_for(LV.STEADY) > OpponentHatsu.chant_for(LV.ADEPT), "Steady says the name slowly, Adept briskly")
+	_check(steady.condition_multiplier() > adept.condition_multiplier(), "the longer chant makes the thread stronger")
+	for id: StringName in [&"tether", &"field"]:
+		var script := load(HatsuParts.carrier_script_path(id)) as Script
+		_check(script != null and script.can_instantiate(), "her %s carrier loads" % id)
+	_check(HatsuParts.trigger_of(adept.moves[1]) == &"on_hit", "Cocoon waits for a blow (Riposte)")
+
+
+func _test_brain_throws_line_from_range() -> void:
+	var brain := _brain(LV.ADEPT, 3)
+	var seen := _seen(5.0)
+	var is_line := func(plan: OpponentBrain.Plan) -> bool: return plan.action == Action.HATSU and plan.hatsu == LINE
+	var far := _count(brain, seen, _hatsu_own([LINE]), 80, is_line)
+	_check(far >= 12, "from range it throws the line now and then (%d of 80)" % far)
+	_check(_count(brain, seen, _hatsu_own([]), 80, is_line) == 0, "never when the line isn't ready")
+	var close := _seen(1.2)
+	_check(_count(brain, close, _hatsu_own([LINE]), 80, is_line) == 0, "never from inside striking range")
+	var spent := _seen(5.0)
+	spent.health = 0.2
+	_check(_count(brain, spent, _hatsu_own([LINE]), 80, is_line) == 0, "never on a partner already beaten")
+	var guarded := _seen(5.0)
+	guarded.guarding = true
+	guarded.ken = true
+	var into_guard := _count(brain, guarded, _hatsu_own([LINE]), 80, is_line)
+	_check(into_guard < far, "rarer into a raised guard and Ken (%d vs %d)" % [into_guard, far])
+	var me := _hatsu_own([LINE])
+	me.since_hatsu = 1.0
+	_check(_count(brain, seen, me, 80, is_line) == 0, "it waits between Hatsu moves")
+
+
+func _test_brain_punishes_the_held() -> void:
+	var brain := _brain(LV.STEADY)
+	var seen := _seen(1.6)
+	seen.bound = 0.7
+	var plan := brain.decide(seen, _own(0.2))
+	_check(plan.action == Action.ATTACK and plan.move == Move.HEAVY, "held fast by its silk: a heavy blow at once (%s)" % plan.reason)
+	seen.distance = 3.4
+	_check(brain.decide(seen, _own(0.2)).action == Action.APPROACH, "held out of reach: it closes")
+
+
+func _test_brain_leaves_their_field() -> void:
+	var brain := _brain(LV.STEADY)
+	var seen := _seen(2.2)
+	seen.their_field = -1.0
+	var plan := brain.decide(seen, _own(3.0))
+	_check(plan.action == Action.RETREAT and plan.reason == "out of the field", "inside their field: it gets out (%s)" % plan.reason)
+	seen.their_field = 3.0
+	_check(brain.decide(seen, _own(3.0)).reason != "out of the field", "a field far off doesn't move it")
+
+
+func _test_brain_shields_against_shots() -> void:
+	var seen := _seen(4.5)
+	seen.their_ranged = true
+	var plan := _brain(LV.STEADY).decide(seen, _own(3.0))
+	_check(plan.guard and plan.action == Action.CIRCLE, "their shot coming: guard turned to it, moving off the line")
+	_check(not _brain(LV.NOVICE).decide(seen, _own(3.0)).guard, "a novice doesn't think to guard against it")
+	var brain := _brain(LV.ADEPT)
+	brain.notebook = OpponentNotebook.new()
+	brain.notebook.hatsu_seen(HatsuParts.Reach.RANGED)
+	brain.notebook.hatsu_seen(HatsuParts.Reach.RANGED)
+	_check(brain.decide(seen, _own(3.0)).action == Action.APPROACH, "after their shots twice it closes the range instead")
+
+
+func _test_brain_arms_cocoon_against_rushers() -> void:
+	var is_cocoon := func(plan: OpponentBrain.Plan) -> bool: return plan.action == Action.HATSU and plan.hatsu == COCOON
+	var seen := _seen(2.0)
+	var calm := _count(_brain(LV.ADEPT, 5), seen, _hatsu_own([COCOON]), 100, is_cocoon)
+	var brain := _brain(LV.ADEPT, 5)
+	brain.notebook = OpponentNotebook.new()
+	for i in 6:
+		brain.notebook.rush_seen()
+	var rushed := _count(brain, seen, _hatsu_own([COCOON]), 100, is_cocoon)
+	_check(rushed > calm + 10, "it arms Cocoon against someone who keeps rushing in (%d vs %d)" % [rushed, calm])
+	var me := _hatsu_own([COCOON])
+	me.cocoon_armed = true
+	_check(_count(brain, seen, me, 60, is_cocoon) == 0, "not again while it lies armed")
+
+
+func _test_brain_strings_combinations() -> void:
+	var seen := _seen(1.5)
+	var combos := 0
+	var attacks := 0
+	var rhythm_ok := true
+	var broken := 0
+	var brain := _brain(LV.ADEPT, 11)
+	for i in 400:
+		var plan := brain.decide(seen, _own(4.0))
+		if plan.action != Action.ATTACK:
+			continue
+		attacks += 1
+		if not plan.combo.is_empty():
+			combos += 1
+			for r in plan.rhythm:
+				rhythm_ok = rhythm_ok and r >= 0.02 and r <= 0.42
+				if r > 0.2:
+					broken += 1
+	_check(attacks > 50 and combos > attacks / 5, "an adept strings blows together (%d of %d attacks)" % [combos, attacks])
+	_check(rhythm_ok and broken > 0, "with a varied beat, sometimes a held half-beat (%d)" % broken)
+	var novice := _brain(LV.NOVICE, 11)
+	var any := false
+	for i in 300:
+		any = any or not novice.decide(seen, _own(4.0)).combo.is_empty()
+	_check(not any, "a novice throws one blow at a time")
+
+
+func _test_brain_counters_a_dropped_guard() -> void:
+	var seen := _seen(1.0)
+	var brain := _brain(LV.STEADY, 2)
+	brain.notebook = OpponentNotebook.new()
+	var before := 0
+	for i in 50:
+		before += 1 if brain.counter_after_strike(seen) else 0
+	for i in 5:
+		brain.notebook.after_strike(false)
+	var after := 0
+	for i in 50:
+		after += 1 if brain.counter_after_strike(seen) else 0
+	_check(before == 0 and after > 15, "once it has seen the guard drop after their blows, it hits the gap (%d of 50)" % after)
+	var novice := _brain(LV.NOVICE, 2)
+	novice.notebook = brain.notebook
+	var n := 0
+	for i in 50:
+		n += 1 if novice.counter_after_strike(seen) else 0
+	_check(n == 0, "a novice doesn't")
+	_check(not brain.counter_after_strike(_seen(3.0)), "not from out of reach")
+
+
+func _test_brain_breaks_holds() -> void:
+	var adept := _brain(LV.ADEPT, 4)
+	var broke := 0
+	for i in 40:
+		broke += 1 if adept.break_hold(0.7, 0.8) else 0
+	_check(broke > 10, "an adept breaks a firm hold with Ren (%d of 40)" % broke)
+	var never := 0
+	for i in 40:
+		never += 1 if adept.break_hold(1.2, 0.8) or adept.break_hold(0.5, 0.1) or _brain(LV.NOVICE).break_hold(0.3, 1.0) else 0
+	_check(never == 0, "not a hold stronger than it, not on an empty reserve, never a novice")
+
+
+func _test_notebook_habits_and_notes() -> void:
+	var book := OpponentNotebook.new()
+	_check(book.notes().size() == 1, "a quiet bout still gets a line: %s" % book.notes()[0])
+	for i in 4:
+		book.after_strike(false)
+	book.after_strike(true)
+	_check(book.habit(&"drops_guard") > 0.5, "four blows of five without a guard after: noticed (%.2f)" % book.habit(&"drops_guard"))
+	book.ko_seen()
+	book.ko_seen()
+	book.line_result(&"guarded")
+	book.observe(20.0, false, true)
+	var notes := book.notes()
+	_check(notes.size() == 3, "three notes at most")
+	_check(notes[0].contains("guard drops"), "the strongest first: %s" % notes[0])
+	var all := " ".join(notes)
+	_check(all.contains("telegraph your Ko"), "it saw the Ko telegraphed")
+	_check(book.habit(&"kites") > 0.9, "always out of reach: kiting")
+	book.reset()
+	_check(book.habit(&"drops_guard") == 0.0 and book.ko_tells == 0, "a new bout starts a clean page")
+	book.she_used_in = true
+	book.observe(12.0, false, false)
+	_check(" ".join(book.notes()).contains("never looked with Gyo"), "she hid her Ryu and they never looked")
+
+
+class _FakeCombat:
+	var guarding := false
+
+
+class _FakeNen:
+	var ken_active := false
+	var aura: AuraState
+
+
+class _FakeBody:
+	extends Node3D
+	var combat := _FakeCombat.new()
+	var nen := _FakeNen.new()
+	var visual: Node3D
+
+
+func _test_silk_resisted_by_guard_and_ken() -> void:
+	var body := _FakeBody.new()
+	root.add_child(body)
+	body.visual = Node3D.new()
+	body.add_child(body.visual)
+	body.nen.aura = AuraState.new(NenStats.new())
+	var front := body.global_position + Vector3(0, 0, 3)
+	_check(is_equal_approx(OpponentHatsu.resistance(body, front), 1.0), "standing open, the silk takes hold in full")
+	body.combat.guarding = true
+	var guarded := OpponentHatsu.resistance(body, front)
+	_check(guarded < 0.6, "a guard turned to it takes the gum (%.2f)" % guarded)
+	_check(is_equal_approx(OpponentHatsu.resistance(body, body.global_position - Vector3(0, 0, 3)), 1.0), "a guard facing away doesn't")
+	body.nen.ken_active = true
+	_check(OpponentHatsu.resistance(body, front) < guarded, "Ken on top resists more")
+	body.combat.guarding = false
+	body.nen.ken_active = false
+	body.nen.aura.force_mode(AuraState.Mode.ZETSU)
+	_check(OpponentHatsu.resistance(body, front) > 1.0, "a body in Zetsu is bare to it")
+	body.free()
+
+
+func _test_barks_keep_quiet() -> void:
+	var barks := OpponentBarks.new()
+	_check(barks.say(&"line_caught") != "", "a line for a moment of its own")
+	_check(barks.say(&"hit_hard") == "", "then quiet for a while")
+	_check(barks.say(&"yield", true) != "", "a call that must be said is said")
+	barks._quiet = 0.0
+	_check(barks.say(&"line_caught") == "", "the same moment isn't voiced again soon")
+	barks.free()
 
 
 func _check(ok: bool, label: String) -> void:

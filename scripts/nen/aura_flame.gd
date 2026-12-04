@@ -13,6 +13,8 @@ extends MeshInstance3D
 
 const SHADER := preload("res://shaders/aura_flame.gdshader")
 const MAX_CAPSULES := 20
+## Enhancement's warm white (SurgeVisual.TINT).
+const SURGE_TINT := Color(1.0, 0.93, 0.8)
 ## [from bone, to bone, radius (m), density bone]. Radii are a touch generous:
 ## the hugging layer then starts at the skin, not short of it.
 const CAPSULES := [
@@ -50,6 +52,12 @@ var ken := 0.0
 var calm := 0.0
 ## 0..1: a Ren burst swelling the flame outward (eased by the owner).
 var burst := 0.0
+## 0..1: an Enhancement Surge (SurgeVisual) pulls the flame in tight to the
+## skin, denser, brighter and a little warm.
+var surge := 0.0
+## 0..1: aura nobody is holding steady (an awakening's gush, a novice's
+## guttering Ten): taller, faster, ragged tongues that sway wide.
+var wild := 0.0
 
 var rig: Skeleton3D
 var flame_material: ShaderMaterial
@@ -60,12 +68,16 @@ var _b := PackedVector4Array()
 var _drift := Vector3.ZERO
 var _last_hips := Vector3.ZERO
 var _sent_ken := -1.0
+var _sent_surge := -1.0
+var _sent_wild := -1.0
+var _color := Color(0.92, 0.96, 1.0)
 var _hips := -1
 var _hips_at := Vector3.ZERO
 
 
 func setup(source_skeleton: Skeleton3D, noise: Texture3D, color: Color) -> void:
 	rig = source_skeleton
+	_color = color
 	for entry: Array in CAPSULES:
 		var a := _find(entry[0])
 		var b := _find(entry[1])
@@ -128,16 +140,62 @@ func update(delta: float) -> void:
 	m.set_shader_parameter("drift", _drift)
 	m.set_shader_parameter("burst", burst)
 	var hold := maxf(ken, calm)
-	if absf(hold - _sent_ken) > 0.004:
+	if absf(hold - _sent_ken) > 0.004 or absf(surge - _sent_surge) > 0.004 or absf(wild - _sent_wild) > 0.004:
 		_sent_ken = hold
-		# Ken and calm: dense and steady, tongues kept short, slow flow.
-		m.set_shader_parameter("ren_reach", lerpf(0.75, 0.14, hold))
-		m.set_shader_parameter("ten_reach", lerpf(0.07, 0.05, hold))
-		m.set_shader_parameter("ren_thickness", lerpf(0.11, 0.085, hold))
-		m.set_shader_parameter("ten_thickness", lerpf(0.035, 0.05 if ken > calm else 0.035, hold))
-		m.set_shader_parameter("rise_speed", lerpf(1.0, 0.4, hold))
-		m.set_shader_parameter("ten_alpha", lerpf(0.32, 0.5 if ken > calm else 0.3, hold))
-		m.set_shader_parameter("sway", lerpf(0.12, 0.03, hold))
+		_sent_surge = surge
+		_sent_wild = wild
+		_send_shape(hold)
+
+
+## The flame's shape uniforms for Ken / calm (`hold`), Surge and `wild`.
+func _send_shape(hold: float) -> void:
+	var m := flame_material
+	var held_ken := ken > calm
+	# Ken and calm: dense and steady, tongues kept short, slow flow.
+	var ren_reach := lerpf(0.75, 0.14, hold)
+	var ten_reach := lerpf(0.07, 0.05, hold)
+	var ren_thickness := lerpf(0.11, 0.085, hold)
+	var ten_thickness := lerpf(0.035, 0.05 if held_ken else 0.035, hold)
+	var ten_alpha := lerpf(0.32, 0.5 if held_ken else 0.3, hold)
+	var ren_alpha := 0.6
+	var rise_speed := lerpf(1.0, 0.4, hold)
+	var sway := lerpf(0.12, 0.03, hold)
+	# Ken's held shroud: a firmer, even contour; calm only goes quiet.
+	var edge := lerpf(0.0, 0.55 if held_ken else 0.15, hold)
+	var ripple := lerpf(1.0, 0.3, hold)
+	# Surge (Enhancement): the aura is pulled in to the skin and burns
+	# denser and brighter there, quick and tight, a little warm.
+	var s := surge
+	if s > 0.0:
+		ren_reach *= lerpf(1.0, 0.3, s)
+		ten_reach *= lerpf(1.0, 0.6, s)
+		ren_thickness *= lerpf(1.0, 0.62, s)
+		ten_thickness *= lerpf(1.0, 0.85, s)
+		ren_alpha *= lerpf(1.0, 1.35, s)
+		ten_alpha *= lerpf(1.0, 1.45, s)
+		rise_speed *= lerpf(1.0, 1.7, s)
+		sway *= lerpf(1.0, 0.5, s)
+		edge = lerpf(edge, maxf(edge, 0.4), s)
+		ripple *= lerpf(1.0, 0.6, s)
+	var w := wild
+	if w > 0.0:
+		ren_reach *= 1.0 + 0.6 * w
+		ten_reach *= 1.0 + 1.5 * w
+		ren_thickness *= 1.0 + 0.3 * w
+		rise_speed *= 1.0 + 0.9 * w
+		sway *= 1.0 + 1.5 * w
+		ripple *= 1.0 + 0.8 * w
+	m.set_shader_parameter("ren_reach", ren_reach)
+	m.set_shader_parameter("ten_reach", ten_reach)
+	m.set_shader_parameter("ren_thickness", ren_thickness)
+	m.set_shader_parameter("ten_thickness", ten_thickness)
+	m.set_shader_parameter("ten_alpha", ten_alpha)
+	m.set_shader_parameter("ren_alpha", ren_alpha)
+	m.set_shader_parameter("rise_speed", rise_speed)
+	m.set_shader_parameter("sway", sway)
+	m.set_shader_parameter("edge_hardness", edge)
+	m.set_shader_parameter("ripple", ripple)
+	m.set_shader_parameter("aura_color", _color.lerp(SURGE_TINT, 0.3 * s))
 
 
 ## Bone poses are only final (animation, IK, ProceduralPose) while the

@@ -9,6 +9,17 @@ extends RefCounted
 ## counts when the struck region is clearly thicker than the rest at contact.
 ## Four of six; otherwise Oboro has her go again, a touch slower.
 ##
+## Made to be learnable on the first go:
+## - Oboro names the keys (live bindings) before every attempt.
+## - A slow practice set first, one blow of each kind, that doesn't count.
+## - A marker on the apprentice shows where each blow will land: a ring that
+##   closes as contact nears, with the key that sends the aura there.
+## - Between blows the aura settles back to even (a key still held from the
+##   last blow has to be let go before it counts again).
+## - A slightly kinder threshold and longer tells on the first attempt.
+## - After a failed attempt Oboro says what mostly went wrong (nothing
+##   moved / wrong place / too late).
+##
 ## Ryu isn't learned yet, so for the trial the flow is let move (the stats
 ## stay a novice's: slow and partial), and the trial reads the keys itself.
 
@@ -22,9 +33,16 @@ const MENTOR_SPOT := Vector3(13.9, 0, 15.15)
 const ROUNDS := 6
 const NEEDED := 4
 ## Struck region's density over what it would be with Ryu off, at contact.
-const ENOUGH := 1.25
+const ENOUGH := 1.12
 ## Tell length (s) per round; later attempts are a little slower.
 const TELLS := [1.25, 1.15, 1.05, 0.95, 0.9, 0.85]
+## The first attempt's tells are this much longer (a beginner's window).
+const FIRST_ATTEMPT_SLACK := 1.2
+## The practice set: one of each, slow, called out.
+const PRACTICE := [[Move.JAB, R.HEAD], [Move.HEAVY, R.TORSO], [Move.KICK, R.LEFT_LEG]]
+const PRACTICE_TELL := 2.2
+## Seconds the aura takes to settle back to even between blows.
+const SETTLE_TIME := 1.1
 ## The blows of each attempt (move, zone); she always means the same thing
 ## by the same move, so the tell is honest.
 const SETS := [
@@ -32,6 +50,13 @@ const SETS := [
 	[[Move.KICK, R.LEFT_LEG], [Move.JAB, R.HEAD], [Move.HEAVY, R.TORSO], [Move.JAB, R.HEAD], [Move.KICK, R.LEFT_LEG], [Move.HEAVY, R.TORSO]],
 	[[Move.HEAVY, R.TORSO], [Move.KICK, R.LEFT_LEG], [Move.JAB, R.HEAD], [Move.KICK, R.LEFT_LEG], [Move.HEAVY, R.TORSO], [Move.JAB, R.HEAD]],
 ]
+## Per zone: the key token, the word on the marker, and the skeleton bone
+## the marker sits on.
+const ZONES := {
+	R.HEAD: ["move_forward", "head", "mixamorig_Head"],
+	R.TORSO: ["move_left", "body", "mixamorig_Spine1"],
+	R.LEFT_LEG: ["move_back", "lead leg", "mixamorig_LeftLeg"],
+}
 
 var d: StoryDirector
 var partner: SparringPartner
@@ -43,6 +68,11 @@ var outcomes: Array[bool] = []
 var _result: DamageModel.Result
 var _resolved := false
 var _overlay_on := false
+## A move key still down from the last blow: ignored until let go.
+var _stale_keys := false
+## Why rounds were lost this attempt: "none", "wrong", "late".
+var _misses := {}
+var _skeleton: Skeleton3D
 
 
 func run(director: StoryDirector) -> void:
@@ -89,19 +119,44 @@ func run(director: StoryDirector) -> void:
 	await d.say("If you can't read her, look with {gyo}. Her aura gets to her fist before her fist moves.")
 	mentor.gesture("behind")
 
+	_set_overlay(true)
+	# Practice: slow, one of each, called out. Nothing counts.
+	await d.say("First, slowly. One of each, and I'll show you where it's going. Nothing counts yet.")
+	mentor.gesture("behind")
+	d.ui.gauges.mode = StoryGauges.Mode.PRACTICE
+	d.ui.gauges.caption = "send your aura to the ring before it closes"
+	d.ui.gauges.rounds_total = PRACTICE.size()
+	d.ui.gauges.rounds_ok.clear()
+	var practiced := 0
+	for blow: Array in PRACTICE:
+		var ok := await _round(blow[0], blow[1], PRACTICE_TELL, true)
+		d.ui.gauges.rounds_ok.append(ok)
+		practiced += 1 if ok else 0
+	d.ui.gauges.mode = StoryGauges.Mode.NONE
+	_set_guard(-1)
+	await _after_bark()
+
 	var passed := false
 	var attempt := 0
-	_set_overlay(true)
 	while not passed:
 		attempt += 1
 		outcomes.clear()
+		_misses.clear()
+		# The keys, every time, in the live bindings.
+		mentor.gesture("talk")
+		if attempt == 1:
+			await d.say(("Good. " if practiced >= 2 else "") + "Now properly: six blows, four covered. {move_forward} head, {move_left} body, {move_back} lead leg. Move it when her shoulder moves.")
+		else:
+			await d.say("Again. {move_forward} head, {move_left} body, {move_back} lead leg. The ring shows where; her shoulders tell you when.")
+		mentor.gesture("behind")
 		d.ui.gauges.mode = StoryGauges.Mode.ROUNDS
 		d.ui.gauges.caption = "move your aura where the blow lands"
 		d.ui.gauges.rounds_total = ROUNDS
 		d.ui.gauges.rounds_ok.clear()
 		var blows: Array = SETS[(attempt - 1) % SETS.size()]
+		var slack := FIRST_ATTEMPT_SLACK if attempt == 1 else 1.0
 		for round in ROUNDS:
-			var ok := await _round(blows[round][0], blows[round][1], TELLS[round] + 0.12 * (attempt - 1))
+			var ok := await _round(blows[round][0], blows[round][1], TELLS[round] * slack + 0.12 * (attempt - 1))
 			outcomes.append(ok)
 			d.ui.gauges.rounds_ok.append(ok)
 		var correct := outcomes.count(true)
@@ -110,9 +165,10 @@ func run(director: StoryDirector) -> void:
 		d.ui.gauges.mode = StoryGauges.Mode.NONE
 		_set_guard(-1)
 		if not passed:
+			await _after_bark()
 			mentor.nod("headShake")
 			mentor.gesture("talk")
-			await d.say("You're watching her fist. By the time the fist moves it's too late. Watch her shoulders and her hips. Again.")
+			await d.say("%d of six. %s" % [correct, _miss_advice()])
 			mentor.gesture("behind")
 	_set_overlay(false)
 	d.ui.prompt("")
@@ -137,33 +193,50 @@ func run(director: StoryDirector) -> void:
 
 
 ## One blow: she shows it, the apprentice moves their aura, it lands.
-## Returns whether the struck region was covered in time.
-func _round(move: int, zone: int, tell: float) -> bool:
+## Returns whether the struck region was covered in time. `practice` calls it
+## out in words and shows the ring for longer.
+func _round(move: int, zone: int, tell: float, practice := false) -> bool:
 	var tree := d.get_tree()
 	var player := d.player
 	var nen := d.nen
-	# A moment at rest first: aura back to even, guard back to nowhere.
+	# A moment at rest first: aura back to even, guard back to nowhere. A key
+	# still held from the last blow doesn't count until it's let go.
 	_set_guard(-1)
+	_stale_keys = _any_zone_key()
 	player.combat.health = player.combat.max_health
 	var settle := 0.0
-	while settle < 1.1:
+	while settle < SETTLE_TIME:
 		await tree.process_frame
-		settle += d.get_process_delta_time()
+		var delta := d.get_process_delta_time()
+		settle += delta
 		_frame_input()
+		_settle_flow(delta * 4.0)
+	if guard < 0:
+		_settle_flow(-1.0)
 	_resolved = false
 	_result = null
 	incoming = zone
 	if not partner.strike_resolved.is_connected(_on_resolved):
 		partner.strike_resolved.connect(_on_resolved)
 	partner.throw(move, zone, tell)
+	var info: Array = ZONES[zone]
+	if practice:
+		d.bark({R.HEAD: "Head.", R.TORSO: "Body.", R.LEFT_LEG: "Leg."}[zone], tell)
 	var waited := 0.0
 	while not _resolved and waited < tell + 2.5:
 		await tree.process_frame
 		var delta := d.get_process_delta_time()
 		waited += delta
 		_frame_input()
-		d.ui.gauges.countdown = clampf(1.0 - waited / (tell + 0.25), 0.0, 1.0)
+		var progress := clampf(waited / (tell + 0.25), 0.0, 1.0)
+		d.ui.gauges.countdown = 1.0 - progress
+		d.ui.strike_point = _zone_point(zone)
+		d.ui.strike_label = info[1]
+		d.ui.strike_key = Settings.hint(StringName(info[0]))
+		d.ui.strike_progress = progress
+		d.ui.strike_covered = guard == zone
 	d.ui.gauges.countdown = 0.0
+	d.ui.strike_point = null
 	incoming = -1
 	var ok := false
 	var note := ""
@@ -173,26 +246,86 @@ func _round(move: int, zone: int, tell: float) -> bool:
 		var rest := _rest_density(nen.flow)
 		var covered := _result.defender_density / maxf(rest, 0.01)
 		ok = covered >= ENOUGH
+		var key := StoryDialogueBox.key_cap(info[0])
 		if ok:
 			note = ["There.", "Good. It was waiting for her.", "Yes. Before, not after."][randi() % 3]
 		elif guard == -1:
-			note = "Nothing moved. Pick a place."
+			note = "Nothing moved. %s sends it to the %s." % [key, info[1]]
+			_misses["none"] = _misses.get("none", 0) + 1
 		elif guard != _result.region and not (guard == R.LEFT_LEG and _result.region == R.RIGHT_LEG):
-			note = {R.HEAD: "She went high.", R.TORSO: "Body. She went to the body.", R.LEFT_LEG: "Low. Her hips told you."}.get(_result.region, "Wrong place.")
+			note = {R.HEAD: "She went high: %s.", R.TORSO: "Body. She went to the body: %s.", R.LEFT_LEG: "Low. Her hips told you: %s."}.get(_result.region, "Wrong place: %s.") % key
+			_misses["wrong"] = _misses.get("wrong", 0) + 1
 		else:
-			note = "Right place, too late."
+			note = "Right place, a moment late. Move when her shoulder moves."
+			_misses["late"] = _misses.get("late", 0) + 1
 		print("[story] ryu round: zone=%s guard=%s density=%.2f rest=%.2f -> %s" % [AuraFlow.REGION_NAMES.get(zone, "?"),
 			AuraFlow.REGION_NAMES.get(guard, "none"), _result.defender_density, rest, ok])
+	d.ui.strike_landed(ok)
 	if ok:
 		StorySounds.play(&"bell_small", -12.0)
-	d.bark(note, 1.5)
+	d.bark(note, 1.8 if not practice else 2.4)
 	# Let the hit settle before the next one.
 	var after := 0.0
-	while after < 0.9:
+	while after < (0.9 if not practice else 1.4):
 		await tree.process_frame
 		after += d.get_process_delta_time()
 		_frame_input()
 	return ok
+
+
+## What mostly went wrong this attempt, in Oboro's words.
+func _miss_advice() -> String:
+	var worst := ""
+	var most := 0
+	for reason: String in _misses:
+		if _misses[reason] > most:
+			most = _misses[reason]
+			worst = reason
+	match worst:
+		"none":
+			return "Half the time your aura never moved. Press as soon as you see the ring: {move_forward}, {move_left}, {move_back}."
+		"wrong":
+			return "You moved it, but to the wrong place. The ring shows where. Lead hand high, rear hand body, hips low."
+		"late":
+			return "Right places, too late. By the time the fist moves it's too late. Watch her shoulders and her hips."
+	return "Watch her shoulders and her hips, not her fist."
+
+
+## Lets a passing remark run out before the next line (the director hides
+## the box when a bark's time is up, which would swallow a line said over it).
+func _after_bark() -> void:
+	await d.until(func() -> bool: return float(d.get(&"_bark_left")) <= 0.0, 6.0)
+
+
+## Where on the apprentice `zone` is, for the marker.
+func _zone_point(zone: int) -> Vector3:
+	var player := d.player
+	if _skeleton == null or not is_instance_valid(_skeleton):
+		var found := player.visual.find_children("*", "Skeleton3D", true, false)
+		_skeleton = found[0] if not found.is_empty() else null
+	if _skeleton:
+		var bone := _skeleton.find_bone(ZONES[zone][2])
+		if bone >= 0:
+			return _skeleton.global_transform * _skeleton.get_bone_global_pose(bone).origin
+	var height: float = {R.HEAD: 1.65, R.TORSO: 1.2, R.LEFT_LEG: 0.5}.get(zone, 1.0)
+	return player.global_position + Vector3.UP * height
+
+
+## Eases the aura back toward where it's heading (even, between blows) at
+## `rate`; a negative rate snaps it there.
+func _settle_flow(rate: float) -> void:
+	var flow := d.nen.flow
+	var target := flow.target_share()
+	var k := 1.0 if rate < 0.0 else 1.0 - exp(-rate)
+	for region: int in flow.share:
+		flow.share[region] = lerpf(flow.share[region], target[region], k)
+
+
+func _any_zone_key() -> bool:
+	for action: StringName in [&"move_forward", &"move_back", &"move_left", &"move_right"]:
+		if Input.is_action_pressed(action):
+			return true
+	return false
 
 
 func _on_resolved(result: DamageModel.Result, _target: int, _move: int) -> void:
@@ -205,7 +338,11 @@ func _on_resolved(result: DamageModel.Result, _target: int, _move: int) -> void:
 func _frame_input() -> void:
 	var nen := d.nen
 	nen.flow.ryu_enabled = true
-	if Input.is_action_pressed("move_forward"):
+	if _stale_keys:
+		_stale_keys = _any_zone_key()
+	if _stale_keys:
+		pass
+	elif Input.is_action_pressed("move_forward"):
 		_set_guard(R.HEAD)
 	elif Input.is_action_pressed("move_back"):
 		_set_guard(R.LEFT_LEG)
@@ -231,7 +368,7 @@ func _set_guard(region: int) -> void:
 
 func _prompt_text() -> String:
 	var place: String = {R.HEAD: "head", R.TORSO: "body", R.LEFT_LEG: "lead leg"}.get(guard, "even")
-	return "{move_forward} head  ·  {move_left} body  ·  {move_back} lead leg      aura: %s" % place
+	return "Send your aura:  {move_forward} head   {move_left} body   {move_back} lead leg        now: [color=#dceaff]%s[/color]" % place
 
 
 ## What a region's density would be with the aura even: intensity, less what

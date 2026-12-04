@@ -29,7 +29,7 @@ func _ready() -> void:
 	_toasts.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_toasts.offset_left = -260
 	_toasts.offset_right = 260
-	_toasts.offset_top = 128 # Below the control hints.
+	_toasts.offset_top = 72 # Below the control hints (one compact row).
 	_toasts.alignment = BoxContainer.ALIGNMENT_BEGIN
 	_toasts.add_theme_constant_override("separation", 6)
 	_toasts.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -40,7 +40,7 @@ func _ready() -> void:
 	_list_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_list_panel.offset_left = -236
 	_list_panel.offset_right = -18
-	_list_panel.offset_top = 112 # Below the control hints.
+	_list_panel.offset_top = 64 # Below the control hints (one compact row).
 	_list_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_list_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_list_panel)
@@ -55,8 +55,17 @@ func _ready() -> void:
 	_list_panel.visible = false
 
 	Net.roster_changed.connect(_rebuild)
+	Net.rules_changed.connect(_rebuild)
 	Net.state_changed.connect(func(_s: int) -> void: _rebuild())
 	_rebuild()
+
+
+## Screen y of the roster's lower edge (0 while it's hidden), so other
+## top-right notes (progress toasts) can sit under it.
+func list_bottom() -> float:
+	if _list_panel == null or not _list_panel.visible:
+		return 0.0
+	return _list_panel.get_global_rect().end.y
 
 
 func toast(text: String) -> void:
@@ -92,7 +101,8 @@ func _rebuild() -> void:
 	_list_panel.visible = Net.online
 	if not Net.online:
 		return
-	_title.text = ("HOSTING" if Net.is_host else "IN THE VALLEY") + "  ·  %d/%d" % [Net.roster.size(), Net.MAX_PLAYERS]
+	_title.text = ("HOSTING" if Net.is_host else "IN THE VALLEY") + "  ·  %d/%d  ·  %s" % [Net.roster.size(),
+		Net.MAX_PLAYERS, "sparring on" if Net.pvp else "sparring off"]
 	for child in _list.get_children():
 		child.queue_free()
 	var ids: Array = Net.roster.keys()

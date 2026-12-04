@@ -137,3 +137,147 @@ func probe_ticks(target: Node3D, seconds: float, label: String) -> void:
 	spread = sqrt(spread / maxf(steps.size(), 1))
 	t.log_line("ticks %s n=%d step mean=%.4f m sd=%.4f max=%.4f (speed %.2f m/s)" % [
 		label, steps.size(), mean, spread, biggest, mean * Engine.physics_ticks_per_second])
+
+
+# --- Matched moments (net_spar_host / net_spar_client) ---------------------------------
+
+## Role prefix of this side's screenshots ("h_" or "c_").
+var prefix := ""
+
+
+## The actor's side of a matched moment: tells the other side, then
+## photographs its own live view. The other side shoots the same view (same
+## camera transform and fov) once the actor's puppet shows this moment.
+func snap(label: String) -> void:
+	var camera: Camera3D = t.get_viewport().get_camera_3d()
+	var xf := camera.global_transform if camera else Transform3D.IDENTITY
+	Net.send_marker("snap|%s|%s|%.2f|%.1f" % [label, var_to_str(xf).replace("|", "/"), camera.fov if camera else 65.0, Net.clock_ms()])
+	await t.shot(prefix + label)
+
+
+## A matched moment from a photo camera at `xf` (both sides), not the
+## player's own: the gameplay camera keeps aiming meanwhile.
+func snap_from(label: String, xf: Transform3D, fov := 60.0) -> void:
+	Net.send_marker("snap|%s|%s|%.2f|%.1f" % [label, var_to_str(xf).replace("|", "/"), fov, Net.clock_ms()])
+	var own: Camera3D = t.get_viewport().get_camera_3d()
+	var photo := Camera3D.new()
+	t.get_tree().current_scene.add_child(photo)
+	photo.global_transform = xf
+	photo.fov = fov
+	photo.make_current()
+	await t.shot(prefix + label)
+	if own and is_instance_valid(own):
+		own.make_current()
+	photo.queue_free()
+
+
+## A camera beside the line from `a` to `b`, framing both.
+static func side_xf(a: Vector3, b: Vector3, side := 1.0) -> Transform3D:
+	var mid := (a + b) * 0.5
+	var along := b - a
+	along.y = 0.0
+	var across := along.normalized().cross(Vector3.UP) * side
+	var eye := mid + across * maxf(4.5, along.length() * 0.95) + Vector3.UP * 2.0
+	return Transform3D.IDENTITY.translated(eye).looking_at(mid + Vector3.UP * 1.0, Vector3.UP)
+
+
+## The observer's side of a matched moment (a "snap|..." marker).
+func handle_snap(marker: String) -> void:
+	var parts := marker.split("|")
+	if parts.size() < 5:
+		return
+	var avatar: RemotePlayer = remote_avatar()
+	if avatar:
+		await wait_shown(avatar, float(parts[4]))
+	if camera == null or not is_instance_valid(camera):
+		camera = Camera3D.new()
+		t.get_tree().current_scene.add_child(camera)
+	var xf: Variant = str_to_var(parts[2].replace("/", "|"))
+	if xf is Transform3D:
+		camera.global_transform = xf
+	camera.fov = float(parts[3])
+	camera.reset_physics_interpolation()
+	camera.make_current()
+	await t.shot(prefix + parts[1])
+	release_camera()
+
+
+## Waits for a marker starting with `head`, handling matched moments from
+## the other side meanwhile. Returns it ("" after `timeout` s).
+func wait_for(head: String, timeout := 60.0) -> String:
+	var waited := 0.0
+	while waited < timeout and Net.online:
+		while not markers.is_empty():
+			var m: String = markers.pop_front()
+			if m.begins_with("snap|"):
+				await handle_snap(m)
+			elif m.begins_with(head):
+				return m
+			else:
+				t.log_line("(skipped marker %s while waiting for %s)" % [m, head])
+		await t.get_tree().process_frame
+		waited += t.get_process_delta_time()
+	return ""
+
+
+## Turns the player's camera so its centre ray meets `point` (a few passes:
+## the camera sits off the pivot).
+func aim_camera_at(player: Player, point: Vector3) -> void:
+	for i in 4:
+		await t.get_tree().physics_frame
+		await t.get_tree().physics_frame
+		var cam := player.camera_rig.camera
+		var d := (point - cam.global_position).normalized()
+		player.camera_rig.set_view(atan2(-d.x, -d.z), asin(clampf(d.y, -1.0, 1.0)))
+		player.camera_rig.snap_to_target()
+
+
+## Presses and releases an action for one tick pair.
+func tap(action: String) -> void:
+	Input.action_press(action)
+	await t.get_tree().physics_frame
+	await t.get_tree().physics_frame
+	Input.action_release(action)
+
+
+## Where the pyramid's third-layer crates start (chest high: a jab reaches).
+const PYRAMID_CRATES := [Vector3(-15.38, 1.5, -10), Vector3(-14.76, 1.5, -10)]
+
+
+## The shared world's prop nearest `point`.
+static func prop_near(point: Vector3) -> RigidBody3D:
+	var best: RigidBody3D = null
+	for rigid in Net.world.props:
+		if is_instance_valid(rigid) and (best == null or rigid.global_position.distance_to(point) < best.global_position.distance_to(point)):
+			best = rigid
+	return best
+
+
+## The n-th medium crate (1 m, 40 kg) of the shared world: chest-high
+## enough for a jab, light enough to slide.
+static func medium_crate(n: int) -> RigidBody3D:
+	var found := 0
+	for rigid in Net.world.props:
+		if is_instance_valid(rigid) and is_equal_approx(rigid.mass, 40.0):
+			if found == n:
+				return rigid
+			found += 1
+	return null
+
+
+## A composed design for the multiplayer tests.
+static func test_design(which: String) -> HatsuDesign:
+	var P := HatsuParts
+	match which:
+		"host":
+			return HatsuDesign.composed("Net Trial", [
+				P.make_move("Bolt", &"shot", [&"impact"]),
+				P.make_move("Ray", &"beam", [&"knockback"]),
+				P.make_move("Chain", &"tether", [&"bind", &"drain"]),
+			])
+		"client":
+			return HatsuDesign.composed("Net Mire", [
+				P.make_move("Mire", &"field", [&"slow", &"drain"]),
+				P.make_move("Brand", &"shot", [&"mark", &"seal"]),
+			])
+	return null

@@ -69,7 +69,11 @@ func aim_direction(from: Vector3) -> Vector3:
 	return aim_from(player, from, AIM_RANGE)
 
 
-static func aim_from(player_: Player, from: Vector3, range_: float) -> Vector3:
+static func aim_from(player_: Node3D, from: Vector3, range_: float) -> Vector3:
+	# (Generalised for carriers driven by another Nen user: the sparring
+	# partner aims with its own eyes, not the camera.)
+	if player_.has_method(&"hatsu_aim"):
+		return player_.call(&"hatsu_aim", from)
 	var viewport := player_.get_viewport()
 	var camera := viewport.get_camera_3d()
 	if camera == null:

@@ -508,6 +508,20 @@ static func effects_for(carrier: StringName) -> Array[StringName]:
 	return out
 
 
+## Added for the builder (round 2, additive): why `effect` makes no sense on
+## `carrier` ("" if it does), the reason effects_for leaves it out.
+static func effect_problem(carrier: StringName, effect: StringName) -> String:
+	return _effect_problem(carrier, effect)
+
+
+## Added for the builder (round 2, additive): why `carrier` can't be set off
+## by `trigger` ("" if it can).
+static func trigger_problem(carrier: StringName, trigger: StringName) -> String:
+	if not CARRIER_INFO.has(carrier) or trigger in CARRIER_INFO[carrier].triggers:
+		return ""
+	return _trigger_problem(carrier, trigger)
+
+
 ## Tunables of a part: Array of {id, label, description, cost, default}.
 ## Carriers declare theirs in their script (part_params), effects in
 ## HatsuEffects.effect_params, triggers here; properties have none.
@@ -1024,7 +1038,7 @@ static func _effect_problem(carrier: StringName, effect: StringName) -> String:
 			return "%s cannot trade places: only the Whole Body can." % carrier_name
 		return ""
 	if (effect == &"heal" or effect == &"shield") and carrier in NO_MENDING:
-		return "A %s can't mend or harden anyone: %s needs living contact or your own aura around it." % [carrier_name, effect_name]
+		return "%s can't mend or harden anyone: %s needs living contact or your own aura around it." % [carrier_name, effect_name]
 	if effect == &"swap" and how == Reach.TOUCH:
 		return "%s already stands where it lands: trading places does nothing." % carrier_name
 	if effect == &"pull" and (how == Reach.TOUCH or carrier == &"bulwark"):

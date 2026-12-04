@@ -34,8 +34,9 @@ extends Node3D
 ##   the stance, the settling pulse and the sounds.
 ## - In (NenController.veil): the drawn shroud, wisps, light and the
 ##   technique visuals that scale with it are thinned to what eyes without
-##   Gyo would see; the user's own Gyo reads back through it
-##   (NenController.visibility_to). En uses `en_visibility`.
+##   Gyo would see. Whoever looks reads it back with their Gyo (viewer_gyo):
+##   the user's own for their own body, the local player's for a remote
+##   player's puppet (NenController.visibility_to). En uses `en_visibility`.
 ## - Children for the techniques: KoVisual (fist), GyoVisual (eyes), EnSense
 ##   (the sphere and what it feels) and KenVisual.
 
@@ -206,6 +207,8 @@ func _process(delta: float) -> void:
 	flame.ken = ken_look
 	flame.calm = _calm_shown
 	flame.burst = clampf(_burst_boost / 1.6, 0.0, 1.0)
+	# A novice's unsteady Ten won't hold a clean outline: it frays.
+	flame.wild = clampf(_unsteady * 1.2, 0.0, 0.8)
 	# Leaking aura isn't held in a sheath: only a faint, ragged outline.
 	flame.opacity = 0.4 if aura.mode == AuraState.Mode.LEAK else 1.0
 	flame.update(delta)
@@ -217,11 +220,13 @@ func _process(delta: float) -> void:
 	if dormant:
 		_update_dormant_seep()
 	else:
-		_wisp_material.gravity = Vector3(0.0, 0.15 if leaking else 0.5 + 0.7 * shown, 0.0)
+		# Licks stay near the flame that sheds them: they thin away within a
+		# tongue's height instead of floating off above it.
+		_wisp_material.gravity = Vector3(0.0, 0.15 if leaking else 0.4 + 0.25 * shown, 0.0)
 		# An unsteady Ten frays: wisps escape sideways like a slow leak.
 		_wisp_material.spread = 160.0 if leaking else lerpf(15.0, 110.0, _unsteady)
 		_wisp_material.initial_velocity_max = 0.6 if leaking else lerpf(0.35, 0.55, _unsteady)
-		_wisp_material.color = Color(aura_color, 0.4 if leaking else clampf(shown * 0.09, 0.0, 0.22))
+		_wisp_material.color = Color(aura_color, 0.4 if leaking else clampf(shown * 0.06, 0.0, 0.15))
 		if ken_look > 0.01:
 			# Ken holds its aura close: slow, short-lived, hugging the body.
 			_wisp_material.gravity = _wisp_material.gravity.lerp(Vector3(0.0, 0.35, 0.0), ken_look)
@@ -383,20 +388,33 @@ func _ken_hold(shown: float, delta: float) -> float:
 	return shown * (1.0 + tired * (0.16 * wave - 0.55 * slip))
 
 
-## In: how much of the shroud the user's own eyes see through it (their own
-## Gyo reads it back). Returns the factor to draw the shroud at.
+## In: how much of the shroud the eyes looking at it see through it, as
+## read by their Gyo (viewer_gyo). Returns the factor to draw the shroud at.
 func _in_veil(delta: float) -> float:
-	var flow := nen.flow
 	var target := 1.0
 	var en_target := 1.0
 	if nen.veil and nen.in_strength > 0.001:
-		var gyo := flow.gyo_strength * nen.aura.stats.gyo_clarity
-		target = nen.visibility_to(gyo)
+		target = nen.visibility_to(viewer_gyo())
 		en_target = target
 	in_visibility = lerpf(in_visibility, target, 1.0 - exp(-10.0 * delta))
 	en_visibility = lerpf(en_visibility, en_target, 1.0 - exp(-10.0 * delta))
 	# Not cut off as in Zetsu: a thin skin of it always stays.
 	return lerpf(0.1, 1.0, in_visibility)
+
+
+## Gyo of whoever is looking at this body (strength x clarity): the user's
+## own for their own body; for another player's puppet (Player.remote) the
+## local player's, fading with distance and a novice's clarity as
+## GyoVision's reveal does. In is judged against this, never against the
+## hidden user's own Gyo.
+func viewer_gyo() -> float:
+	if player == null or not player.remote:
+		return nen.flow.gyo_strength * nen.aura.stats.gyo_clarity
+	var viewer := get_tree().get_first_node_in_group("player") as Player
+	if viewer == null or viewer.nen == null or viewer.nen.flow == null:
+		return 0.0
+	return GyoReading.at(viewer.nen.flow.gyo_strength, viewer.nen.aura.stats.gyo_clarity,
+		(viewer.global_position + Vector3.UP * 1.6).distance_to(player.global_position + Vector3.UP))
 
 
 func _on_in_changed(on: bool) -> void:
@@ -558,7 +576,7 @@ func _build_wisps() -> void:
 			continue
 		var wisp := GPUParticles3D.new()
 		wisp.amount = 9
-		wisp.lifetime = 1.4
+		wisp.lifetime = 1.1
 		wisp.randomness = 0.4
 		wisp.local_coords = false
 		wisp.process_material = _wisp_material
@@ -634,7 +652,7 @@ func _build_burst_effects() -> void:
 	_dust_ring.emitting = false
 	_dust_ring.local_coords = false
 	_dust_ring.process_material = ring
-	_dust_ring.draw_pass_1 = particle_quad(0.5, 1.0)
+	_dust_ring.draw_pass_1 = particle_quad(0.5, 1.0, 0.0)
 	_dust_ring.visibility_aabb = AABB(Vector3(-8, -1, -8), Vector3(16, 4, 16))
 	_dust_ring.top_level = true
 	add_child(_dust_ring)
@@ -667,7 +685,7 @@ func _build_burst_effects() -> void:
 	_ground_dust.emitting = false
 	_ground_dust.local_coords = false
 	_ground_dust.process_material = ground
-	_ground_dust.draw_pass_1 = particle_quad(0.35, 1.0)
+	_ground_dust.draw_pass_1 = particle_quad(0.35, 1.0, 0.0)
 	_ground_dust.visibility_aabb = AABB(Vector3(-5, -1, -5), Vector3(10, 4, 10))
 	_ground_dust.top_level = true
 	add_child(_ground_dust)
@@ -707,10 +725,13 @@ func _build_burst_effects() -> void:
 
 
 ## Billboard quad for particles; colour comes from the process material.
-static func particle_quad(size: float, energy: float) -> QuadMesh:
+## `wisp` 1: a lick of aura smoke (drawn out upward, frayed); 0: a round
+## soft puff, for dust (see aura_wisp.gdshader).
+static func particle_quad(size: float, energy: float, wisp := 1.0) -> QuadMesh:
 	var material := ShaderMaterial.new()
 	material.shader = WISP_SHADER
 	material.set_shader_parameter("energy", energy)
+	material.set_shader_parameter("wisp", wisp)
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * size
 	quad.material = material

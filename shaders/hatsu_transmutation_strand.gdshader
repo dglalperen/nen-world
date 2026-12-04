@@ -23,5 +23,5 @@ void fragment() {
 	float beads = 0.75 + 0.25 * sin((abs(along - 0.5) * 30.0) + TIME * 9.0 + seed * 11.0);
 	float ends = mix(1.0, 0.55, mid * stretch);
 	ALBEDO = tint * energy;
-	ALPHA = clamp((core * beads + halo) * ends * COLOR.a, 0.0, 1.0);
+	ALPHA *= clamp((core * beads + halo) * ends * COLOR.a, 0.0, 1.0);
 }

@@ -32,6 +32,16 @@ const HIT_STOP_SCALE := 0.04
 ## Key of the hit-stop request in TimeScaleCoordinator.
 const HIT_STOP_KEY := &"hit_stop"
 
+## Multiplayer hooks (set by scripts/net/, unset offline).
+## A strike on a remote player's puppet (Player.remote) goes to its owner's
+## machine instead: `func(puppet: Player, strike: Strike) -> DamageModel.Result`
+## returns the expected result for the attacker's feedback (no side effects).
+static var remote_strike_hook: Callable
+## A blow on a loose prop that another machine simulates:
+## `func(rigid: RigidBody3D, impulse: Vector3, point: Vector3) -> bool`
+## returns true if it took the push over.
+static var prop_push_hook: Callable
+
 @export_group("Hits")
 ## Radius (m) of the fist's hit sphere.
 @export var fist_radius := 0.15
@@ -214,6 +224,8 @@ func apply_pose(pose: ProceduralPose) -> void:
 ## forearm. While Ko is charging the rest of the body is nearly bare, so this
 ## hurts far more then (DamageModel on the live AuraFlow densities).
 func receive_strike(strike: Strike) -> DamageModel.Result:
+	if _player.remote and remote_strike_hook.is_valid(): # Multiplayer (see remote_strike_hook).
+		return remote_strike_hook.call(_player, strike)
 	var region := region_at(strike.point)
 	var blocked := false
 	var forward := _player.visual.global_basis.z
@@ -466,7 +478,9 @@ func _on_contact(hit: Dictionary, at: Vector3) -> void:
 		power = clampf(result.damage / 60.0, 0.0, 1.0)
 		struck.emit(target, result)
 	else:
-		rigid.apply_impulse(strike.direction * strike.impulse, strike.point - rigid.global_position)
+		# Multiplayer: a prop the host simulates is pushed there (prop_push_hook).
+		if not (prop_push_hook.is_valid() and prop_push_hook.call(rigid, strike.direction * strike.impulse, strike.point)):
+			rigid.apply_impulse(strike.direction * strike.impulse, strike.point - rigid.global_position)
 		power = clampf(strike.impulse / 120.0, 0.0, 1.0)
 		struck.emit(rigid, null)
 	_feedback(m, strike, power, charge)

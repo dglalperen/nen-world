@@ -6,6 +6,12 @@ extends CanvasLayer
 ## Rebinding: pick a slot, then press the new input. Esc cancels, Backspace or
 ## Delete clears the slot. An input already used elsewhere on the same device
 ## is moved, and the menu says where it was taken from.
+##
+## Discoverability: every setting has a line saying what it does, shown in a
+## strip at the foot of the page for the row under the mouse or the focus.
+## Controller navigation: the focused row lights up as a whole (not just its
+## small control), and the open page's nav button reads differently from the
+## focused one (filled vs outlined).
 
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
 const COLOR_DIM := Color(0.62, 0.66, 0.74)
@@ -29,10 +35,20 @@ const CATALOG := [
 		["in", "In (also guard + Zetsu)"], ["shu", "Shu (also guard + Ten)"],
 		["throw", "Throw held object (also guard + strike)"]]],
 	["Hatsu", [["hatsu", "Use Hatsu"], ["nen_type_cycle", "Change type (debug)"]]],
-	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"]]],
+	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"],
+		["hints_toggle", "Show / hide the full control list"]]],
 ]
 
 const PAGES := ["Controls", "Camera", "Audio", "Display", "Interface", "Multiplayer"]
+## Shown in the help strip when no row is under the mouse or focus.
+const PAGE_HELP := [
+	"Each action has two slots per device. Pick one with the mouse or the controller, then press the new input. A rebound action shows in light blue; Reset puts it back.",
+	"Point at a setting (or move to it with the controller) to see what it does.",
+	"Point at a setting (or move to it with the controller) to see what it does.",
+	"If the frame rate drops, lower Render scale or Shadow quality first, then turn off Ambient occlusion.",
+	"Point at a setting (or move to it with the controller) to see what it does.",
+	"Host a valley for friends, or join one with the host's address.",
+]
 
 var _open := false
 var _fade := 0.0
@@ -49,6 +65,9 @@ var _pages: Array[Control] = []
 var _controls_list: VBoxContainer
 var _device_buttons: Array[Button] = []
 var _notice: Label
+## The strip at the foot of the content: what the focused setting does.
+var _help: Label
+var _page_help := ""
 ## Host / join (scripts/net/net_panel.gd) on the Multiplayer page.
 var _net_panel: NetPanel
 
@@ -180,10 +199,23 @@ func _build() -> void:
 	for side in ["left", "right", "top", "bottom"]:
 		content.add_theme_constant_override("margin_" + side, 26)
 	layout.add_child(content)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	content.add_child(column)
 	var stack := Control.new()
 	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content.add_child(stack)
+	column.add_child(stack)
+	var rule := ColorRect.new()
+	rule.color = Color(COLOR_AURA, 0.08)
+	rule.custom_minimum_size = Vector2(0, 1)
+	column.add_child(rule)
+	_help = Label.new()
+	_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_help.custom_minimum_size = Vector2(0, 40)
+	_help.add_theme_font_size_override("font_size", 14)
+	_help.add_theme_color_override("font_color", COLOR_DIM)
+	column.add_child(_help)
 	_pages = [_build_controls_page(), _build_camera_page(), _build_audio_page(), _build_display_page(), _build_interface_page(),
 		_build_multiplayer_page()]
 	for page in _pages:
@@ -283,49 +315,63 @@ func _build_controls_page() -> Control:
 func _build_camera_page() -> Control:
 	var page := _settings_page("Camera", "How the camera answers your hands.")
 	var list: VBoxContainer = page.get_meta("list")
-	_slider_row(list, "Mouse sensitivity", "mouse_sensitivity", 0.2, 3.0, 0.05, "%.2f×")
-	_slider_row(list, "Controller look sensitivity", "stick_sensitivity", 0.2, 3.0, 0.05, "%.2f×")
-	_check_row(list, "Invert vertical look", "invert_y")
-	_slider_row(list, "Field of view", "fov", 50.0, 100.0, 1.0, "%d°")
-	_slider_row(list, "Camera shake", "camera_shake", 0.0, 1.5, 0.05, "%d%%", 100.0)
-	_slider_row(list, "Stick deadzone", "stick_deadzone", 0.05, 0.5, 0.01, "%d%%", 100.0)
+	_slider_row(list, "Mouse sensitivity", "mouse_sensitivity", 0.2, 3.0, 0.05, "%.2f×", 1.0,
+		"How far the camera turns for a given mouse movement.")
+	_slider_row(list, "Controller look sensitivity", "stick_sensitivity", 0.2, 3.0, 0.05, "%.2f×", 1.0,
+		"How fast the camera turns with the right stick held all the way.")
+	_check_row(list, "Invert vertical look", "invert_y", "Pushing up looks down, like a flight stick.")
+	_slider_row(list, "Field of view", "fov", 50.0, 100.0, 1.0, "%d°", 1.0,
+		"How wide the view is. Wider shows more around you; narrower feels closer.")
+	_slider_row(list, "Camera shake", "camera_shake", 0.0, 1.5, 0.05, "%d%%", 100.0,
+		"Shake and field-of-view kicks on impacts, Ren and Ko. 0% turns them off.")
+	_slider_row(list, "Stick deadzone", "stick_deadzone", 0.05, 0.5, 0.01, "%d%%", 100.0,
+		"How far a stick must move before it counts. Raise it if the character drifts on its own.")
 	return page
 
 
 func _build_audio_page() -> Control:
 	var page := _settings_page("Audio", "How loud each part of the world is.")
 	var list: VBoxContainer = page.get_meta("list")
-	_slider_row(list, "Master", "volume_master", 0.0, 1.0, 0.01, "%d%%", 100.0)
-	_slider_row(list, "Effects (aura, combat, footsteps)", "volume_sfx", 0.0, 1.0, 0.01, "%d%%", 100.0)
-	_slider_row(list, "Ambience (wind, birds, water)", "volume_ambience", 0.0, 1.0, 0.01, "%d%%", 100.0)
-	_slider_row(list, "Music", "volume_music", 0.0, 1.0, 0.01, "%d%%", 100.0)
-	_slider_row(list, "Menus", "volume_ui", 0.0, 1.0, 0.01, "%d%%", 100.0)
+	_slider_row(list, "Master", "volume_master", 0.0, 1.0, 0.01, "%d%%", 100.0, "Everything at once.")
+	_slider_row(list, "Effects (aura, combat, footsteps)", "volume_sfx", 0.0, 1.0, 0.01, "%d%%", 100.0,
+		"The aura, blows, Hatsu and your own footsteps.")
+	_slider_row(list, "Ambience (wind, birds, water)", "volume_ambience", 0.0, 1.0, 0.01, "%d%%", 100.0,
+		"The valley around you: wind in the trees, birds, the stream.")
+	_slider_row(list, "Music", "volume_music", 0.0, 1.0, 0.01, "%d%%", 100.0, "The score.")
+	_slider_row(list, "Menus", "volume_ui", 0.0, 1.0, 0.01, "%d%%", 100.0, "Clicks and chimes in menus and the journal.")
 	return page
 
 
 func _build_display_page() -> Control:
 	var page := _settings_page("Display", "Lower these if the frame rate drops.")
 	var list: VBoxContainer = page.get_meta("list")
-	_option_row(list, "Window", "window_mode", ["Windowed", "Fullscreen", "Exclusive fullscreen"])
-	_check_row(list, "Vertical sync", "vsync")
+	_option_row(list, "Window", "window_mode", ["Windowed", "Fullscreen", "Exclusive fullscreen"],
+		"Exclusive fullscreen can be smoother but is slower to switch away from.")
+	_check_row(list, "Vertical sync", "vsync", "Matches frames to the screen to stop tearing. Adds a little input delay.")
 	var caps: Array = []
 	for cap in Settings.FPS_CAPS:
 		caps.append("Unlimited" if cap == 0 else "%d fps" % cap)
-	_option_row(list, "Frame rate limit", "fps_cap", caps)
-	_slider_row(list, "Render scale (FSR below 100%)", "render_scale", 0.5, 1.0, 0.05, "%d%%", 100.0)
-	_option_row(list, "Anti-aliasing (MSAA)", "msaa", ["Off", "2×", "4×", "8×"])
-	_option_row(list, "Shadow quality", "shadow_quality", ["Low", "Medium", "High"])
-	_check_row(list, "Ambient occlusion", "ssao")
-	_check_row(list, "Glow", "glow")
+	_option_row(list, "Frame rate limit", "fps_cap", caps, "Caps the frame rate to save power and heat.")
+	_slider_row(list, "Render scale (FSR below 100%)", "render_scale", 0.5, 1.0, 0.05, "%d%%", 100.0,
+		"Draws the world at a lower resolution and upscales it (FSR). The biggest speed-up; the HUD stays sharp.")
+	_option_row(list, "Anti-aliasing (MSAA)", "msaa", ["Off", "2×", "4×", "8×"], "Smooths jagged edges. Higher costs more.")
+	_option_row(list, "Shadow quality", "shadow_quality", ["Low", "Medium", "High"], "Sharpness of the sun's shadows.")
+	_check_row(list, "Ambient occlusion", "ssao", "Soft contact shadows in corners and under things. Costly on older hardware.")
+	_check_row(list, "Glow", "glow", "Bloom around bright light and the aura.")
 	return page
 
 
 func _build_interface_page() -> Control:
 	var page := _settings_page("Interface", "The HUD and how inputs are named.")
 	var list: VBoxContainer = page.get_meta("list")
-	_slider_row(list, "HUD scale", "hud_scale", 1.0, 1.8, 0.05, "%d%%", 100.0)
-	_option_row(list, "Controller button names", "glyphs", ["Xbox", "PlayStation", "Nintendo"])
-	_check_row(list, "Show control hints", "show_control_hints")
+	_slider_row(list, "HUD scale", "hud_scale", 1.0, 1.8, 0.05, "%d%%", 100.0,
+		"Size of the aura, technique and type panels. On small screens they shrink to fit anyway.")
+	_option_row(list, "Controller button names", "glyphs", ["Xbox", "PlayStation", "Nintendo"],
+		"How buttons are named in hints and dialogue when you play with a controller.")
+	_check_row(list, "Show control hints", "show_control_hints",
+		"The key hints at the top of the screen. They show what matters right now; %s opens the full list." % Settings.hint(&"hints_toggle", "F1"))
+	_check_row(list, "Full control list", "hints_expanded",
+		"List every control at once instead of only what matters right now.")
 	return page
 
 
@@ -534,6 +580,37 @@ func _say(text: String) -> void:
 	_notice.text = text
 
 
+## The help strip: `text`, or the page's own line when empty.
+func _set_help(text: String) -> void:
+	if _help:
+		_help.text = text if not text.is_empty() else _page_help
+
+
+## Lights the row (`holder`) while `control` has the focus or the mouse, and
+## shows `help` in the strip.
+func _watch(control: Control, holder: PanelContainer, help: String) -> void:
+	var lit := func(on: bool) -> void:
+		holder.add_theme_stylebox_override("panel", _row_box(on or control.has_focus()))
+		_set_help(help if on or control.has_focus() else "")
+	control.focus_entered.connect(lit.bind(true))
+	control.focus_exited.connect(lit.bind(false))
+	control.mouse_entered.connect(lit.bind(true))
+	control.mouse_exited.connect(lit.bind(false))
+	holder.mouse_entered.connect(lit.bind(true))
+	holder.mouse_exited.connect(lit.bind(false))
+
+
+func _row_box(lit: bool) -> StyleBoxFlat:
+	var box := _box(Color(COLOR_AURA, 0.07) if lit else Color(1, 1, 1, 0.0), 8,
+		Color(COLOR_AURA, 0.45) if lit else Color(0, 0, 0, 0), Vector2(12, 4))
+	if lit:
+		box.border_width_top = 0
+		box.border_width_right = 0
+		box.border_width_bottom = 0
+		box.border_width_left = 3
+	return box
+
+
 # --- Generic rows -------------------------------------------------------------
 
 func _settings_page(title: String, subtitle: String) -> Control:
@@ -568,6 +645,9 @@ func _page_title(title: String, subtitle: String) -> Control:
 
 
 func _row(list: VBoxContainer, label_text: String) -> HBoxContainer:
+	var holder := PanelContainer.new()
+	holder.add_theme_stylebox_override("panel", _row_box(false))
+	holder.mouse_filter = Control.MOUSE_FILTER_PASS
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 14)
 	row.custom_minimum_size = Vector2(0, 36)
@@ -575,13 +655,14 @@ func _row(list: VBoxContainer, label_text: String) -> HBoxContainer:
 	label.text = label_text
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(label)
-	list.add_child(row)
+	holder.add_child(row)
+	list.add_child(holder)
 	return row
 
 
 ## `display_scale` multiplies the value for its readout (0.85 -> "85%").
 func _slider_row(list: VBoxContainer, label_text: String, property: String, low: float, high: float,
-		step: float, format: String, display_scale := 1.0) -> void:
+		step: float, format: String, display_scale := 1.0, help := "") -> void:
 	var row := _row(list, label_text)
 	var slider := HSlider.new()
 	slider.min_value = low
@@ -604,9 +685,10 @@ func _slider_row(list: VBoxContainer, label_text: String, property: String, low:
 		Settings.apply_all())
 	row.add_child(slider)
 	row.add_child(readout)
+	_watch(slider, row.get_parent(), help)
 
 
-func _check_row(list: VBoxContainer, label_text: String, property: String) -> void:
+func _check_row(list: VBoxContainer, label_text: String, property: String, help := "") -> void:
 	var row := _row(list, label_text)
 	var check := CheckButton.new()
 	check.button_pressed = Settings.get(property)
@@ -614,9 +696,12 @@ func _check_row(list: VBoxContainer, label_text: String, property: String) -> vo
 		Settings.set(property, on)
 		Settings.apply_all())
 	row.add_child(check)
+	_watch(check, row.get_parent(), help)
+	# Also changed outside the menu (the hints key).
+	Settings.changed.connect(func() -> void: check.set_pressed_no_signal(bool(Settings.get(property))))
 
 
-func _option_row(list: VBoxContainer, label_text: String, property: String, options: Array) -> void:
+func _option_row(list: VBoxContainer, label_text: String, property: String, options: Array, help := "") -> void:
 	var row := _row(list, label_text)
 	var picker := OptionButton.new()
 	picker.custom_minimum_size = Vector2(240, 34)
@@ -627,6 +712,7 @@ func _option_row(list: VBoxContainer, label_text: String, property: String, opti
 		Settings.set(property, index)
 		Settings.apply_all())
 	row.add_child(picker)
+	_watch(picker, row.get_parent(), help)
 
 
 func _nav_button(text: String) -> Button:
@@ -650,6 +736,8 @@ func _show_page(index: int) -> void:
 	for i in _nav_buttons.size():
 		_nav_buttons[i].button_pressed = i == index
 	_say("")
+	_page_help = PAGE_HELP[index] if index < PAGE_HELP.size() else ""
+	_set_help("")
 
 
 # --- Theme --------------------------------------------------------------------
@@ -679,7 +767,15 @@ func _make_theme() -> Theme:
 	theme.set_stylebox("pressed", "Button", _box(Color(COLOR_AURA, 0.20), 8, Color(COLOR_AURA, 0.35)))
 	theme.set_stylebox("hover_pressed", "Button", _box(Color(COLOR_AURA, 0.24), 8, Color(COLOR_AURA, 0.45)))
 	theme.set_stylebox("disabled", "Button", _box(Color(1, 1, 1, 0.015), 8))
-	theme.set_stylebox("focus", "Button", _box(Color(0, 0, 0, 0), 8, Color(COLOR_AURA, 0.7)))
+	# Focus (keyboard / controller) is a bright double-weight outline; the open
+	# page (pressed) is a fill. The two never look alike.
+	var focus := _box(Color(COLOR_AURA, 0.06), 8, Color(COLOR_AURA, 0.95))
+	focus.set_border_width_all(2)
+	focus.expand_margin_left = 2
+	focus.expand_margin_right = 2
+	focus.expand_margin_top = 2
+	focus.expand_margin_bottom = 2
+	theme.set_stylebox("focus", "Button", focus)
 	theme.set_color("font_color", "Button", COLOR_TEXT)
 	theme.set_color("font_hover_color", "Button", Color.WHITE)
 	theme.set_color("font_pressed_color", "Button", Color.WHITE)
@@ -697,7 +793,8 @@ func _make_theme() -> Theme:
 	var fill := _box(Color(COLOR_AURA, 0.55), 3, Color(0, 0, 0, 0), Vector2(0, 3))
 	theme.set_stylebox("slider", "HSlider", track)
 	theme.set_stylebox("grabber_area", "HSlider", fill)
-	theme.set_stylebox("grabber_area_highlight", "HSlider", fill)
+	theme.set_stylebox("grabber_area_highlight", "HSlider", _box(Color(COLOR_AURA, 0.8), 3, Color(0, 0, 0, 0), Vector2(0, 3)))
+	theme.set_stylebox("focus", "HSlider", StyleBoxEmpty.new())
 
 	var bar := _box(Color(1, 1, 1, 0.03), 4, Color(0, 0, 0, 0), Vector2(2, 2))
 	var grabber := _box(Color(1, 1, 1, 0.16), 4, Color(0, 0, 0, 0), Vector2(2, 2))

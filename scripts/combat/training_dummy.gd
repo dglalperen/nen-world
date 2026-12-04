@@ -254,6 +254,16 @@ var _spar_resolved := false
 var _arm_swing := [0.0, 0.0]
 var _spar_prompt: Label3D
 
+# Multiplayer (scripts/net/net_world.gd): the host simulates every dummy; on
+# a client each is a puppet of the host's (net_puppet), showing the state the
+# host sends (net_apply) and stepping only its aura and spring.
+## Every strike first: `func(dummy, strike) -> DamageModel.Result`; a result
+## takes it over (sent to the host, or a remote puppet's blow only shown).
+static var net_strike_hook: Callable
+## Starting / stopping sparring on a client: `func(dummy, partner, on: bool)`.
+static var net_spar_hook: Callable
+var net_puppet := false
+
 
 func _ready() -> void:
 	add_to_group("in_hidden")
@@ -308,6 +318,10 @@ var seconds_to_shift: float:
 
 ## Resolves a strike against the region it touched and reacts to it.
 func take_strike(strike: Strike) -> DamageModel.Result:
+	if net_strike_hook.is_valid(): # Multiplayer (see net_strike_hook).
+		var taken: Variant = net_strike_hook.call(self, strike)
+		if taken != null:
+			return taken
 	var region := region_of(strike.collider, strike.shape)
 	var fx := NenEffects.find(self)
 	var defence := flow.density(region) * (fx.defence_scale() if fx else 1.0)
@@ -368,6 +382,9 @@ func apply_impulse(point: Vector3, impulse: Vector3, region: int = -1) -> void:
 # --- Simulation -----------------------------------------------------------------
 
 func _physics_process(delta: float) -> void:
+	if net_puppet: # Multiplayer: the host simulates it (see net_puppet).
+		_net_step(delta)
+		return
 	_step_aura(delta)
 	if _spar == Spar.OFF or _spar == Spar.IDLE:
 		_step_habit(delta)
@@ -476,6 +493,9 @@ func _shift_to(region: int) -> void:
 # the progression system counts it as Ryu training.
 
 func start_sparring(partner: Node3D) -> void:
+	if net_puppet and net_spar_hook.is_valid(): # Multiplayer: the host's dummy spars.
+		net_spar_hook.call(self, partner, true)
+		return
 	if partner == null or is_down:
 		return
 	_spar_partner = partner
@@ -485,6 +505,9 @@ func start_sparring(partner: Node3D) -> void:
 
 
 func stop_sparring() -> void:
+	if net_puppet and net_spar_hook.is_valid(): # Multiplayer: the host's dummy spars.
+		net_spar_hook.call(self, null, false)
+		return
 	if _spar == Spar.OFF:
 		return
 	_spar = Spar.OFF
@@ -714,6 +737,56 @@ func _step_spring(delta: float) -> void:
 	_head_pivot.basis = _rot(_head_off)
 	for i in 2:
 		_arm_pivots[i].basis = _rot(_arm_off[i])
+
+
+# --- Multiplayer (scripts/net/net_world.gd) ---------------------------------------
+
+## What a client's copy needs to look the same: health, the guarded region,
+## down, the sparring phase and arm, the arm swings and the rest pose.
+func net_state() -> PackedFloat32Array:
+	return PackedFloat32Array([health / maxf(max_health, 1.0), guarded_region, 1.0 if is_down else 0.0,
+		_spar, _spar_arm, _arm_swing[0], _arm_swing[1], _rest_tilt.x, _rest_tilt.z, _rest_twist])
+
+
+## Shows the host's state (net_puppet only).
+func net_apply(state: PackedFloat32Array) -> void:
+	if state.size() < 10:
+		return
+	var new_health := state[0] * max_health
+	if new_health < health - 0.5:
+		_health_flash = 1.0
+	health = new_health
+	var region := int(state[1])
+	if region != guarded_region:
+		_shift_to(region)
+	var down := state[2] > 0.5
+	if down != is_down:
+		is_down = down
+		aura.set_mode(AuraState.Mode.ZETSU if down else AuraState.Mode.TEN)
+	var spar := clampi(int(state[3]), 0, Spar.RECOVER)
+	if spar != _spar:
+		if spar == Spar.SWING:
+			NenSfx.play(&"swish_cross", global_position + Vector3.UP * 1.3, -2.0, 0.85)
+			_tilt_vel += Vector3(1.6, 0, 0)
+		var was_on := _spar != Spar.OFF
+		_spar = spar as Spar
+		if was_on != (spar != Spar.OFF):
+			sparring_changed.emit(spar != Spar.OFF)
+	_spar_arm = clampi(int(state[4]), 0, 1)
+	_arm_swing = [state[5], state[6]]
+	_rest_tilt = Vector3(state[7], 0.0, state[8])
+	_rest_twist = state[9]
+
+
+func _net_step(delta: float) -> void:
+	_update_spar_prompt()
+	var usable := aura.mode == AuraState.Mode.TEN or aura.mode == AuraState.Mode.REN
+	flow.step(delta, aura.intensity, usable)
+	aura.technique_drain = flow.drain_per_second()
+	aura.step(delta)
+	aura.reserve = aura.stats.reserve_max
+	_step_nen_effects(delta)
+	_step_spring(delta)
 
 
 func _rot(v: Vector3) -> Basis:

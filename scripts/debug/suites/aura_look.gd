@@ -7,7 +7,11 @@ extends RefCounted
 ## up when flipping through them. Logs the uncapped frame time with the
 ## three Nen users on screen. Run with
 ##   godot --path . -- --autotest=<dir> --suite=aura_look
-## AURA_LOOK_ONLY=<parts> (comma list) limits it: player, novice, pair, perf.
+## AURA_LOOK_ONLY=<parts> (comma list) limits it: player, novice, pair, perf,
+## flame (the silhouette from many angles, in motion and against the dark).
+## Two-process In check (a remote player's In is read with the viewer's
+## Gyo): AURA_LOOK_ONLY=net_in_host in one process and net_in_client in
+## another (port 24719).
 
 const R := AuraFlow.Region
 
@@ -25,6 +29,14 @@ func run(t_) -> void:
 	var only := OS.get_environment("AURA_LOOK_ONLY").to_lower()
 	if only == "" or "player" in only:
 		await _player_states()
+	if only == "net_in_host":
+		await _net_in_host()
+		return
+	if only == "net_in_client":
+		await _net_in_client()
+		return
+	if only == "" or "flame" in only:
+		await _flame_angles()
 	if only == "" or "novice" in only:
 		await _novice()
 	if only == "" or "pair" in only or "perf" in only:
@@ -151,6 +163,200 @@ func _player_states() -> void:
 	await _seq("al17_in", 2)
 	t.press_once("in")
 	await t.wait(1.0)
+
+
+# --- The silhouette flame from every side, in motion, against the dark ----------
+
+func _flame_angles() -> void:
+	player.teleport(Vector3(0, 0, 6), PI)
+	_refill()
+	Input.action_press("ren")
+	await t.wait(1.6)
+	# [label, yaw, pitch, distance, height offset]
+	var views := [
+		["fl01_front", 160.0, -8.0, 3.2, 0.0], ["fl02_side", 95.0, -6.0, 3.2, 0.0],
+		["fl03_back", -20.0, -10.0, 3.2, 0.0], ["fl04_high", 150.0, -62.0, 3.6, 0.0],
+		["fl05_close", 170.0, -4.0, 1.2, 0.2], ["fl06_far", 150.0, -6.0, 9.0, 0.0],
+	]
+	var height: float = rig.height_offset
+	for v: Array in views:
+		_frame(v[1], v[2], v[3])
+		rig.height_offset = height + float(v[4])
+		_refill()
+		await t.wait(0.35)
+		await _seq(v[0], 4)
+	rig.height_offset = height
+
+	# In motion, still in Ren: sprint, a jump, a punch.
+	player.teleport(Vector3(-4, 0, 2), PI * 0.5)
+	_frame(-60, -8, 3.6)
+	_refill()
+	Input.action_press("move_forward")
+	Input.action_press("sprint")
+	await t.wait(0.9)
+	await _seq("fl07_sprint", 4)
+	Input.action_press("jump")
+	await t.wait(0.12)
+	await _seq("fl08_jump", 5)
+	Input.action_release("jump")
+	Input.action_release("sprint")
+	Input.action_release("move_forward")
+	await t.wait(0.8)
+	_frame(130, -8, 3.0)
+	_refill()
+	Input.action_press("attack")
+	await t.wait(0.05)
+	Input.action_release("attack")
+	await _seq("fl09_strike", 5)
+	await t.wait(0.6)
+
+	# Ledge climb (the 3 m wall), from the side.
+	player.teleport(Vector3(0, 0, -19), PI)
+	_frame(60, -8, 3.6)
+	_refill()
+	Input.action_press("move_forward")
+	await t.wait(0.3)
+	Input.action_press("jump")
+	await t.wait(0.45)
+	Input.action_release("jump")
+	await _seq("fl10_ledge", 3)
+	await t.wait(0.3)
+	await _seq("fl11_climb", 4)
+	Input.action_release("move_forward")
+	Input.action_release("ren")
+	await t.wait(0.6)
+
+	# Against the dark: the sun and sky turned down. Ten, then Ren.
+	player.teleport(Vector3(0, 0, 6), PI)
+	_frame(160, -8, 3.2)
+	var dimmed := _dim_world(true, {})
+	await t.wait(1.0)
+	await _seq("fl12_dark_ten", 2)
+	_refill()
+	Input.action_press("ren")
+	await t.wait(1.4)
+	await _seq("fl13_dark_ren", 3)
+	_frame(160, 18, 3.2)
+	await t.wait(0.3)
+	await _seq("fl14_sky_ren", 2)
+	Input.action_release("ren")
+	_dim_world(false, dimmed)
+	await t.wait(0.8)
+
+
+## Turns the sun and the sky down (on) or restores what was saved (off).
+func _dim_world(on: bool, saved: Dictionary) -> Dictionary:
+	var scene: Node = t.get_tree().current_scene
+	if on:
+		for light: DirectionalLight3D in scene.find_children("*", "DirectionalLight3D", true, false):
+			saved[light] = light.light_energy
+			light.light_energy *= 0.04
+		for env_node: WorldEnvironment in scene.find_children("*", "WorldEnvironment", true, false):
+			if env_node.environment:
+				saved[env_node] = env_node.environment.background_energy_multiplier
+				env_node.environment.background_energy_multiplier *= 0.05
+				saved["ambient"] = env_node.environment.ambient_light_energy
+				env_node.environment.ambient_light_energy *= 0.08
+		return saved
+	for key in saved:
+		if key is DirectionalLight3D:
+			(key as DirectionalLight3D).light_energy = saved[key]
+		elif key is WorldEnvironment:
+			(key as WorldEnvironment).environment.background_energy_multiplier = saved[key]
+			(key as WorldEnvironment).environment.ambient_light_energy = saved["ambient"]
+	return saved
+
+
+# --- A remote player's In, read with the local viewer's Gyo -----------------
+
+const NetCommon := preload("res://scripts/debug/suites/net_common.gd")
+const NET_IN_PORT := 24719
+
+
+## Host: hides its aura with In, then also turns its own Gyo on (which must
+## not reveal it to the client), and waits for the client after each step.
+func _net_in_host() -> void:
+	var c = NetCommon.new(t)
+	if Net.host(NET_IN_PORT, "Host") != OK:
+		push_error("[aura_look] could not host")
+		return
+	if not await c.wait_for_peers(2, 90.0):
+		push_error("[aura_look] no client joined")
+		Net.leave()
+		return
+	player.teleport(Vector3(0, 0, 6), PI)
+	await t.wait(1.5)
+	Net.send_marker("ten|%.1f" % Net.clock_ms())
+	await c.next_marker(30.0)
+	t.press_once("in")
+	await t.wait(2.0)
+	var own := player.get_node(^"AuraVisual") as AuraVisual
+	t.log_line("net_in host: In on (%.2f), own in_visibility=%.2f" % [nen.in_strength, own.in_visibility])
+	Net.send_marker("in|%.1f" % Net.clock_ms())
+	await c.next_marker(30.0)
+	t.press_once("gyo")
+	await t.wait(1.5)
+	Net.send_marker("in_host_gyo|%.1f" % Net.clock_ms())
+	await c.next_marker(30.0)
+	t.press_once("gyo")
+	t.press_once("in")
+	await t.wait(0.5)
+	Net.send_marker("bye")
+	await t.wait(1.0)
+	Net.leave()
+	await t.wait(0.3)
+
+
+## Client: photographs the host's puppet at each step, with its own Gyo off
+## and on, and logs how much of the shroud it draws (in_visibility).
+func _net_in_client() -> void:
+	var c = NetCommon.new(t)
+	Net.place_on_join = false
+	var joined := false
+	for attempt in 8:
+		Net.join("127.0.0.1", NET_IN_PORT, "Client")
+		var waited := 0.0
+		while Net.state == Net.State.CONNECTING and waited < 6.0:
+			await t.wait(0.1)
+			waited += 0.1
+		if Net.state == Net.State.CONNECTED:
+			joined = true
+			break
+		await t.wait(1.5)
+	if not joined:
+		push_error("[aura_look] could not join")
+		return
+	player.teleport(Vector3(-2, 0, 9), PI)
+	while true:
+		var label: String = await c.next_marker(60.0)
+		if label == "" or label == "bye":
+			break
+		var avatar: RemotePlayer = c.remote_avatar()
+		if avatar == null:
+			continue
+		var parts := label.split("|")
+		if parts.size() >= 2:
+			await c.wait_shown(avatar, float(parts[1]))
+		await t.wait(0.6)
+		var visual := avatar.player.get_node(^"AuraVisual") as AuraVisual
+		c.spectate(avatar.player, avatar.player.visual.rotation.y)
+		await t.wait(0.3)
+		t.log_line("net_in client: %s, own Gyo off: puppet in_visibility=%.2f (In %.2f)" % [
+			parts[0], visual.in_visibility, avatar.player.nen.in_strength])
+		await t.shot("ni_%s_nogyo" % parts[0])
+		if parts[0] != "ten":
+			t.press_once("gyo")
+			await t.wait(1.6)
+			t.log_line("net_in client: %s, own Gyo on: puppet in_visibility=%.2f (viewer gyo %.2f)" % [
+				parts[0], visual.in_visibility, visual.viewer_gyo()])
+			await t.shot("ni_%s_gyo" % parts[0])
+			t.press_once("gyo")
+			await t.wait(1.2)
+		c.release_camera()
+		Net.send_marker("next")
+	c.release_camera()
+	Net.leave()
+	await t.wait(0.3)
 
 
 # --- A novice's Ten ---------------------------------------------------------------

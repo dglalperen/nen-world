@@ -343,7 +343,7 @@ func _aim_dir() -> Vector3:
 
 ## Just ahead of the right palm (the knuckles of the posed hand).
 func _palm_world() -> Vector3:
-	var pose := player.animator.pose
+	var pose: ProceduralPose = player.animator.pose
 	var skeleton := pose.get_skeleton()
 	if skeleton == null or not pose.fists_ready:
 		return player.global_position + Vector3.UP * 1.35 + player.visual.global_basis.z * 0.6

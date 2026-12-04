@@ -10,15 +10,16 @@ extends RefCounted
 ## and the strike being thrown (kind, seconds into it, aim height). The aura:
 ## mode, intensity, Ren power, Ken (and how spent), exhaustion, reserve, the
 ## Ryu shares of every region (Gyo's eyes included), En radius, Ko charge,
-## In strength.
+## In strength. And where the player aims (the camera's centre ray), which a
+## puppet's Hatsu carriers fly, sweep and open toward (format 2).
 ##
 ## Pure data (no scene types, so it tests headless): RemotePlayer.capture
 ## reads one from a Player, `encode` / `decode` pack it, `blend` blends two
 ## (SnapshotBuffer), and RemotePlayer writes one into a puppet.
 
 ## Bumped whenever the layout below changes (decode refuses other formats).
-const FORMAT := 1
-const SIZE := 78
+const FORMAT := 2
+const SIZE := 84
 const POSE_KEYS := ["ren", "tremble", "zetsu", "exhausted", "hang", "stationary",
 	"fight", "guard", "ko", "ko_charge", "en", "en_open", "gyo"]
 const REGIONS := 7
@@ -75,6 +76,9 @@ var ko_region := AuraFlow.Region.RIGHT_ARM
 var in_held := false
 var in_strength := 0.0
 var health := 1.0 # 0..1
+## World point the player aims at (the screen centre's ray: what it hits, or
+## far along it), sent relative to the body (+-327 m).
+var aim := Vector3.ZERO
 
 # Pose
 var strike_kind := NO_STRIKE
@@ -125,6 +129,8 @@ func encode() -> PackedByteArray:
 	b.put_8(clampi(roundi(strike_aim), -127, 127))
 	for i in POSE_KEYS.size():
 		b.put_u8(_u8(pose[i]))
+	for i in 3:
+		b.put_16(_q(aim[i] - position[i], 100.0))
 	return b.data_array
 
 
@@ -166,6 +172,7 @@ static func decode(bytes: PackedByteArray) -> NetSnapshot:
 	s.strike_aim = float(b.get_8())
 	for i in POSE_KEYS.size():
 		s.pose[i] = b.get_u8() / 255.0
+	s.aim = s.position + Vector3(b.get_16(), b.get_16(), b.get_16()) / 100.0
 	return s
 
 
@@ -197,6 +204,7 @@ static func blend(a: NetSnapshot, b: NetSnapshot, t: float) -> NetSnapshot:
 	s.strike_aim = lerpf(a.strike_aim, b.strike_aim, t)
 	for i in POSE_KEYS.size():
 		s.pose[i] = lerpf(a.pose[i], b.pose[i], t)
+	s.aim = a.aim.lerp(b.aim, t)
 	return s
 
 
@@ -238,6 +246,7 @@ func copy() -> NetSnapshot:
 	s.strike_time = strike_time
 	s.strike_aim = strike_aim
 	s.pose = pose.duplicate()
+	s.aim = aim
 	return s
 
 

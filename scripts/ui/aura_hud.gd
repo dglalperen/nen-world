@@ -6,9 +6,10 @@ extends Control
 ## read as motion rather than jumps.
 ##
 ## Progression: an unawakened body (DORMANT) shows only a sleeping kanji and
-## faded bars: the aura is there but can't be felt. The key hints list only
-## what has been learned, and trying Ten, Zetsu or Ren before learning it
-## flashes a short "not learned" line.
+## faded bars: the aura is there but can't be felt. Trying Ten, Zetsu or Ren
+## before learning it flashes a short "not learned" line. The keys live in
+## the control hints at the top of the screen; while a story hides those, a
+## short row of the learned Nen keys rides just above this panel instead.
 
 const KANJI := {
 	AuraState.Mode.LEAK: "漏",
@@ -20,7 +21,7 @@ const KANJI := {
 const T := NenProgress.Technique
 const COLOR_SEAL := Color(0.86, 0.25, 0.2)
 const SEGMENTS := 20
-const PANEL_SIZE := Vector2(430, 150)
+const PANEL_SIZE := Vector2(380, 150)
 
 const COLOR_PANEL := Color(0.05, 0.06, 0.09, 0.72)
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
@@ -43,14 +44,17 @@ var _refused := 0.0
 var _refused_name := ""
 ## 0..1 eased: how dormant the readout looks.
 var _dormant := 0.0
-var _hints := ""
-var _hint_timer := 0.0
+## Learned Nen keys shown above the panel while the top hints are hidden.
+var _keys: Array = []
+var _keys_alpha := 0.0
+var _keys_timer := 0.0
 
 
 func _ready() -> void:
 	custom_minimum_size = PANEL_SIZE
 	size = PANEL_SIZE
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiStyle.arrange_panels.call_deferred(get_parent())
 	# The default UI font has no CJK glyphs; use the OS's Japanese font.
 	# Distance-field rendering keeps glyphs sharp when the panels are scaled up.
 	_kanji_font.multichannel_signed_distance_field = true
@@ -69,11 +73,12 @@ func _process(delta: float) -> void:
 	var aura := _nen.aura
 	_refused = maxf(0.0, _refused - delta * 1.1)
 	_dormant = lerpf(_dormant, 1.0 if aura.mode == AuraState.Mode.DORMANT else 0.0, 1.0 - exp(-3.0 * delta))
-	_hint_timer -= delta
-	if _hint_timer <= 0.0:
-		_hint_timer = 0.5
-		_hints = _hint_line()
 	_time += delta
+	_keys_timer -= delta
+	if _keys_timer <= 0.0:
+		_keys_timer = 0.5
+		_keys = _key_row()
+	_keys_alpha = move_toward(_keys_alpha, 1.0 if not _keys.is_empty() else 0.0, delta / UiStyle.FADE_TIME)
 	_reserve = lerpf(_reserve, aura.reserve_ratio, 1.0 - exp(-12.0 * delta))
 	# The loss trail waits a moment, then catches up: you see what you just spent.
 	if aura.reserve_ratio < _trail - 0.001:
@@ -108,29 +113,31 @@ func _draw() -> void:
 	var kanji_color := accent.lerp(Color.WHITE, _mode_flash)
 	if _dormant > 0.001:
 		kanji_color = Color(kanji_color, lerpf(1.0, 0.45 + 0.1 * sin(_time * 1.3), _dormant))
-	draw_string(_kanji_font, Vector2(16, 62), KANJI[aura.mode], HORIZONTAL_ALIGNMENT_LEFT, -1, 46, kanji_color)
-	draw_string(font, Vector2(78, 36), AuraState.MODE_NAMES[aura.mode].to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, COLOR_TEXT)
+	draw_string(_kanji_font, Vector2(16, 66), KANJI[aura.mode], HORIZONTAL_ALIGNMENT_LEFT, -1, 48, kanji_color)
+	draw_string(font, Vector2(80, 38), AuraState.MODE_NAMES[aura.mode].to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, COLOR_TEXT)
 	var status_color := accent if aura.is_exhausted else COLOR_DIM
 	if _refused > 0.0:
 		status_color = COLOR_DIM.lerp(COLOR_SEAL, minf(_refused * 1.5, 1.0))
-	draw_string(font, Vector2(78 + sin(_refused * 30.0) * 2.0 * _refused, 58), _status_line(aura), HORIZONTAL_ALIGNMENT_LEFT, 330, 13, status_color)
+	var status := UiStyle.fit(font, _status_line(aura), UiStyle.SIZE_BODY, PANEL_SIZE.x - 96.0)
+	draw_string(font, Vector2(80 + sin(_refused * 30.0) * 2.0 * _refused, 60), status, HORIZONTAL_ALIGNMENT_LEFT, -1,
+		UiStyle.SIZE_BODY, status_color)
 
 	# Reserve.
-	var bar := Rect2(18, 82, PANEL_SIZE.x - 36, 10)
+	var bar := Rect2(18, 94, PANEL_SIZE.x - 36, 10)
 	_draw_bar_track(bar)
 	if _trail > _reserve:
 		_draw_bar_fill(bar, _reserve, _trail, COLOR_LOSS)
 	# Dormant: the aura is there, but it can't be felt yet.
 	_draw_bar_fill(bar, 0.0, _reserve, Color(accent, 1.0 - 0.8 * _dormant) if _dormant > 0.001 else accent)
 	var reserve_text := "%d / %d AP" % [roundi(aura.reserve), roundi(aura.stats.reserve_max)]
-	draw_string(font, Vector2(18, 78), "AURA", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, COLOR_DIM)
-	draw_string(font, Vector2(bar.position.x, 78), reserve_text, HORIZONTAL_ALIGNMENT_RIGHT, bar.size.x, 11, COLOR_DIM)
+	draw_string(font, Vector2(18, 89), "AURA", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, COLOR_DIM)
+	draw_string(font, Vector2(bar.position.x, 89), reserve_text, HORIZONTAL_ALIGNMENT_RIGHT, bar.size.x, UiStyle.SIZE_SMALL, COLOR_TEXT)
 
 	# Output meter.
-	var meter_y := 116.0
-	draw_string(font, Vector2(18, meter_y - 4), "OUTPUT", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, COLOR_DIM)
+	var meter_y := 128.0
+	draw_string(font, Vector2(18, meter_y - 5), "OUTPUT", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, COLOR_DIM)
 	var flow := "%+.1f AP/s" % aura.net_flow
-	draw_string(font, Vector2(18, meter_y - 4), flow, HORIZONTAL_ALIGNMENT_RIGHT, PANEL_SIZE.x - 36, 11,
+	draw_string(font, Vector2(18, meter_y - 5), flow, HORIZONTAL_ALIGNMENT_RIGHT, PANEL_SIZE.x - 36, UiStyle.SIZE_SMALL,
 		COLOR_LOSS if aura.net_flow < -0.05 else COLOR_DIM)
 	var gap := 3.0
 	var seg_w := (PANEL_SIZE.x - 36 - gap * (SEGMENTS - 1)) / SEGMENTS
@@ -149,29 +156,58 @@ func _draw() -> void:
 	# Ten marker.
 	var ten_x := 18 + (PANEL_SIZE.x - 36) / aura.stats.ren_ceiling
 	draw_line(Vector2(ten_x, meter_y - 3), Vector2(ten_x, meter_y + 15), Color(COLOR_TEXT, 0.6), 1.0)
+	_draw_keys(font)
 
-	draw_string(font, Vector2(18, PANEL_SIZE.y - 8), _hints, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(COLOR_DIM, 0.7))
+
+## While a story hides the control hints, the learned Nen keys (only those)
+## so an apprentice is never left without them. Empty otherwise.
+func _key_row() -> Array:
+	var hints := get_tree().current_scene.get_node_or_null(^"HUD/Controls") as CanvasItem if get_tree().current_scene else null
+	if hints == null or (hints.visible and Settings.show_control_hints) or not Settings.show_control_hints:
+		return []
+	if _nen.progress.sandbox:
+		return []
+	var row: Array = []
+	for entry: Array in [[T.REN, &"ren", "Ren"], [T.ZETSU, &"zetsu", "Zetsu"], [T.TEN, &"ten_toggle", "Ten"],
+			[T.GYO, &"gyo", "Gyo"], [T.EN, &"en", "En"], [T.KO, &"ko", "Ko"], [T.KEN, &"ken", "Ken"], [T.IN, &"in", "In"],
+			[T.SHU, &"shu", "Shu"], [T.HATSU, &"hatsu", "Hatsu"]]:
+		if _nen.knows(entry[0]):
+			row.append([Settings.hint(entry[1]), entry[2]])
+	if not row.is_empty():
+		row.append([Settings.hint(&"journal"), "journal"])
+	return row
+
+
+func _draw_keys(font: Font) -> void:
+	if _keys_alpha <= 0.01 or _keys.is_empty():
+		return
+	# Up to two rows over the panel, the first row nearest it.
+	var cap := UiStyle.SIZE_LABEL
+	var rows: Array = [[]]
+	var x := 0.0
+	for entry: Array in _keys:
+		var w := UiStyle.key_cap_width(font, entry[0], cap) + 4.0 + font.get_string_size(entry[1], HORIZONTAL_ALIGNMENT_LEFT, -1, cap).x + 12.0
+		if x + w > PANEL_SIZE.x and not rows.back().is_empty():
+			if rows.size() == 2:
+				break
+			rows.append([])
+			x = 0.0
+		rows.back().append(entry)
+		x += w
+	for r in rows.size():
+		x = 4.0
+		var y := -9.0 - 21.0 * r
+		for entry: Array in rows[r]:
+			x += UiStyle.draw_key_cap(self, font, Vector2(x, y), entry[0], cap, 0.85 * _keys_alpha) + 4.0
+			draw_string_outline(font, Vector2(x, y), entry[1], HORIZONTAL_ALIGNMENT_LEFT, -1, cap, 3, Color(0, 0, 0, 0.4 * _keys_alpha))
+			draw_string(font, Vector2(x, y), entry[1], HORIZONTAL_ALIGNMENT_LEFT, -1, cap, Color(COLOR_TEXT, 0.85 * _keys_alpha))
+			x += font.get_string_size(entry[1], HORIZONTAL_ALIGNMENT_LEFT, -1, cap).x + 12.0
 
 
 func _on_refused(technique: int) -> void:
 	if technique in [T.TEN, T.ZETSU, T.REN]:
 		_refused = 1.0
 		_refused_name = "%s %s" % [NenProgress.TECHNIQUE_KANJI[technique], NenProgress.TECHNIQUE_NAMES[technique]]
-
-
-## Key hints for what this user has learned.
-func _hint_line() -> String:
-	var parts: Array[String] = []
-	if _nen.knows(T.REN): parts.append("%s hold Ren" % Settings.hint(&"ren"))
-	if _nen.knows(T.ZETSU): parts.append("%s Zetsu" % Settings.hint(&"zetsu"))
-	if _nen.knows(T.TEN): parts.append("%s release Ten" % Settings.hint(&"ten_toggle"))
-	if _nen.knows(T.GYO): parts.append("%s Gyo" % Settings.hint(&"gyo"))
-	if _nen.knows(T.EN): parts.append("hold %s En" % Settings.hint(&"en"))
-	if _nen.knows(T.KO): parts.append("hold %s Ko" % Settings.hint(&"ko"))
-	if parts.is_empty():
-		var journal := Settings.hint(&"journal", "Tab")
-		return "%s journal" % journal if _nen.progress.awakened else "No Nen yet  ·  %s journal" % journal
-	return "  ·  ".join(parts)
 
 
 func _status_line(aura: AuraState) -> String:

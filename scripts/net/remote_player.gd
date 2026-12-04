@@ -8,10 +8,20 @@ extends Node
 ## AuraFlow and InVeil. Events (Ren burst, Ko release, Ken giving out) are
 ## replayed on the same delayed clock, so a burst lands with the stance.
 ##
+## Others reach the puppet through its NetHurtbox (blows, abilities; see
+## NetPvp and NetHatsu). Its Hatsu is the owner's design (profile) and
+## replays the owner's use (HATSU events) with the owner's aim: while the
+## technique runs, a camera of its own at the viewer's eye, turned toward the
+## owner's aim point, is the viewport's camera (`with_aim`), so carriers that
+## aim along "the camera" aim where the owner aimed, and whatever they draw
+## facing "the camera" still faces the viewer.
+##
 ## Created by Net with `spawn`; lives as a child of the puppet, named "Net".
 
 ## Reliable, time-stamped moments sent alongside the snapshots (Net._event).
-enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE }
+## HATSU: [kind (NetHatsu.KINDS), category, move, amount, target kind, id].
+## YIELD: [1 = sinks down, 0 = stood up] (NetYield).
+enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD }
 
 const PLAYER_SCENE := preload("res://scenes/player/player.tscn")
 const NAMEPLATE_HEIGHT := 2.12
@@ -27,6 +37,12 @@ var shown_ms := -INF
 ## Snapshots received / dropped as stale, for logs.
 var received := 0
 var stale := 0
+## What others' blows and abilities find (NetHurtbox).
+var hurtbox: NetHurtbox
+## Key of the owner's design (NetEffect.design_key_of), from the profile.
+var design_key := 0
+## Hatsu events replayed (tests, logs).
+var hatsu_events := 0
 
 var _events: Array = [] # [time_ms, kind, data]
 var _nameplate: Label3D
@@ -36,6 +52,10 @@ var _last_vy := 0.0
 var _ken := false
 var _in := false
 var _mode := AuraState.Mode.TEN
+var _aim_camera: Camera3D
+## A classic technique's input is held on the owner's side.
+var _hatsu_held := false
+var _yield: NetYield
 
 
 ## Builds a puppet for `peer_id` under `parent` and returns its driver.
@@ -64,6 +84,8 @@ static func spawn(parent: Node, peer_id_: int, display_name_: String) -> RemoteP
 	puppet.add_child(driver)
 	parent.add_child(puppet)
 	driver._settle_puppet()
+	driver.hurtbox = NetHurtbox.attach(puppet, peer_id_)
+	driver.hurtbox.set_enabled(Net.pvp)
 	return driver
 
 
@@ -115,7 +137,24 @@ static func capture(player: Player, seq_: int, time_ms_: float) -> NetSnapshot:
 	s.ko_region = flow.ko_region
 	s.in_held = nen.in_active
 	s.in_strength = nen.in_strength
+	s.aim = aim_point(player)
 	return s
+
+
+## What the player aims at: the screen centre's ray (the camera the Hatsu
+## carriers aim along), what it hits within 90 m, or the far end.
+static func aim_point(player: Player) -> Vector3:
+	var viewport := player.get_viewport()
+	var camera := viewport.get_camera_3d() if viewport else null
+	if camera == null:
+		return player.global_position + Vector3.UP * 1.4 + player.visual.global_basis.z * 20.0
+	var centre := viewport.get_visible_rect().size * 0.5
+	var origin := camera.project_ray_origin(centre)
+	var normal := camera.project_ray_normal(centre)
+	var query := PhysicsRayQueryParameters3D.create(origin, origin + normal * 90.0)
+	query.exclude = [player.get_rid()]
+	var hit := player.get_world_3d().direct_space_state.intersect_ray(query)
+	return hit.position if not hit.is_empty() else origin + normal * 90.0
 
 
 func _settle_puppet() -> void:
@@ -145,6 +184,11 @@ func _settle_puppet() -> void:
 	_nameplate.position = Vector3.UP * NAMEPLATE_HEIGHT
 	_nameplate.fixed_size = false
 	player.add_child(_nameplate)
+	_aim_camera = Camera3D.new()
+	_aim_camera.name = "AimCamera"
+	_aim_camera.top_level = true
+	_aim_camera.current = false
+	add_child(_aim_camera)
 
 
 func set_display_name(text: String) -> void:
@@ -179,6 +223,24 @@ func apply_profile(profile: Dictionary) -> void:
 	player.nen.stats_changed.emit()
 	if profile.has("name"):
 		set_display_name(str(profile.name))
+	_apply_hatsu_profile(profile)
+
+
+## The owner's Hatsu: the same design (so the same carriers) and category.
+func _apply_hatsu_profile(profile: Dictionary) -> void:
+	var nen := player.nen
+	if profile.has("design"):
+		var key := int(profile.get("design_key", 0))
+		var data: Variant = profile.design
+		if key != design_key:
+			design_key = key
+			_hatsu_held = false
+			nen.apply_design(HatsuDesign.from_dict(data) if data is Dictionary and not (data as Dictionary).is_empty() else null, false)
+	if profile.has("hatsu_category"):
+		var category := int(profile.hatsu_category)
+		if category >= 0 and category != nen.hatsu_category:
+			_hatsu_held = false
+			nen.select_hatsu(category)
 
 
 func _physics_process(delta: float) -> void:
@@ -188,7 +250,90 @@ func _physics_process(delta: float) -> void:
 	shown_ms = render_ms
 	var s := buffer.sample(render_ms)
 	_apply(s, delta)
+	with_aim(_step_hatsu.bind(render_ms, delta))
+
+
+## Events, then the puppet's Hatsu, with the owner's aim (see the header).
+func _step_hatsu(render_ms: float, delta: float) -> void:
 	_fire_events(render_ms)
+	var technique := player.nen.hatsu
+	if technique == null or not is_instance_valid(technique):
+		return
+	var concealment := shown.in_strength if shown else 0.0
+	if absf(concealment - technique.concealment) > 0.01 or (concealment == 0.0 and technique.concealment != 0.0):
+		technique.concealment = concealment
+		technique.on_concealment_changed()
+	if technique.has_method(&"remote_drive"):
+		technique._hold(delta) # Acts only between a press and its release.
+	elif _hatsu_held:
+		technique._hold(delta)
+	technique.tick(delta)
+
+
+## Calls `f` with this puppet's aim camera as the viewport's camera: at the
+## viewer's eye, turned toward the owner's aim point. Restores the view's own
+## camera before returning (nothing is drawn in between). Meanwhile the
+## puppet's hurtbox stands down, so its own carriers' aim rays and casts
+## (which skip only the puppet's body) don't stop on it.
+func with_aim(f: Callable) -> void:
+	var layer := hurtbox.collision_layer if hurtbox and is_instance_valid(hurtbox) else 0
+	if layer:
+		hurtbox.collision_layer = 0
+	_with_aim_camera(f)
+	if layer and is_instance_valid(hurtbox):
+		hurtbox.collision_layer = layer
+	_shield_own_shots()
+
+
+## Classic shots fly on their own (AuraShot._process), skipping only their
+## shooter's body: make them skip this puppet's hurtbox too.
+func _shield_own_shots() -> void:
+	var technique := player.nen.hatsu
+	if hurtbox == null or technique == null or not is_instance_valid(technique) or not (&"_shots" in technique):
+		return
+	var rid := hurtbox.get_rid()
+	var shots: Array = (technique.get(&"_shots") as Array).duplicate()
+	shots.append(technique.get(&"_shot"))
+	for shot: Variant in shots:
+		if not is_instance_valid(shot) or not (&"_query" in shot):
+			continue
+		var query := (shot as Object).get(&"_query") as PhysicsShapeQueryParameters3D
+		if query and not query.exclude.has(rid):
+			var exclude := query.exclude
+			exclude.append(rid)
+			query.exclude = exclude
+
+
+func _with_aim_camera(f: Callable) -> void:
+	var viewport := get_viewport()
+	var own := viewport.get_camera_3d() if viewport else null
+	if shown == null or _aim_camera == null or own == _aim_camera:
+		f.call()
+		return
+	# The viewer's eye keeps camera-facing ribbons facing the viewer; but a
+	# viewer past the aim point (the target looking back at the caster) would
+	# aim the carriers backwards: then an eye over the caster's shoulder, as
+	# the owner's own camera sits.
+	var head := shown.position + Vector3.UP * 1.6
+	var eye := own.global_position if own else head
+	if own == null or (shown.aim - eye).dot(shown.aim - head) <= 0.0:
+		var ahead := shown.aim - head
+		ahead = ahead.normalized() if ahead.length_squared() > 0.01 else player.visual.global_basis.z
+		eye = head - ahead * 2.6 + Vector3.UP * 0.5
+	var look := shown.aim - eye
+	if look.length_squared() < 0.01:
+		look = player.visual.global_basis.z
+	look = look.normalized()
+	var up := Vector3.UP if absf(look.y) < 0.98 else Vector3.BACK
+	_aim_camera.global_transform = Transform3D(Basis.looking_at(look, up), eye)
+	if own:
+		_aim_camera.fov = own.fov
+	_aim_camera.make_current()
+	f.call()
+	if own and is_instance_valid(own):
+		own.make_current()
+	else:
+		_aim_camera.clear_current(false)
 
 
 func _apply(s: NetSnapshot, delta: float) -> void:
@@ -344,3 +489,50 @@ func _fire(kind: int, data: Array) -> void:
 			nen.flow.ko_spent.emit(charge)
 		Event.KEN_BROKE:
 			nen.ken_broke.emit()
+		Event.HATSU:
+			_fire_hatsu(data)
+		Event.YIELD:
+			var down := data.size() > 0 and int(data[0]) == 1
+			if down and not (_yield and is_instance_valid(_yield)):
+				_yield = NetYield.for_puppet(player)
+			elif not down and _yield and is_instance_valid(_yield):
+				_yield.stop()
+				_yield = null
+
+
+## A use of the owner's Hatsu (NetHatsu): replayed on the puppet's technique.
+func _fire_hatsu(data: Array) -> void:
+	if data.size() < 6:
+		return
+	var nen := player.nen
+	var kind_index := int(data[0])
+	if kind_index < 0 or kind_index >= NetHatsu.KINDS.size():
+		return
+	var kind: StringName = NetHatsu.KINDS[kind_index]
+	var category := int(data[1])
+	if category >= 0 and category != nen.hatsu_category:
+		_hatsu_held = false
+		nen.select_hatsu(category)
+	var technique := nen.hatsu
+	if technique == null or not is_instance_valid(technique):
+		return
+	hatsu_events += 1
+	var index := int(data[2])
+	var amount := float(data[3])
+	var target: Node3D = Net.node_of(int(data[4]), int(data[5]))
+	if technique.has_method(&"remote_drive"):
+		technique.call(&"remote_drive", kind, index, amount, target)
+		return
+	# A classic (form) technique: press, hold and release as the owner did.
+	match kind:
+		&"press":
+			_hatsu_held = true
+			technique._press()
+		&"release":
+			_hatsu_held = false
+			if amount > 0.0 and &"_charge" in technique:
+				technique.set(&"_charge", amount)
+			technique._release()
+		&"cancel":
+			_hatsu_held = false
+			technique.cancel()

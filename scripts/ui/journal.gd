@@ -539,6 +539,12 @@ func _draw_hatsu_entry(nen: NenController, progress: NenProgress, at: Vector2, w
 			size -= 1
 		_page.draw_string(_brush_font, Vector2(text_x, at.y + 28), title, HORIZONTAL_ALIGNMENT_LEFT, -1, size, INK)
 		var form_name := HatsuForms.form_name(design.form) if HatsuForms.has_form(design.form) else ""
+		if design.is_composed():
+			# A composed Hatsu (HatsuBuilder): its moves by name.
+			var names: Array[String] = []
+			for move in design.moves:
+				names.append(HatsuParts.move_name(move))
+			form_name = " / ".join(names)
 		_page.draw_string(_serif_italic, Vector2(text_x, at.y + 48), "%s · %s" % [NenType.CATEGORY_NAMES.get(design.category, ""), form_name],
 			HORIZONTAL_ALIGNMENT_LEFT, width - 50, 12, INK_SOFT)
 		_page.draw_string(_serif_italic, Vector2(text_x, at.y + 70), "%s  review it" % Settings.hint(&"hatsu", "V"),
@@ -560,7 +566,8 @@ func _open_hatsu() -> void:
 
 func _hatsu_builder_open() -> bool:
 	var builder := get_tree().root.get_node_or_null(^"HatsuBuilder") as HatsuBuilder
-	return builder != null and builder.is_open()
+	# While a draft is tried on the mat the builder owns the journal key (back to the scroll).
+	return builder != null and (builder.is_open() or builder.is_trying())
 
 
 func _on_backdrop_input(event: InputEvent) -> void:

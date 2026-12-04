@@ -113,8 +113,12 @@ func _en() -> void:
 		await t.shot("te%02d_found_%d" % [5 + i, i + 1])
 		_check("found thing %d" % (i + 1), lesson.found[i], "at %.1f s" % lesson.search_time)
 	Input.action_release("en")
-	var eyes = lesson.eyes
-	await t.wait_until(func() -> bool: return not is_instance_valid(eyes) or eyes.closed < 0.05, 20.0)
+	# Look the overlay up each time: capturing it would leave the lambda
+	# holding a freed object once the trial removes it.
+	var eyes_id: int = lesson.eyes.get_instance_id() if is_instance_valid(lesson.eyes) else 0
+	await t.wait_until(func() -> bool:
+		var eyes = instance_from_id(eyes_id)
+		return eyes == null or eyes.closed < 0.05, 20.0)
 	await t.wait(0.6)
 	await t.shot("te08_eyes_open")
 	await t.wait_until(func() -> bool: return Progress.data.is_unlocked(NenProgress.Technique.EN), 20.0)
@@ -172,14 +176,21 @@ func _hatsu() -> void:
 	await t.wait(0.2)
 	_check("story builder can't be closed unsealed", builder.is_open(), "")
 	await t.shot("th05_cannot_leave")
-	# Conjuration (own type): Rising Pillar, a precondition and a vow, a name.
-	builder._activate()
+	_check("no trying before sealing in story", not builder.try_refusal().is_empty(), builder.try_refusal())
+	# Conjuration (own type): from a blank sheet, a Rising Pillar that strikes,
+	# a precondition and a vow, a name.
+	builder._choose_card(0)
 	await t.wait(0.3)
-	builder._cursor[HatsuBuilder.Step.FORM] = 2
-	builder._activate()
+	_check("blank sheet opens on the carrier", builder._step == HatsuBuilder.Step.MOVES and builder._zone == HatsuBuilder.Zone.PICK
+		and builder._slot_kind() == &"carrier", "step %d zone %d" % [builder._step, builder._zone])
+	_pick_option(builder, &"pillar")
 	await t.wait(0.3)
-	builder._set_param(0, 0.75)
-	builder._activate()
+	_check("straight on to what it does", builder._zone == HatsuBuilder.Zone.PICK and builder._slot_kind() == &"effect", "")
+	_pick_option(builder, &"impact")
+	await t.wait(0.3)
+	builder._set_tunable(0, 0.75)
+	await t.shot("th05b_story_move")
+	builder._go(HatsuBuilder.Step.BINDS)
 	await t.wait(0.3)
 	var catalog := HatsuConditions.catalog()
 	for i in catalog.size():
@@ -187,7 +198,7 @@ func _hatsu() -> void:
 			builder._set_level(i, 0)
 		elif catalog[i].id == &"vow_no_gyo":
 			builder._set_level(i, 1)
-	builder._cursor[HatsuBuilder.Step.BINDS] = catalog.size()
+	builder._bind_cursor = catalog.size()
 	builder._activate()
 	await t.wait(0.3)
 	builder._name_edit.text = "Patient Column"
@@ -248,9 +259,9 @@ func _rewrite() -> void:
 	await t.wait(1.0)
 	await t.shot("tr03_rewrite_scar_pending")
 	_check("rewrite mode", builder.mode == HatsuBuilder.Mode.REWRITE and builder._pending_scar > 0.0, "scar %.1f" % builder._pending_scar)
-	builder._go(HatsuBuilder.Step.FORM)
-	builder._cursor[HatsuBuilder.Step.FORM] = 0
-	builder._activate()
+	_check("rewrite opens on the moves", builder._step == HatsuBuilder.Step.MOVES and builder.draft().is_composed(), "")
+	HatsuDraft.set_carrier(builder.draft().moves[0], &"slab")
+	builder.draft().sync_category()
 	builder._name_edit.text = "Second Wall"
 	builder._on_name_changed("Second Wall")
 	builder._go(HatsuBuilder.Step.SEAL)
@@ -268,6 +279,17 @@ func _rewrite() -> void:
 
 
 # --- Helpers ----------------------------------------------------------------------------
+
+## Chooses option `id` in the builder's open picker, as a click would.
+func _pick_option(builder: HatsuBuilder, id: StringName) -> void:
+	var options := builder._options()
+	for i in options.size():
+		if options[i].id == id:
+			builder._zone = HatsuBuilder.Zone.PICK
+			builder._pick = i
+			builder._choose_option()
+			return
+	_check("option %s offered" % id, false, "")
 
 func _revealing() -> bool:
 	for node in player.get_tree().root.find_children("*", "ProgressUnlockReveal", true, false):

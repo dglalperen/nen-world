@@ -454,7 +454,7 @@ func _beat_see() -> void:
 
 func _beat_divination() -> void:
 	mentor.aura.sight = 1.0
-	_show_hud(true, false)
+	_show_hud(true, true)
 	var stand := station.stand_point()
 	var side := station.global_position + station.global_basis.x * 1.15 + station.global_basis.z * 0.35
 	side.y = 0.0
@@ -539,7 +539,7 @@ func _reason_line(reason: String) -> String:
 func _beat_trials() -> void:
 	mentor.aura.sight = 1.0
 	free_player()
-	_show_hud(true, false)
+	_show_hud(true, true)
 	station.story_locked = false
 	if resumed():
 		mentor.place(GYO_MENTOR, 0.0)

@@ -1,9 +1,12 @@
 // En: the shroud stretched into a sphere around the user. Drawn on a unit
 // sphere scaled to the radius, additively, so it can only ever brighten the
 // world a little and never hides anything:
-// - a faint, slowly rising smoky texture over the whole surface,
+// - faint, smooth streams of aura flowing up over the whole surface (noise
+//   stretched along the rise and domain-warped, so they bend and braid like
+//   the shroud's flame rather than sitting as blotches),
 // - bands of ripple drifting up and outward from the ground,
-// - a thin fresnel edge where the sphere is seen side-on (from outside),
+// - a soft fresnel edge where the sphere is seen side-on (from outside),
+//   frayed and moving with the streams,
 // - a bright wavefront while the sphere is growing (`growth`),
 // - a soft glow where the sphere passes through geometry (ground, walls,
 //   crates), from the depth buffer.
@@ -19,7 +22,7 @@ uniform float radius = 1.0;
 uniform float base_glow = 0.007;
 uniform float smoke_glow = 0.022;
 uniform float ripple_glow = 0.035;
-uniform float edge_glow = 0.45;
+uniform float edge_glow = 0.24;
 uniform float wave_glow = 0.9;
 uniform float contact_glow = 0.75;
 // Metres over which the contact glow fades out from an intersection.
@@ -42,13 +45,17 @@ void fragment() {
 	vec3 center = MODEL_MATRIX[3].xyz;
 	float camera_out = smoothstep(1.02, 1.25, length(CAMERA_POSITION_WORLD - center) / max(radius, 0.001));
 	float facing = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
-	float fresnel = pow(1.0 - facing, 4.0) * camera_out;
+	float fresnel = pow(1.0 - facing, 2.2) * camera_out;
 
-	// Smoke in world units so it doesn't stretch as the sphere grows; it rises
-	// slowly and is pushed outward along the surface.
-	vec3 sp = v_world * 0.32 + vec3(0.0, -TIME * 0.06, 0.0) - v_local * TIME * 0.04;
-	float smoke = texture(noise_tex, sp).r * 0.6 + texture(noise_tex, sp * 2.7 + vec3(5.3, -TIME * 0.11, 1.9)).r * 0.4;
-	smoke = smoothstep(0.42, 0.85, smoke);
+	// Streams in world units so they don't stretch as the sphere grows:
+	// drawn out along the rise, warped so they bend, flowing slowly up.
+	vec3 wp = v_world - MODEL_MATRIX[3].xyz;
+	vec3 sp = vec3(wp.x * 0.26, wp.y * 0.09 - TIME * 0.07, wp.z * 0.26);
+	vec3 warp = vec3(texture(noise_tex, sp * 0.7 + vec3(0.31, 0.0, 0.53)).r, 0.0,
+		texture(noise_tex, sp * 0.7 + vec3(0.77, 0.19, 0.11)).r) - vec3(0.5, 0.0, 0.5);
+	float smoke = texture(noise_tex, sp + warp * 0.55).r * 0.7
+		+ texture(noise_tex, sp * vec3(2.2, 1.4, 2.2) + vec3(5.3, -TIME * 0.09, 1.9)).r * 0.3;
+	smoke = smoothstep(0.3, 0.88, smoke);
 
 	// Ripple bands climbing from the equator (ground level) to the crown.
 	float lat = asin(clamp(v_local.y, -1.0, 1.0)) / 1.5708;
@@ -66,8 +73,8 @@ void fragment() {
 	// The intersection is the wavefront as it sweeps the ground: brighter while growing.
 	contact *= (0.6 + 0.4 * smoke) * (1.0 + 0.8 * growth);
 
-	// The edge is torn by the smoke so it reads as aura, not glass.
-	float torn = 0.2 + 0.8 * smoothstep(0.1, 0.8, smoke + 0.25);
+	// The edge frays with the streams so it reads as aura, not glass.
+	float torn = 0.15 + 0.85 * smoothstep(0.05, 0.85, smoke + 0.15);
 	float wave = growth * (0.015 + fresnel * torn * 1.1);
 	float glow = base_glow * (0.5 + smoke) + smoke * smoke_glow + ripple * ripple_glow
 		+ fresnel * edge_glow * torn + wave * wave_glow + contact * contact_glow;

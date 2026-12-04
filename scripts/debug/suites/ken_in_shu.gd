@@ -225,6 +225,10 @@ func _shu() -> void:
 		stone.global_position = player.global_position + Vector3.UP
 		await t.wait(0.1)
 		hands.give(stone)
+		# Deterministic target: whatever earlier suites did to the dummy
+		# (damage, a Ryu guard parked on a region, a lingering Hatsu effect)
+		# is undone, and its habit of shifting Ryu is held off for the throw.
+		_reset_dummy(dummy)
 		var aim := dummy.global_position + dummy.global_basis.z * 5.0
 		player.teleport(aim, atan2(dummy.global_position.x - aim.x, dummy.global_position.z - aim.z))
 		rig.set_view(atan2(-(dummy.global_position.x - aim.x), -(dummy.global_position.z - aim.z)), deg_to_rad(-8))
@@ -260,6 +264,34 @@ func _shu() -> void:
 	await t.wait(0.3)
 	if is_instance_valid(stone2):
 		stone2.queue_free()
+
+
+## Puts a training dummy back to a known state: upright, full health, aura
+## even (no Ryu guard anywhere, shares snapped back), no Hatsu effects, not
+## sparring, and its next Ryu shift pushed well past the throw.
+func _reset_dummy(dummy: Node3D) -> void:
+	if dummy.get(&"sparring") and dummy.has_method(&"stop_sparring"):
+		dummy.call(&"stop_sparring")
+	var fx := NenEffects.find(dummy)
+	if fx:
+		fx.clear_all()
+	dummy.set(&"is_down", false)
+	dummy.set(&"health", float(dummy.get(&"max_health")))
+	dummy.set(&"_regen_wait", 0.0)
+	dummy.set(&"guarded_region", -1)
+	dummy.set(&"next_region", -1)
+	dummy.set(&"_pending_region", -1)
+	dummy.set(&"_next_shift", 60.0)
+	dummy.set(&"_rest_tilt", Vector3.ZERO)
+	dummy.set(&"_tilt", Vector3.ZERO)
+	dummy.set(&"_tilt_vel", Vector3.ZERO)
+	var aura: AuraState = dummy.get(&"aura")
+	if aura:
+		aura.set_mode(AuraState.Mode.TEN)
+	var flow: AuraFlow = dummy.get(&"flow")
+	if flow:
+		flow.clear_ryu()
+		flow.share = AuraFlow.BASE_SHARE.duplicate()
 
 
 ## A press as a real input event (reaches _unhandled_input as well as polling).

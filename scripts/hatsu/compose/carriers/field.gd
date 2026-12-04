@@ -207,7 +207,7 @@ func _concealable() -> Array[Node]:
 func _throw_seed() -> void:
 	_state = State.SEED
 	_t = 0.0
-	var pose := player.animator.pose
+	var pose: ProceduralPose = player.animator.pose
 	var skeleton := pose.get_skeleton()
 	_seed_from = skeleton.get_global_transform_interpolated() * pose.fists[1] if skeleton and pose.fists_ready \
 		else player.global_position + Vector3.UP * 1.0
@@ -228,7 +228,7 @@ func _bloom() -> void:
 	_slam = 1.0
 	NenSfx.play(&"en_open", _centre + Vector3.UP * 0.5, 0.0, 0.85)
 	NenSfx.play(&"surge_land", _centre, -6.0, 1.3)
-	var dist := player.camera_rig.camera.global_position.distance_to(_centre)
+	var dist: float = player.camera_rig.camera.global_position.distance_to(_centre) if player.camera_rig.camera else 8.0
 	player.camera_rig.add_trauma(clampf(0.35 - dist / 50.0, 0.08, 0.3))
 	AuraShotBurst.spawn(scene_root(), _centre + Vector3.UP * 0.03, Vector3.UP, 0.8, AuraShotBurst.Kind.SURFACE, 0.8)
 	refresh_visibility()

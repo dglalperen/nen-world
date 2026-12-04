@@ -5,8 +5,9 @@ extends RefCounted
 ## a limitation is power, and a vow is power with a price. Then the builder
 ## (HatsuBuilder) opens and the apprentice writes and seals their own. Hatsu
 ## is learned with the seal. Then Oboro has them use it once on a training
-## dummy and says what he thinks of it: its vows, how far from their type
-## it was built, and whether they named it.
+## dummy and says what he thinks of it: how many moves it has and how many
+## categories it draws on, its vows, how far from their type it was built,
+## and whether they named it (or kept a preset's name).
 ##
 ## rewrite(): once Hatsu is learned, asking Oboro about it again is the only
 ## way to change it in story mode, and forgetting the old one scars part of
@@ -99,6 +100,7 @@ func _lecture() -> void:
 	await d.say("Everything so far, everybody learns. Ten, Zetsu, Ren, Gyo. That's the alphabet. Hatsu is what you write with it.")
 	await d.say("It's born of two things. Your type, and you. You're %s. Build near that and it comes easily. Build on the far side of the hexagon and it fights you every day." % _a_type(nen.nen_type))
 	await d.say("And your head only holds so much. Every part of an ability takes room. Memory, if you like. Fill it to the brim and there's no room for anything else, ever.")
+	await d.say("You build it from pieces. How the aura gets out into the world, what it's like, what it does when it lands, when it goes off. One move, or up to three. Each one takes room.")
 	await d.say("Now the part nobody believes. A limitation is power. Tie your ability down — only after a hit, only standing still — and it hits harder for being tied.")
 	await d.say("A vow is the same thing with a price on it. You swear it. Break it, and the ability takes what you swore. The heavier the price, the more it gives you.")
 	var pick := await d.ask("Questions?", ["No. I'm ready.", "What happens if I get it wrong?", "Why would anyone swear a vow?"])
@@ -108,7 +110,7 @@ func _lecture() -> void:
 		2:
 			await d.say("Because they want something badly enough to bet themselves on it. Don't swear anything you can't keep. I mean that.")
 	mentor.nod("agree")
-	await d.say("Take your time. Write it, name it, seal it.")
+	await d.say("Take your time. Write it, name it, seal it. Then you'll try it on the dummy, and not before.")
 
 
 ## Waits for the apprentice to use the ability near the dummy (or for Oboro
@@ -118,11 +120,15 @@ func _test_on_dummy() -> void:
 	var nen := d.nen
 	d.ui.objective = "Use %s on the training dummy" % (design.ability_name if design else "your ability")
 	d.ui.marker = DUMMY + Vector3.UP * 2.0
-	var needs_blow := _has(&"struck_first") or _has(&"vow_retaliate")
+	var needs_blow := _has(&"struck_first") or _has(&"vow_retaliate") or _all_triggers(&"on_hit")
 	if needs_blow:
 		await d.say("Hm. It only answers a blow, and that dummy has never hit anyone. Show me the form of it, then. Close enough.")
-	elif _has(&"after_strike"):
+	elif _has(&"after_strike") or _all_triggers(&"after_strike"):
 		d.bark("It needs a blow of yours first. Hit the dummy, then call it.", 4.0)
+	elif _all_triggers(&"proximity"):
+		d.bark("Set it, then walk the dummy into it. Or yourself. It waits for someone close.", 4.0)
+	elif _all_triggers(&"charge"):
+		d.bark("Hold {hatsu}. Gather it. Then let go.", 4.0)
 	elif _has(&"low_aura"):
 		d.bark("It only answers when you're running low. Burn some aura first. Ren.", 4.0)
 	elif _has(&"chant"):
@@ -162,6 +168,8 @@ func _react(named: bool) -> void:
 		return
 	if not used:
 		await d.say("You didn't use it. Fine. Some things are easier to make than to use. That changes with practice.")
+	if design.is_composed():
+		await _react_composition(nen_type)
 	# Its vows.
 	var vows: Array[Dictionary] = []
 	var limits := 0
@@ -184,7 +192,7 @@ func _react(named: bool) -> void:
 		await d.say("Limits, but no vow. Sensible. You bought strength and didn't bet anything you can't afford.")
 	else:
 		await d.say("No limits at all. It's honest. It'll also be weak, and you'll feel that in a real fight.")
-	# How far from the type it sits.
+	# How far from the type it sits (its first move's category for a composed one).
 	mentor.gesture("talk")
 	match NenType.distance(nen_type, design.category):
 		0:
@@ -198,7 +206,14 @@ func _react(named: bool) -> void:
 	if design.capacity_used(nen_type) > HatsuDesign.CAPACITY * 0.85:
 		await d.say("And you've filled your head to the brim with it. There won't be room for a second one. Ever.")
 	# Its name.
-	if named:
+	var borrowed := false
+	for entry in HatsuPresets.all():
+		if String(entry.name) == design.ability_name:
+			borrowed = true
+	if named and borrowed:
+		mentor.nod("headShake")
+		await d.say("\"%s.\" I've heard that name somewhere. Started from someone else's idea, did you? Fine. Use it long enough and it'll stop being theirs." % design.ability_name)
+	elif named:
 		mentor.nod("agree")
 		await d.say("\"%s.\" You named it. Good. A name is a handle; in a hurry, you'll find it by its name." % design.ability_name)
 	else:
@@ -239,6 +254,53 @@ func rewrite(director: StoryDirector) -> void:
 	else:
 		await d.say("Kept it after all. Fine.")
 	mentor.gesture("behind")
+
+
+## What Oboro makes of a composed Hatsu: how many moves, how many
+## categories it draws on, and whether its moves hang together.
+func _react_composition(nen_type: int) -> void:
+	var mentor := d.mentor
+	var count := design.moves.size()
+	var spans := HatsuDraft.categories(design)
+	var far := 0
+	for c in spans:
+		if NenType.distance(nen_type, c) >= 2:
+			far += 1
+	mentor.gesture("talk")
+	match count:
+		1:
+			await d.say("One move. Good. One thing done well beats three done badly, and you'll never wonder which one to reach for.")
+		2:
+			await d.say("Two moves. \"%s\" and \"%s\". Make sure they talk to each other, or they'll just be two half-abilities." % [
+				HatsuParts.move_name(design.moves[0]), HatsuParts.move_name(design.moves[1])])
+		_:
+			await d.say("Three moves. Ambitious. Holding three ready at once takes room, and in a fight you'll have half a second to choose. Practise the choosing.")
+	if spans.size() >= 4:
+		await d.say("And it draws on %d categories. That's a lot of different muscles. Some of them you were never strong in." % spans.size())
+	elif far > 0:
+		await d.say("Part of it lives far from your type. That part will always be the weak link. Know which one it is.")
+	elif spans.size() == 1:
+		await d.say("All of it in one category. Narrow. Narrow is how people get very, very good at something.")
+	var marks := false
+	var needs_mark := false
+	for move in design.moves:
+		if HatsuParts.has_effect(move, &"mark"):
+			marks = true
+		if HatsuParts.carrier_of(move) == &"seeker" or HatsuParts.carrier_of(move) == &"puppet" or HatsuParts.has_effect(move, &"swap"):
+			needs_mark = true
+	if marks and needs_mark and count > 1:
+		mentor.nod("agree")
+		await d.say("One move marks, another finds the mark. That's not three tricks, that's one plan. Good.")
+
+
+## True if every move of a composed design is set off by `trigger`.
+func _all_triggers(trigger: StringName) -> bool:
+	if design == null or not design.is_composed():
+		return false
+	for move in design.moves:
+		if HatsuParts.trigger_of(move) != trigger:
+			return false
+	return true
 
 
 func _has(id: StringName) -> bool:

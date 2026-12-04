@@ -97,8 +97,8 @@ func _process(delta: float) -> void:
 	flame.opacity = _sight_shown * lerpf(0.75, 1.0, clampf((shown - 1.0) / 2.0, 0.0, 1.0))
 	flame.update(delta)
 	var output := clampf(shown / ren_ceiling, 0.0, 1.0)
-	_wisp_material.gravity = Vector3(0.0, 0.5 + 0.7 * shown, 0.0)
-	_wisp_material.color = Color(AURA_COLOR, clampf(shown * 0.09, 0.0, 0.22) * _sight_shown)
+	_wisp_material.gravity = Vector3(0.0, 0.4 + 0.25 * shown, 0.0)
+	_wisp_material.color = Color(AURA_COLOR, clampf(shown * 0.06, 0.0, 0.15) * _sight_shown)
 	for i in _wisps.size():
 		var wisp := _wisps[i]
 		wisp.emitting = visible_aura and shown > 0.08
@@ -193,7 +193,7 @@ func _build_wisps() -> void:
 			continue
 		var wisp := GPUParticles3D.new()
 		wisp.amount = 9
-		wisp.lifetime = 1.4
+		wisp.lifetime = 1.1
 		wisp.randomness = 0.4
 		wisp.local_coords = false
 		wisp.emitting = false
@@ -245,7 +245,7 @@ func _build_burst() -> void:
 	_dust_ring.emitting = false
 	_dust_ring.local_coords = false
 	_dust_ring.process_material = ring
-	_dust_ring.draw_pass_1 = AuraVisual.particle_quad(0.55, 1.0)
+	_dust_ring.draw_pass_1 = AuraVisual.particle_quad(0.55, 1.0, 0.0)
 	_dust_ring.visibility_aabb = AABB(Vector3(-10, -1, -10), Vector3(20, 4, 20))
 	_dust_ring.top_level = true
 	add_child(_dust_ring)
@@ -277,7 +277,7 @@ func _build_burst() -> void:
 	_ground_dust.emitting = false
 	_ground_dust.local_coords = false
 	_ground_dust.process_material = ground
-	_ground_dust.draw_pass_1 = AuraVisual.particle_quad(0.38, 1.0)
+	_ground_dust.draw_pass_1 = AuraVisual.particle_quad(0.38, 1.0, 0.0)
 	_ground_dust.visibility_aabb = AABB(Vector3(-5, -1, -5), Vector3(10, 4, 10))
 	_ground_dust.top_level = true
 	add_child(_ground_dust)

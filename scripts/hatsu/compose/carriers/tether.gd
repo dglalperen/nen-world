@@ -281,8 +281,9 @@ func _latch(hit: Dictionary) -> void:
 		if pulse_due(0.0):
 			touch(_anchor_target, _head, _anchor_normal, _velocity, 1.0, hit.collider, hit.shape)
 			end_pulse()
-		if player.combat:
-			player.combat.hit_stop(0.05)
+		var combat := user_combat() # (generalised: a partner has no PlayerCombat)
+		if combat:
+			combat.hit_stop(0.05)
 
 
 func _anchor() -> Vector3:
@@ -385,7 +386,7 @@ func _go_slack(snapped: bool) -> void:
 
 
 func _hand_world() -> Vector3:
-	var pose := player.animator.pose
+	var pose: ProceduralPose = player.animator.pose
 	var skeleton := pose.get_skeleton()
 	if skeleton == null or not pose.fists_ready:
 		return player.global_position + Vector3.UP * 1.3 + player.visual.global_basis.z * 0.4

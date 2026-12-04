@@ -46,5 +46,5 @@ void fragment() {
 	float body = (0.07 + fres * 0.6) * (0.4 + 0.6 * smoke) * bands;
 	float lit = focus * (0.55 + 1.2 * fres) * (0.55 + 0.45 * smoke) * pulse;
 	ALBEDO = tint * (1.0 + 2.2 * focus);
-	ALPHA = clamp((body + lit) * alpha, 0.0, 1.0);
+	ALPHA *= clamp((body + lit) * alpha, 0.0, 1.0);
 }

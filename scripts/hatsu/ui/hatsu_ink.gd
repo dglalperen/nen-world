@@ -84,7 +84,7 @@ func spaced(ci: CanvasItem, font: Font, text: String, at: Vector2, font_size: in
 
 ## A brushed bar: a faint track, then a stroke filled to `value` with a heavy
 ## start, slight wobble and a dry, streaked tail (the journal's bar).
-func ink_bar(ci: CanvasItem, rect: Rect2, value: float, color: Color, alpha: float, seed: int, track := true) -> void:
+func ink_bar(ci: CanvasItem, rect: Rect2, value: float, color: Color, alpha: float, seed: int, track := true, dab := true) -> void:
 	if track:
 		ci.draw_rect(rect, Color(color, 0.07 * alpha))
 		ci.draw_line(Vector2(rect.position.x, rect.end.y + 1), Vector2(rect.end.x, rect.end.y + 1), Color(color, 0.12 * alpha), 1.0)
@@ -107,12 +107,14 @@ func ink_bar(ci: CanvasItem, rect: Rect2, value: float, color: Color, alpha: flo
 			var edge := 1.0 - absf(k - 0.5) * 0.9
 			colors.append(Color(color, alpha * fade * (0.55 + 0.45 * edge)))
 		ci.draw_polyline_colors(points, colors, rect.size.y / rows + 0.9, true)
-	ci.draw_circle(Vector2(rect.position.x + 2.0, rect.get_center().y), rect.size.y * 0.55, Color(color, 0.8 * alpha), true, -1.0, true)
+	if dab:
+		ci.draw_circle(Vector2(rect.position.x + 2.0, rect.get_center().y), rect.size.y * 0.55, Color(color, 0.8 * alpha), true, -1.0, true)
 
 
-## A wide, pale wash of ink behind a row: the cursor on paper.
+## A wide, pale wash of ink behind a row: the cursor on paper (no heavy
+## dab where the brush lands: on a tall row it would be a blot).
 func wash(ci: CanvasItem, rect: Rect2, color: Color, alpha: float, seed: int) -> void:
-	ink_bar(ci, rect, 1.0, color, alpha, seed, false)
+	ink_bar(ci, rect, 1.0, color, alpha, seed, false, rect.size.y <= 16.0)
 
 
 ## A long horizontal brush rule, thicker in the middle.
