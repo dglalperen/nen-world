@@ -72,6 +72,10 @@ func run(director: StoryDirector) -> void:
 	await d.await_unlock_moment()
 	mentor.gesture("talk")
 	await d.say("There. It's out of your head and in the world. Now it has to work. Up. The dummy.")
+	if design and design.is_composed() and design.moves.size() > 1:
+		# Direct casting: every move its own key, the Hatsu key the last one again.
+		await d.say("Each move answers its own key. %s. No choosing first: press the one you mean. {hatsu} calls the last one again." % _cast_token())
+		await d.say("And with your guard up, the same key gives only the tell, no move. A feint. Keep that for someone who reads you.")
 	# Stand and use it once on the middle dummy.
 	d.set_body("seiza", 0.0)
 	mentor.gesture("")
@@ -128,24 +132,24 @@ func _test_on_dummy() -> void:
 	elif _all_triggers(&"proximity"):
 		d.bark("Set it, then walk the dummy into it. Or yourself. It waits for someone close.", 4.0)
 	elif _all_triggers(&"charge"):
-		d.bark("Hold {hatsu}. Gather it. Then let go.", 4.0)
+		d.bark("Hold %s. Gather it. Then let go." % _cast_token(), 4.0)
 	elif _has(&"low_aura"):
 		d.bark("It only answers when you're running low. Burn some aura first. Ren.", 4.0)
 	elif _has(&"chant"):
-		d.bark("Say its name, all of it. Hold {hatsu} through the chant.", 4.0)
+		d.bark("Say its name, all of it. Hold %s through the chant." % _cast_token(), 4.0)
 	var waited := 0.0
 	var nagged := false
 	while waited < TEST_PATIENCE:
 		await d.next_frame()
 		waited += d.get_process_delta_time()
 		var near := StoryDirector._flat_distance(player.global_position, DUMMY) < 9.0
-		d.ui.prompt("{hatsu}  use it" if near else "")
+		d.ui.prompt(_use_prompt() if near else "")
 		if near and nen.hatsu and is_instance_valid(nen.hatsu) and nen.hatsu.is_active():
 			used = true
 			break
 		if not nagged and waited > TEST_PATIENCE * 0.45:
 			nagged = true
-			d.bark("It's yours. Use it. {hatsu}.", 3.0)
+			d.bark("It's yours. Use it. %s." % _cast_token(), 3.0)
 	d.ui.prompt("")
 	d.ui.objective = ""
 	d.ui.marker = null
@@ -273,7 +277,7 @@ func _react_composition(nen_type: int) -> void:
 			await d.say("Two moves. \"%s\" and \"%s\". Make sure they talk to each other, or they'll just be two half-abilities." % [
 				HatsuParts.move_name(design.moves[0]), HatsuParts.move_name(design.moves[1])])
 		_:
-			await d.say("Three moves. Ambitious. Holding three ready at once takes room, and in a fight you'll have half a second to choose. Practise the choosing.")
+			await d.say("Three moves. Ambitious. Holding three ready at once takes room. Each has its own key, but in a fight you'll have half a second to know which. Practise that.")
 	if spans.size() >= 4:
 		await d.say("And it draws on %d categories. That's a lot of different muscles. Some of them you were never strong in." % spans.size())
 	elif far > 0:
@@ -290,6 +294,38 @@ func _react_composition(nen_type: int) -> void:
 	if marks and needs_mark and count > 1:
 		mentor.nod("agree")
 		await d.say("One move marks, another finds the mark. That's not three tricks, that's one plan. Good.")
+
+
+## The keys that cast the design's moves, as one key-cap token for the
+## dialogue (StoryDialogueBox.expand_tokens shows a token that isn't an
+## action as written): "{1/2/3}" on keys, "{D-pad ←+X/Y/B}" on a pad (the
+## Hatsu button held, then the face button), "{hatsu}" for a classic
+## technique or a single move on a pad. Follows the live bindings.
+func _cast_token() -> String:
+	var count := design.moves.size() if design and design.is_composed() else 0
+	if count <= 0:
+		return "{hatsu}"
+	var n := clampi(count, 1, 3)
+	if Settings.active_device == Settings.Device.CONTROLLER:
+		if n == 1:
+			return "{hatsu}"
+		var faces: Array[String] = []
+		for i in n:
+			faces.append(Settings.hint(NenController.PAD_CAST_ACTIONS[i]))
+		return "{%s+%s}" % [Settings.hint(&"hatsu"), "/".join(faces)]
+	var keys: Array[String] = []
+	for i in n:
+		keys.append(Settings.hint(StringName("hatsu_select_%d" % (i + 1)), str(i + 1)))
+	return "{%s}" % "/".join(keys)
+
+
+## The prompt by the dummy: the moves' own keys, and the Hatsu key for the
+## last move again when there are several.
+func _use_prompt() -> String:
+	var count := design.moves.size() if design and design.is_composed() else 0
+	if count > 1:
+		return "%s  cast a move  ·  {hatsu}  the last again" % _cast_token()
+	return "%s  use it" % _cast_token()
 
 
 ## True if every move of a composed design is set off by `trigger`.

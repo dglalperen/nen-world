@@ -37,6 +37,11 @@ const LINES := {
 	&"yield": ["I yield. That was good.", "Enough, enough. You win."],
 	&"won": ["Breathe. Then again.", "Rest a moment."],
 	&"tier_up": ["Next time I won't go easy.", "I learned something too."],
+	# The third Adept win in free training (PartnerProgress): she stops pacing herself.
+	&"ask_real": ["Three times now. Next one, no training pace. A real bout.",
+		"All right, I've been pacing myself. Next time I won't. Fight me properly."],
+	# Bowing in to one of those real bouts.
+	&"bow_in_real": ["No pacing. Here I come.", "This one counts. Ready?"],
 }
 
 ## The lines it draws from (Tsumugi's LINES; a wanderer brings its own).

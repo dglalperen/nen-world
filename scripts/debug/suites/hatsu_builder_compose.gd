@@ -184,7 +184,7 @@ func run(t_) -> void:
 	await t.shot("c15_try_used")
 	await _press("hatsu_select_2")
 	await t.wait(0.4)
-	_check("1-3 choose the move while trying", nen.hatsu.get(&"move_index") == 1, str(nen.hatsu.get(&"move_index")))
+	_check("2 casts the second move while trying", nen.hatsu.get(&"move_index") == 1, str(nen.hatsu.get(&"move_index")))
 	await t.shot("c16_try_second_move")
 	await _event("journal")
 	await t.wait(1.0)

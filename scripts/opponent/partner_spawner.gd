@@ -13,6 +13,7 @@ func _ready() -> void:
 	var partner := SparringPartner.new()
 	partner.name = "Tsumugi"
 	partner.home = SPOT
+	partner.training = PartnerProgress.shared() # Her level and record, kept between sessions.
 	var d := FACE - SPOT
 	partner.home_yaw = atan2(d.x, d.z)
 	add_child(partner)

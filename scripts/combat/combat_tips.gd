@@ -12,11 +12,17 @@ extends Control
 ## - first guard broken: what wears it, what to do instead;
 ## - first strike of the player's that an opponent blocks: grab the turtle;
 ## - free training, by the dojo once the first fighting tip is seen: the
-##   Hatsu range (F3); by the challenge board, the board.
+##   Hatsu range (F3); by the challenge board, the board;
+## - Hatsu: direct casting, the first time a composed Hatsu is in hand; the
+##   feint after a few casts; casting under In once In is known and a move
+##   has been cast; Lying in Wait once a set trap or mine lies near (where it
+##   shows, what Gyo and En do about it);
+## - the information war: the read card over a locked target and the Dossier,
+##   the first time anything of an opponent's Hatsu is known.
 ## The event tips (parry, counter, guard broken, blocked) wait for the moment
 ## that teaches them, from PlayerCombat's signals.
-## Each shows once (remembered in user://combat_tips.cfg; an autotest run
-## shows them but doesn't mark them seen), fades in and out, and goes early
+## Each shows once (remembered in user://combat_tips.cfg; an autotest run or
+## a unit test (Settings.autotest) shows them but doesn't mark them seen), fades in and out, and goes early
 ## once its keys have been used. Created by PlayerCombat for the local player.
 
 const PATH := "user://combat_tips.cfg"
@@ -28,6 +34,9 @@ const DOJO := Vector3(13.0, 0.0, 10.0)
 const DOJO_RADIUS := 12.0
 ## How near the challenge board (ChallengeBoard.SPOT) its tip comes up.
 const BOARD_RADIUS := 7.0
+## Casts before the feint tip, and how near a trap must lie for its tip (m).
+const FEINT_AFTER := 4
+const TRAP_RADIUS := 14.0
 
 var _player: Player
 var _seen := {}
@@ -39,6 +48,10 @@ var _airborne := 0.0
 var _persist := true
 ## Event tips waiting for the screen ({id: true}).
 var _pending := {}
+## Moves of a composed Hatsu cast since this HUD was made (feint, In tips),
+## and the technique counted.
+var _casts := 0
+var _counted: HatsuTechnique
 
 
 static func create(player: Player) -> CombatTips:
@@ -62,7 +75,24 @@ static func create(player: Player) -> CombatTips:
 		player.nen.ren_flare.connect(func(_s: float, shoved: int) -> void:
 			if shoved > 0:
 				tips._pending["ren_flare"] = true)
+		player.nen.hatsu_changed.connect(tips._count_casts)
+		tips._count_casts(player.nen.hatsu)
 	return tips
+
+
+## Counts the casts of `technique` (a composed Hatsu's move_fired), the cue
+## for the feint and In tips.
+func _count_casts(technique: HatsuTechnique) -> void:
+	if _counted and is_instance_valid(_counted) and _counted.has_signal(&"move_fired") \
+			and _counted.is_connected(&"move_fired", _on_move_fired):
+		_counted.disconnect(&"move_fired", _on_move_fired)
+	_counted = technique
+	if technique and technique.has_signal(&"move_fired"):
+		technique.connect(&"move_fired", _on_move_fired)
+
+
+func _on_move_fired(_index: int) -> void:
+	_casts += 1
 
 
 func _on_hurt(result: DamageModel.Result) -> void:
@@ -81,6 +111,9 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			_persist = false
+	# Headless unit tests set Settings.autotest: never mark the player's tips seen.
+	if Settings.autotest:
+		_persist = false
 	var file := ConfigFile.new()
 	if _persist and file.load(PATH) == OK:
 		for key in file.get_section_keys("seen") if file.has_section("seen") else PackedStringArray():
@@ -184,6 +217,8 @@ func _candidates() -> Array:
 	if _airborne > 0.3 and _seen.has("fight"):
 		out.append(["air", "In the air", [[strike + " / " + kick, "air strike / stomp"], [Settings.hint(&"dodge"), "air dash (aura, once a jump)"]],
 			[&"dodge", &"attack", &"kick"]])
+	if _seen.has("fight") or _composed_moves() > 0:
+		_hatsu_candidates(out)
 	if nen and nen.progress.sandbox and _seen.has("fight") and nen.knows(NenProgress.Technique.HATSU) \
 			and _player.global_position.distance_to(DOJO) < DOJO_RADIUS:
 		out.append(["hatsu_range", "Hatsu range", [[Settings.hint(&"hatsu_range"), "try every preset on targets, with live numbers"],
@@ -210,12 +245,98 @@ func _candidates() -> Array:
 	return out
 
 
+## The Hatsu and information-war tips that apply now, appended to `out`.
+func _hatsu_candidates(out: Array) -> void:
+	var nen := _player.nen
+	if nen == null:
+		return
+	var moves := _composed_moves()
+	var knows_hatsu := nen.knows(NenProgress.Technique.HATSU)
+	if moves > 0 and knows_hatsu:
+		var cast := _cast_keys(moves)
+		if moves > 1:
+			out.append(["direct_cast", "Your Hatsu", [[cast, "each move on its own key: tap it, or hold to charge or aim"],
+				[Settings.hint(&"hatsu"), "the last move again"]], _cast_actions(moves)])
+		else:
+			out.append(["direct_cast", "Your Hatsu", [[cast, "cast it: tap, or hold to charge or aim"]], _cast_actions(moves)])
+		if _casts >= FEINT_AFTER and _seen.has("direct_cast"):
+			out.append(["feint", "Feint", [[_guard_hint() + "+" + cast, "only the tell, no move (2 AP)"],
+				["", "a reader flinches; bluff too often and they stop"]], [&"guard"]])
+		if _casts >= 1 and nen.knows(NenProgress.Technique.IN) and _seen.has("direct_cast"):
+			out.append(["in_cast", "Casting under In", [[Settings.hint(&"in"), "In, then cast: the move is hidden from all but Gyo"],
+				["", "it costs a little more aura"]], [&"zetsu"]])
+	if _trap_nearby():
+		out.append(["traps", "Lying in Wait", [["", "a set trap lies as a faint mark; under In, not at all"],
+			[Settings.hint(&"gyo"), "Gyo shows it"], [Settings.hint(&"en"), "En feels any in its reach"]], [&"gyo", &"en"]])
+	if _target_known():
+		out.append(["read_card", "What you know", [["", "the card over them: what you've read of their Hatsu"],
+			[Settings.hint(&"journal"), "the Dossier: all you know of them, and they of you"]], [&"journal"]])
+
+
+## Moves of the player's composed Hatsu (0: none, or a classic technique).
+func _composed_moves() -> int:
+	var nen := _player.nen
+	if nen == null or nen.hatsu == null or not is_instance_valid(nen.hatsu) or not nen.hatsu.has_method(&"cast_press"):
+		return 0
+	return int(nen.hatsu.call(&"move_count"))
+
+
+## The direct-cast inputs as one key cap: "1/2/3" on keys, "D-pad ←+X/Y/B"
+## on a pad (one move on a pad: the Hatsu button alone, as it casts there).
+func _cast_keys(moves: int) -> String:
+	var n := clampi(moves, 1, 3)
+	if Settings.active_device == Settings.Device.CONTROLLER:
+		if n == 1:
+			return Settings.hint(&"hatsu")
+		var faces: Array[String] = []
+		for i in n:
+			faces.append(Settings.hint(NenController.PAD_CAST_ACTIONS[i]))
+		return "%s+%s" % [Settings.hint(&"hatsu"), "/".join(faces)]
+	var keys: Array[String] = []
+	for i in n:
+		keys.append(Settings.hint(StringName("hatsu_select_%d" % (i + 1)), str(i + 1)))
+	return "/".join(keys)
+
+
+func _cast_actions(moves: int) -> Array:
+	var out: Array = [&"hatsu"]
+	for i in clampi(moves, 1, 3):
+		out.append(StringName("hatsu_select_%d" % (i + 1)))
+	return out
+
+
+## A set trap or a mine (HatsuCarrier.TRAP_GROUP, anyone's) lies near.
+func _trap_nearby() -> bool:
+	var at := _player.global_position
+	for node in get_tree().get_nodes_in_group(HatsuCarrier.TRAP_GROUP):
+		var c := node as HatsuCarrier
+		# Carriers stand ready all the time; only one out lying in wait counts.
+		if c == null or not (c.is_active() or c is HatsuSetTrap):
+			continue
+		for point in c.trap_points():
+			if point.distance_to(at) < TRAP_RADIUS:
+				return true
+	return false
+
+
+## The locked target is someone of whose Hatsu something is known (the read
+## card is showing over them).
+func _target_known() -> bool:
+	var combat := _player.combat
+	var target: Node3D = combat.lock_target() if combat else null
+	if target == null or not target.has_method(&"knowledge_id"):
+		return false
+	var read := TargetRead.ensure(get_tree())
+	var rec := read.record_of(target) if read and read.book else null
+	return rec != null and rec.known_any()
+
+
 func _show(id: String, title: String, items: Array, actions: Array) -> void:
 	if _seen.has(id):
 		return
 	_seen[id] = true
 	_tip = {"id": id, "title": title, "items": items, "age": 0.0, "actions": actions}
-	if _persist:
+	if _persist and not Settings.autotest:
 		var file := ConfigFile.new()
 		file.load(PATH)
 		file.set_value("seen", id, true)

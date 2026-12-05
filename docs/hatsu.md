@@ -155,6 +155,8 @@ The plain aura is always white smoke. **What a Hatsu makes takes its own colour*
 
 ## Using a Hatsu in a fight
 
+**Take highlight** (`TakeHighlight`): with a Puppet Line or Sentinel move equipped, loose objects in reach near the crosshair get a faint aura outline in the move's colour, and the one a tap would take is brighter. It uses the same reach and aim rules as the take itself (including a design's reach), and hides while the line is out or the nodes are shut. Low quality: one shell, half the scan rate.
+
 Casting is one input, and a skilled user casts faster, cheaper and more hidden than a novice (`ComposedHatsu`, `tests/test_hatsu_combat.gd`).
 
 **Inputs**

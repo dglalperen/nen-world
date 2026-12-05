@@ -7,7 +7,8 @@ extends Node
 ## fighter's own bout (start_bout: the bow, the HUD, KnowledgeWatch), and
 ## watches it into a ChallengeStats. When the fighter's bout_ended fires it
 ## writes ChallengeRecords, opens the ChallengeDebrief, and afterwards puts
-## everything back (Tsumugi's own level and spot, the wanderer walks off,
+## everything back (Tsumugi's own level, cap and spot: a board bout never
+## touches her saved training, PartnerProgress; the wanderer walks off,
 ## Oboro is freed, the knowledge book is the shared one again).
 ##
 ## Modifiers:
@@ -113,7 +114,7 @@ func _make_fighter() -> SparringPartner:
 			if t == null or t.in_bout or t.drilling:
 				return null
 			_made = false
-			_saved = {"level": t.level, "home": t.home, "home_yaw": t.home_yaw}
+			_saved = {"level": t.level, "max_level": t.max_level, "home": t.home, "home_yaw": t.home_yaw}
 			t.trains_up = false
 			t.max_level = OpponentTier.Level.MASTER
 			t.set_level(level)
@@ -406,7 +407,8 @@ func _finish() -> void:
 				fighter.queue_free()
 		else:
 			fighter.trains_up = true
-			fighter.max_level = OpponentTier.Level.ADEPT
+			# Her own cap back (Master only if she earned it, PartnerProgress).
+			fighter.max_level = int(_saved.get("max_level", OpponentTier.Level.ADEPT)) as OpponentTier.Level
 			fighter.set_level(int(_saved.get("level", fighter.level)))
 			fighter.home = _saved.get("home", fighter.home)
 			fighter.home_yaw = float(_saved.get("home_yaw", fighter.home_yaw))

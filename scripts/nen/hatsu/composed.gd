@@ -412,6 +412,8 @@ func on_design_changed() -> void:
 	move_index = clampi(move_index, 0, maxi(count - 1, 0))
 	for i in count:
 		_carrier(i)
+	# What a take move (Puppet Line, Sentinel) could take, shown as you aim.
+	TakeHighlight.sync(self)
 
 
 ## Move `index`'s carrier, made if it isn't there yet (null if it can't be).

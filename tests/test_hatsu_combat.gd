@@ -41,6 +41,7 @@ func _initialize() -> void:
 	Dummy = load("res://scripts/combat/training_dummy.gd")
 	Lock = load("res://scripts/combat/lock_on.gd")
 	_test_numbers()
+	_test_take_highlight_rules()
 	await _test_on_body()
 	await _test_set_traps()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
@@ -364,9 +365,109 @@ func _test_on_body() -> void:
 	trap.queue_free()
 	other.queue_free()
 	dummy.queue_free()
+	await _test_take_highlight_live(world, player, nen)
 	nen.apply_design(null, false)
 	world.queue_free()
 	await create_timer(1.0).timeout
+
+
+# --- What Manipulation can take (TakeHighlight) ------------------------------------
+
+## The choice as a pure function: the take's own rules (manipulation.gd's
+## _find_target) and the wider ring that gets the faint skin.
+func _test_take_highlight_rules() -> void:
+	var TH: GDScript = load("res://scripts/hatsu/take_highlight.gd")
+	var found: Array = TH.take_moves([P.make_move("Line", &"puppet_line", [&"impact"]), P.make_move("Watch", &"sentinel", [&"impact"]),
+		P.make_move("Bolt", &"shot", [&"impact"])])
+	_check(found == [0, 1], "take moves: Puppet Line and Sentinel, not a shot (%s)" % str(found))
+	var manip: Node = (load("res://scripts/nen/hatsu/manipulation.gd") as GDScript).new()
+	var tol := float(manip.get(&"aim_tolerance"))
+	_check(is_equal_approx(float(manip.get(&"max_range")), TH.DEFAULT_REACH) and is_equal_approx(tol, TH.DEFAULT_TOLERANCE),
+		"its fallback reach and tolerance are Manipulation's own (%.0f m, %.0f°)" % [TH.DEFAULT_REACH, tol])
+	manip.free()
+	_check(is_equal_approx(TH.allowance(5.0, 3.0), rad_to_deg(atan(0.4 / 5.0)) + 3.0) and is_equal_approx(TH.allowance(0.1, 3.0), TH.allowance(0.5, 3.0)),
+		"the allowance is the take's: apparent size + tolerance, floored at 0.5 m")
+	var origin := Vector3(0, 1.6, 0)
+	var ahead := Vector3(0, 0, -1)
+	var chest := Vector3(0, 1.3, 0)
+	var c := [
+		{"pos": Vector3(0.3, 1.5, -5.0), "frozen": false, "sight": true}, # 0: just off the aim
+		{"pos": Vector3(0.0, 1.6, -4.0), "frozen": false, "sight": true}, # 1: dead on the aim
+		{"pos": Vector3(0.0, 1.6, -12.0), "frozen": false, "sight": true}, # 2: past the reach
+		{"pos": Vector3(0.0, 1.6, -3.0), "frozen": true, "sight": true}, # 3: frozen (held, pinned)
+		{"pos": Vector3(1.34, 1.6, -5.0), "frozen": false, "sight": true}, # 4: ~15° off: near, not takeable
+		{"pos": Vector3(0.0, 1.6, -6.0), "frozen": false, "sight": false}, # 5: behind a wall
+		{"pos": Vector3(5.0, 1.6, -1.0), "frozen": false, "sight": true}, # 6: way off to the side
+	]
+	var r: Dictionary = TH.choose(c, origin, ahead, chest, 10.0, 3.0)
+	_check(int(r.pick) == 1, "a tap takes the body nearest the aim (%d)" % int(r.pick))
+	_check(r.near == [1, 0, 4], "the faint ring: takeable and nearly-aimed bodies, nearest the aim first (%s)" % str(r.near))
+	r = TH.choose(c, origin, ahead, chest, 10.0, 3.0, 0)
+	_check(int(r.pick) == 0 and int(r.near[0]) == 0, "what the aim ray hits directly wins")
+	r = TH.choose(c, origin, ahead, chest, 10.0, 3.0, 3)
+	_check(int(r.pick) == 1 and not 3 in r.near, "a frozen body is never taken, even hit directly")
+	r = TH.choose(c, origin, ahead, chest, 3.5, 3.0)
+	_check(int(r.pick) == -1 and r.near.is_empty(), "a shorter reach (a design's tunable) leaves them all out")
+	r = TH.choose([c[4]], origin, ahead, chest, 10.0, 3.0)
+	_check(int(r.pick) == -1 and r.near == [0], "aimed near but not on: skinned faintly, nothing to take")
+	var many: Array = []
+	for i in 12:
+		many.append({"pos": Vector3(0.05 * i, 1.6, -4.0), "frozen": false, "sight": true})
+	r = TH.choose(many, origin, ahead, chest, 10.0, 3.0)
+	_check(r.near.size() <= TH.MAX_SHOWN and int(r.pick) in r.near, "at most %d skinned, the pick always among them" % TH.MAX_SHOWN)
+
+
+## On the real body: no node without a take move; with one, the crate in the
+## crosshair is the pick and gets the skin; gone again with the move.
+func _test_take_highlight_live(world: Node3D, player: Node3D, nen: Object) -> void:
+	_check(nen.hatsu.get_node_or_null(^"TakeHighlight") == null, "highlight: nothing exists without a take move")
+	nen.apply_design(HatsuDesign.composed("Haru's Strings", [
+		P.make_move("Line", &"puppet_line", [&"impact"]),
+		P.make_move("Bolt", &"shot", [&"impact"]),
+	]), false)
+	await _frames(3)
+	var hl: Node = nen.hatsu.get_node_or_null(^"TakeHighlight")
+	_check(hl != null and hl.get(&"moves") == [0], "highlight: made for the Puppet Line move")
+	var camera := player.get_viewport().get_camera_3d()
+	if camera == null or hl == null:
+		_check(false, "highlight: a camera to aim with")
+		return
+	var centre := player.get_viewport().get_visible_rect().size * 0.5
+	var crate := RigidBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(0.5, 0.5, 0.5)
+	shape.shape = box
+	crate.add_child(shape)
+	var mesh := MeshInstance3D.new()
+	var cube := BoxMesh.new()
+	cube.size = box.size
+	mesh.mesh = cube
+	crate.add_child(mesh)
+	crate.gravity_scale = 0.0
+	world.add_child(crate)
+	var chest: Vector3 = player.global_position + Vector3.UP * 1.3
+	var origin := camera.project_ray_origin(centre)
+	var normal := camera.project_ray_normal(centre)
+	# On the crosshair, a few metres past the chest (within any reach).
+	crate.global_position = origin + normal * (origin.distance_to(chest) + 3.0)
+	for i in 20:
+		await physics_frame
+	_check(hl.get(&"pick") == crate, "highlight: the crate in the crosshair is what a tap would take")
+	var shells := 0
+	for child in mesh.get_children():
+		if child.has_meta(&"take_shell"):
+			shells += 1
+	_check(shells >= 1, "highlight: it wears the aura skin (%d shells)" % shells)
+	nen.apply_design(HatsuDesign.composed("Haru's Hand", [P.make_move("Bolt", &"shot", [&"impact"])]), false)
+	await _frames(3)
+	_check(nen.hatsu.get_node_or_null(^"TakeHighlight") == null and not is_instance_valid(hl), "highlight: gone with the take move")
+	var left := 0
+	for child in mesh.get_children():
+		if child.has_meta(&"take_shell") and not child.is_queued_for_deletion():
+			left += 1
+	_check(left == 0, "highlight: and its skins with it")
+	crate.queue_free()
 
 
 # --- Lying in Wait on a shape that doesn't wait by itself ----------------------------

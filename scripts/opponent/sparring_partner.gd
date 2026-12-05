@@ -23,7 +23,10 @@ extends CharacterBody3D
 ##
 ## Bouts: in free training it waits at its spot holding a standing post; walk
 ## up and press interact to bow in. It yields at low health (steps back,
-## kneels, bows). Trials drive it with begin_drill() / throw().
+## kneels, bows). Trials drive it with begin_drill() / throw(). Each win
+## trains her up a level; her level and a record of your bouts are saved
+## (PartnerProgress, free training and the story apart), and three free
+## wins at Adept earn her real bouts, at Master, from then on.
 ##
 ## Her Hatsu (OpponentHatsu, Raw Silk: Steady gets Spindle Line, Adept also
 ## Cocoon) runs the same carriers the player's composed Hatsu does: for them
@@ -115,12 +118,24 @@ const PLAYER_SPENT := 0.18
 
 @export var level := OpponentTier.Level.NOVICE
 ## The highest level set_level allows. Tsumugi trains up to Adept through
-## wins and never past it; only the challenge board (ChallengeBout) lifts the
-## cap to MASTER for one bout, and puts it back after.
+## wins; past it only two ways: the challenge board (ChallengeBout) lifts the
+## cap to MASTER for one bout and puts it back after, and in free training
+## she earns it for good (PartnerProgress: three Adept wins).
 var max_level := OpponentTier.Level.ADEPT
 ## Off for a challenge-board bout: a win there doesn't train her up (the
 ## board restores her own level afterwards).
 var trains_up := true
+## Her saved training (PartnerProgress: level, record, the earned Master),
+## handed over by the PartnerSpawner before she enters the tree. Null for
+## wanderers, Oboro and tests: then she levels as before, for the session.
+## Kept per mode (free training / the story); bouts with trains_up off (the
+## challenge board) and bouts with anyone but the local player never count.
+var training: PartnerProgress
+## Pins record_mode() (PartnerProgress.FREE / STORY) for tests; "" reads Progress.
+var record_mode_override := ""
+## What `training` made of the bout ending now (PartnerProgress.note_bout), for
+## _on_yielded; {} otherwise.
+var _noted := {}
 ## Seconds a bout lasts (0: no clock). When it runs out the bout ends on points.
 @export var round_seconds := 0.0
 ## Where it waits between bouts, and the way it faces there.
@@ -347,6 +362,11 @@ func _ready() -> void:
 	watch.read_happened.connect(_on_read)
 	TargetRead.ensure(get_tree())
 	set_level(level)
+	if training:
+		_apply_record()
+		var store := get_node_or_null(^"/root/Progress")
+		if store and store.has_signal(&"replaced"):
+			store.connect(&"replaced", _on_progress_replaced)
 	aura_view = OpponentAura.new()
 	aura_view.name = "Aura"
 	add_child(aura_view)
@@ -387,6 +407,50 @@ func set_level(new_level: int) -> void:
 	if aura_view:
 		aura_view.flow = flow
 		aura_view.ren_ceiling = stats.ren_ceiling
+
+
+## Which of her saved records counts now: the story's in the
+## apprenticeship, the free one otherwise (and with no Progress at all).
+func record_mode() -> String:
+	if not record_mode_override.is_empty():
+		return record_mode_override
+	var store := get_node_or_null(^"/root/Progress") if is_inside_tree() else null
+	var data: Variant = store.get(&"data") if store else null
+	if data is NenProgress and not (data as NenProgress).sandbox:
+		return PartnerProgress.STORY
+	return PartnerProgress.FREE
+
+
+## Takes up her saved level for the mode in play (and the Master cap, once
+## earned). Not mid-bout, mid-drill or while the challenge board has her.
+func _apply_record() -> void:
+	if training == null or in_bout or drilling or not trains_up:
+		return
+	var mode := record_mode()
+	max_level = training.max_level_of(mode) as OpponentTier.Level
+	var saved := training.level_of(mode)
+	if saved != level:
+		set_level(saved)
+
+
+## A new apprenticeship or free training started (Progress.replaced): a new
+## apprenticeship's Tsumugi starts over; either way she takes up that mode's level.
+func _on_progress_replaced(data: NenProgress) -> void:
+	if training and data and not data.sandbox:
+		training.reset(PartnerProgress.STORY)
+	_apply_record()
+
+
+## Writes the bout that just ended into her saved record, when it counts
+## (her own bout with the local player, not a board loan). Returns
+## PartnerProgress.note_bout's answer ({} when it doesn't count).
+func _note_bout(outcome: String) -> Dictionary:
+	if training == null or not trains_up:
+		return {}
+	if opponent == null or not is_instance_valid(opponent) or not opponent.is_in_group(&"player"):
+		return {}
+	var noted := training.note_bout(record_mode(), level, outcome)
+	return noted if bool(noted.get("counted", false)) else {}
 
 
 var max_health: float:
@@ -504,7 +568,9 @@ func start_bout(who: Node3D) -> void:
 	await _wait(1.0)
 	if id != _sequence:
 		return
-	barks.say(&"bow_in", true)
+	# Her own Master bouts (earned, not the board's loan) open on their own line.
+	barks.say(&"bow_in_real" if training and trains_up and level == OpponentTier.Level.MASTER \
+		and barks.can_say(&"bow_in_real", true) else &"bow_in", true)
 	if id != _sequence:
 		return
 	_goal.bow = 0.0
@@ -533,6 +599,7 @@ func end_bout(outcome: String) -> void:
 	_connect_opponent(false)
 	_hold_player(false)
 	var card := make_card(outcome)
+	_noted = _note_bout(outcome)
 	watch.end()
 	if outcome != "yielded":
 		phase = Phase.BOWING_OUT
@@ -558,6 +625,7 @@ func end_bout(outcome: String) -> void:
 	hud.show_bout(false)
 	if outcome == "yielded":
 		_on_yielded(card)
+	_noted = {}
 	last_card = card
 	if outcome != "abandoned":
 		hud.show_card(card)
@@ -571,11 +639,24 @@ func end_bout(outcome: String) -> void:
 
 
 ## It gave the bout: Tsumugi trains up a level (and her Hatsu may grow).
+## With saved training, what it noted of this bout (`_noted`, from
+## PartnerProgress.note_bout) decides: up to Adept as always, and on the
+## earned third Adept win she asks for a real bout and goes to Master.
+## Without one, she climbs to Adept for the session.
 func _on_yielded(card: Dictionary) -> void:
-	if level >= OpponentTier.Level.ADEPT or not trains_up:
+	if not trains_up:
 		return
+	var to := level + 1 if level < OpponentTier.Level.ADEPT else level
+	var asked := false
+	if not _noted.is_empty():
+		to = int(_noted.level)
+		asked = bool(_noted.asked)
+	if to == level:
+		return
+	if asked:
+		max_level = OpponentTier.Level.MASTER
 	var before := level
-	set_level(level + 1)
+	set_level(to)
 	health = 1.0 # Climbs back up as it recovers.
 	card["tier"] = [before, level]
 	var learnt: Array[String] = []
@@ -583,7 +664,7 @@ func _on_yielded(card: Dictionary) -> void:
 		if not move_id in OpponentHatsu.ids_for(before):
 			learnt.append(OpponentHatsu.MOVE_IDS[move_id])
 	card["unlocked"] = learnt
-	barks.say(&"tier_up", true)
+	barks.say(&"ask_real" if asked else &"tier_up", true)
 
 
 ## Trials: holds the partner at `spot`, squared up to `who`, in its stance,
@@ -3696,7 +3777,9 @@ func _update_prompt() -> void:
 
 
 func _prompt_text() -> String:
-	return "%s  bow in · %s (%s)" % [Settings.hint(&"interact"), display_name, OpponentTier.NAMES[level]]
+	var text := "%s  bow in · %s (%s)" % [Settings.hint(&"interact"), display_name, OpponentTier.NAMES[level]]
+	var tally := PartnerProgress.summary(training.entry(record_mode())) if training and trains_up else ""
+	return text + ("  ·  " + tally if not tally.is_empty() else "")
 
 
 func _can_offer() -> bool:

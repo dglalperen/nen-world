@@ -76,7 +76,7 @@ Fighting in Nen World is two contests at once: a *physical* one (timing, spacing
 | **Gyo** | Shows In-hidden aura, the opponent's lean, and hidden Hatsu parts |
 | **Shu** | A coated stave hits like steel and holds |
 
-`CombatTips` shows a short first-time tip for each of these the first time it matters (parry, guard break, counter, Ren flare, Ren held, juggle, Ko into a limb, momentum and so on).
+`CombatTips` shows a short first-time tip for each of these the first time it matters (parry, guard break, counter, Ren flare, Ren held, juggle, Ko into a limb, momentum and so on), and for the Hatsu skills: direct casting, the feint, casting under In, Lying in Wait traps, and the read card and Dossier. Tips are never marked seen during autotest runs or unit tests (`Settings.autotest`).
 
 ## Damage model
 
@@ -131,6 +131,7 @@ Nothing lands harder than 7× base.
 - **`OpponentBrain`:** decides only from what she can *see* (the `Seen` struct, including the Ryu read she gets). `OpponentNotebook` remembers how you fight over a bout.
 - **`OpponentTier`:** her reaction time, tell length, feint rate and aura reading all follow from her training. A partner with a quicker Ryu also guards in time more often.
 - **Bouts:** in free training, walk up and interact to bow in. She yields at low health.
+- **She remembers** (`PartnerProgress`, `user://partner.cfg`): her level and a record of bouts, wins, losses and draws, kept apart for free training and the story (a new apprenticeship resets only the story record). Her bow-in prompt shows the tally. In free training, the third win at Adept earns a **Master** bout: she asks for a real one, and her free bouts stay at Master from then on. In the story she stops at Adept. Challenge-board bouts don't count toward her record.
 
 ### Wanderers
 `Wanderer`: Nen users passing through the valley.
@@ -220,7 +221,7 @@ The opponent AI (`OpponentBrain`, `KnowledgeWatch`) keeps its own knowledge of *
 
 ### Master level and the challenge board
 
-**Master** (`OpponentTier.Level.MASTER`) sits above Adept. A Master can only be beaten if you use the whole system. It's reached through the challenge board; Tsumugi's own levelling still stops at Adept.
+**Master** (`OpponentTier.Level.MASTER`) sits above Adept. A Master can only be beaten if you use the whole system. It's reached through the challenge board, or in free training by beating Tsumugi three times at Adept (she then fights at Master).
 
 | | Adept | Master |
 |---|---|---|
