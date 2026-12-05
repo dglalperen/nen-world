@@ -28,14 +28,33 @@ extends RefCounted
 ## - The Ryu split (AuraFlow.set_bias): offence when they turtle or their
 ##   guard is broken, defence when it is low, under their Ren, or when their
 ##   Ko gathers out of its reach (choose_bias).
+##
+## Ren in the fight (round 6, the same mechanics the player has):
+## - Pressed up close (they keep swinging inside FLARE_RANGE), a trained
+##   fighter raises Ren as a flare: the burst shoves them off and breaks their
+##   windup (Action.FLARE, or Reflex.FLARE as their blow starts).
+## - Against a flurry of lights it holds Ren and trades through them (Plan.
+##   armour): light blows don't flinch a body in Ren.
+## - A strong Ren of theirs up close is respected: a novice backs off; a
+##   trained fighter backs off or braces in Ren with the split to defence
+##   (Ken, Ren held evenly), and waits for it to cost them.
+## - Through Gyo it sees a leg or the body run thin and puts a Ko into a kick
+##   there (a Ko-kick, Plan.ko on a kick move).
+## - A turtle that isn't grabbed gets a charged heavy (Plan.charge), whose
+##   full charge breaks any guard short of a Ryu wall.
+## - An opening (broken guard, whiff) is launched (Move.LAUNCH) and juggled
+##   with air blows (Move.AIR) up to profile.juggle_hits while they're up.
 
-enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO, HATSU }
-enum Move { JAB, HEAVY, KICK, FEINT, LOW_KICK, HIGH_KICK, GRAB }
-enum Reflex { NONE, GUARD, SLIP, PARRY, CHECK }
+enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO, HATSU, FLARE }
+enum Move { JAB, HEAVY, KICK, FEINT, LOW_KICK, HIGH_KICK, GRAB, LAUNCH, AIR }
+enum Reflex { NONE, GUARD, SLIP, PARRY, CHECK, FLARE }
 
 const R := AuraFlow.Region
-const MOVE_NAMES := ["jab", "heavy", "kick", "feint", "low kick", "high kick", "grab"]
-const REFLEX_NAMES := ["none", "guard", "slip", "parry", "check"]
+const MOVE_NAMES := ["jab", "heavy", "kick", "feint", "low kick", "high kick", "grab", "launch", "air"]
+const REFLEX_NAMES := ["none", "guard", "slip", "parry", "check", "flare"]
+## A Ren flare reaches this far (m; NenController.FLARE_RADIUS): it is only
+## worth raising with them inside it.
+const FLARE_RANGE := 2.3
 ## Their moves (StrikeMove ids) that land low (a high guard doesn't cover the
 ## legs), that grab (a guard doesn't stop them), that are heavy (better not
 ## to be there), and that commit the body (a whiff is a punishable recovery).
@@ -46,7 +65,7 @@ const THEIR_COMMITTED := [&"heavy", &"uppercut", &"ko", &"roundhouse", &"axe_kic
 	&"dash_strike", &"air_strike", &"air_stomp"]
 ## A guard held this long (s) without throwing anything reads as turtling.
 const TURTLE_TIME := 1.1
-const ACTION_NAMES := ["hold", "circle", "approach", "retreat", "attack", "gyo", "hatsu"]
+const ACTION_NAMES := ["hold", "circle", "approach", "retreat", "attack", "gyo", "hatsu", "flare"]
 const LINE := &"line"
 const COCOON := &"cocoon"
 ## A move for up close (a wanderer's field round the body; Tsumugi has none).
@@ -97,6 +116,8 @@ class Seen:
 	var their_move: StringName = &""
 	## Their Ryu split as read (AuraFlow.read_bias: honest only with Gyo).
 	var bias := 0.0
+	## Off their feet from its own launch (a juggle window), right now.
+	var airborne := false
 
 
 ## Its own state.
@@ -114,6 +135,10 @@ class Own:
 	var since_hatsu := 99.0
 	var bout_time := 99.0
 	var line_range := 8.0
+	## A Ren flare could go off now (off cooldown, the AP for it).
+	var flare_ready := false
+	## Air blows it has landed on their current launch.
+	var juggle := 0
 
 
 class Plan:
@@ -134,6 +159,11 @@ class Plan:
 	var guard := false
 	## The Ryu split to lean into while doing it (-1 defence .. +1 offence).
 	var bias := 0.0
+	## Hold Ren through it (armour against lights; with a defence split it is
+	## the brace against their Ren).
+	var armour := false
+	## The heavy is held as a charged heavy (a long, coiled wind-up).
+	var charge := false
 
 
 var profile: OpponentTier.Profile
@@ -185,6 +215,13 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.action = Action.ATTACK if seen.distance < reach + 1.4 else Action.APPROACH
 		plan.reason = "punish the held"
 		return plan
+	# Launched by it and still up: follow them into the air.
+	if seen.airborne and me.juggle < profile.juggle_hits and seen.distance < profile.reach + 1.3:
+		plan.action = Action.ATTACK
+		plan.move = Move.AIR
+		plan.target = R.TORSO
+		plan.reason = "juggle %d" % (me.juggle + 1)
+		return plan
 	# Their field: don't stand in it.
 	if seen.their_field < 0.8:
 		plan.action = Action.RETREAT
@@ -205,6 +242,14 @@ func _decide(seen: Seen, me: Own) -> Plan:
 	# A strong Ren: respect it.
 	if seen.ren > 0.45:
 		if seen.distance < outside + 0.4:
+			# Trained: brace in Ren with the split to defence (Ken) and give
+			# a little ground, rather than turning to run.
+			if profile.level >= OpponentTier.Level.STEADY and me.reserve > 0.35 \
+					and rng.randf() < 0.25 + 0.4 * profile.bias_skill:
+				plan.action = Action.CIRCLE
+				plan.armour = true
+				plan.reason = "ken vs ren"
+				return plan
 			plan.action = Action.RETREAT
 			plan.reason = "ren pressure"
 			return plan
@@ -221,6 +266,11 @@ func _decide(seen: Seen, me: Own) -> Plan:
 			plan.move = Move.HIGH_KICK
 			plan.target = R.HEAD
 		plan.reason = "guard broken" if seen.guard_broken else "punish whiff"
+		# Launch the open body and follow it up into the air.
+		if profile.juggle_hits > 0 and rng.randf() < profile.launch_chance:
+			plan.move = Move.LAUNCH
+			plan.target = R.HEAD
+			plan.reason = "launch " + plan.reason
 		return plan
 	# Turtling behind a guard: hands go round a guard. Grab it.
 	if seen.turtling and seen.distance < reach + 0.7 and rng.randf() < profile.grab_chance + 0.3 * habit(&"turtles"):
@@ -228,6 +278,20 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.move = Move.GRAB
 		plan.target = R.TORSO
 		plan.reason = "grab the turtle"
+		return plan
+	# ...or wind a charged heavy into it: full charge goes through a guard.
+	if seen.turtling and seen.distance < reach + 1.2 and rng.randf() < profile.charge_chance + 0.2 * habit(&"turtles"):
+		plan.action = Action.ATTACK
+		plan.move = Move.HEAVY
+		plan.charge = true
+		plan.target = R.TORSO
+		plan.reason = "charge the turtle"
+		return plan
+	# Pressed up close: burst Ren out and shove them off.
+	if seen.pressing and me.flare_ready and seen.distance < FLARE_RANGE and seen.ren < 0.45 \
+			and rng.randf() < profile.flare_chance + 0.25 * habit(&"rushes"):
+		plan.action = Action.FLARE
+		plan.reason = "flare off pressure"
 		return plan
 	# Too close: step out (unless it's time to hit).
 	if seen.distance < reach - 0.35:
@@ -282,18 +346,36 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 		plan.move = Move.FEINT
 		plan.reason = "feint"
 		return
+	# Through Gyo a leg or the body reads thin: a Ko into the kick there.
+	if read and me.gyo and profile.uses_ko and me.reserve > 0.5 and plan.target != R.HEAD \
+			and _zone_density(seen.densities, plan.target) < 0.75 * _mean_density(seen.densities) \
+			and rng.randf() < profile.ko_kick_chance:
+		plan.move = Move.KICK if plan.target == R.TORSO else Move.LOW_KICK
+		if plan.move == Move.LOW_KICK and rng.randf() < 0.5:
+			plan.move = Move.KICK
+		plan.ko = true
+		plan.reason = "ko-kick thin %s" % AuraFlow.REGION_NAMES[plan.target]
+		return
+	# Against a flurry of lights: hold Ren and trade through them.
+	if seen.pressing and not seen.strike_heavy and rng.randf() < profile.armour_chance:
+		plan.armour = true
 	match plan.target:
 		R.LEFT_LEG, R.RIGHT_LEG:
 			# The thigh kick, or (trained) a sweep at the shin under the guard.
 			plan.move = Move.LOW_KICK if rng.randf() < profile.high_low * 0.6 else Move.KICK
 		R.TORSO:
 			plan.move = Move.HEAVY if rng.randf() < 0.55 else Move.JAB
+			if profile.juggle_hits > 0 and rng.randf() < profile.launch_chance * 0.35:
+				plan.move = Move.LAUNCH
 		_:
 			plan.move = Move.JAB if rng.randf() < 0.65 else Move.HEAVY
 			# High: a roundhouse to the head now and then (never a novice's).
 			if rng.randf() < profile.kick_share * profile.high_low * 0.5:
 				plan.move = Move.HIGH_KICK
 	plan.ko = plan.move == Move.HEAVY and profile.uses_ko and me.reserve > 0.5 and rng.randf() < 0.35
+	# A heavy into a raised guard is sometimes held as a charged heavy.
+	if plan.move == Move.HEAVY and not plan.ko and seen.guarding and rng.randf() < profile.charge_chance * 0.5:
+		plan.charge = true
 	plan.reason = "read %s" % AuraFlow.REGION_NAMES[plan.target] if read else "guess"
 	_add_combo(plan)
 
@@ -317,7 +399,11 @@ func _add_combo(plan: Plan) -> void:
 		Move.HIGH_KICK:
 			follow.append(Move.LOW_KICK if rng.randf() < profile.high_low else Move.JAB)
 		Move.HEAVY:
+			if plan.charge:
+				return
 			follow.append(Move.KICK if rng.randf() < 0.5 else Move.JAB)
+		Move.LAUNCH:
+			return # The juggle follows on its own (Seen.airborne).
 		_:
 			return
 	if profile.level >= OpponentTier.Level.ADEPT and follow[0] == Move.JAB and rng.randf() < 0.45:
@@ -392,6 +478,15 @@ static func _thinnest(seen: Seen, zones: Array) -> int:
 	return best
 
 
+static func _mean_density(densities: Dictionary) -> float:
+	if densities.is_empty():
+		return 1.0
+	var total := 0.0
+	for zone: int in densities:
+		total += float(densities[zone])
+	return total / densities.size()
+
+
 static func _zone_density(densities: Dictionary, zone: int) -> float:
 	if zone == R.LEFT_LEG or zone == R.RIGHT_LEG:
 		return minf(densities.get(R.LEFT_LEG, 1.0), densities.get(R.RIGHT_LEG, 1.0))
@@ -404,12 +499,17 @@ static func _zone_density(densities: Dictionary, zone: int) -> float:
 ## a low kick checked on the shin or stepped back from, a light or a heavy
 ## parried by a skilled fighter (a heavy less often: more to read, more to
 ## lose), a heavy otherwise better slipped.
-func reflex(seen: Seen, in_reach: bool, guard_ready := true) -> Reflex:
+func reflex(seen: Seen, in_reach: bool, guard_ready := true, flare_ready := false) -> Reflex:
 	if not in_reach:
 		return Reflex.NONE
 	if rng.randf() > profile.guard_chance:
 		return Reflex.NONE
 	var move := seen.their_move
+	# Pressed with blow after blow, a trained fighter bursts Ren out as the
+	# next one starts: the flare breaks the windup and shoves them off.
+	if flare_ready and seen.pressing and seen.distance < FLARE_RANGE and not (move in THEIR_GRABS) \
+			and rng.randf() < profile.flare_chance * 0.6:
+		return Reflex.FLARE
 	if move in THEIR_GRABS:
 		return Reflex.SLIP if rng.randf() < 0.3 + 0.5 * profile.read_chance else Reflex.NONE
 	if move in THEIR_LOW:
@@ -452,7 +552,7 @@ func choose_bias(seen: Seen, me: Own, plan: Plan = null) -> float:
 	elif seen.guard_broken or seen.turtling or seen.exhausted:
 		want = 0.65
 	elif seen.ren > 0.45:
-		want = -0.45
+		want = -0.45 if plan == null or not plan.armour else -0.7
 	elif attacking:
 		want += 0.35 if plan.move != Move.FEINT else 0.0
 	elif plan != null and plan.action == Action.RETREAT:

@@ -34,6 +34,39 @@ const RISE_KEYS := [
 	[0.64, 14.0, 50.0, -10.0, 84.0, 135.0, 14.0, 20.0, 12.0],
 	[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
 ]
+## Kip-up (a skilled fighter's get-up, ProceduralPose.rise_style 1), same
+## channels as RISE_KEYS: rock back onto the shoulders with the knees to the
+## chest and the hands by the ears, whip the legs out and spring up off the
+## shoulders, land in a deep squat, stand into the guard.
+const KIP_KEYS := [
+	[0.0, -84.0, 13.0, -38.0, 32.0, 42.0, 0.0, 30.0, 70.0],
+	[0.3, -112.0, 16.0, -36.0, 112.0, 125.0, 26.0, 150.0, 28.0],
+	[0.5, -58.0, 42.0, -22.0, 30.0, 24.0, -6.0, 150.0, 20.0],
+	[0.72, 4.0, -44.0, -6.0, 74.0, 122.0, 16.0, 40.0, 22.0],
+	[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+]
+## Back roll from lying onto the feet (tech on landing, and the roll-away
+## get-up, rise_style 2): over the shoulders, tucked tight, hands pushing by
+## the ears, landing crouched in guard. Pitch runs on to -360 (a full turn
+## back), which is the standing orientation again.
+const BACK_ROLL_KEYS := [
+	[0.0, -84.0, 13.0, -38.0, 32.0, 42.0, 0.0, 30.0, 70.0],
+	[0.25, -150.0, 22.0, -30.0, 98.0, 128.0, 26.0, 140.0, 22.0],
+	[0.5, -250.0, 30.0, -16.0, 104.0, 130.0, 20.0, 70.0, 24.0],
+	[0.74, -342.0, -38.0, -4.0, 68.0, 118.0, 10.0, 30.0, 26.0],
+	[1.0, -360.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+]
+## Wall splat: slammed flat against the wall (arched, head snapped back, arms
+## flung up and out), held a beat, slid down into a slump with the head bowed,
+## then pushed off back up.
+const SPLAT_KEYS := [
+	[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+	[0.08, -9.0, 0.0, -9.0, 4.0, 8.0, -14.0, 55.0, 70.0],
+	[0.2, -7.0, -2.0, -9.0, 8.0, 14.0, -10.0, 42.0, 74.0],
+	[0.55, -3.0, -46.0, -11.0, 80.0, 118.0, 24.0, 8.0, 36.0],
+	[0.76, 5.0, -40.0, -4.0, 70.0, 110.0, 16.0, 22.0, 20.0],
+	[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+]
 ## Hips height (cm above the soles) while tucked in a roll.
 const ROLL_HEIGHT := 44.0
 
@@ -41,6 +74,24 @@ const ROLL_HEIGHT := 44.0
 ## How much a roll or a knockdown owns the body (0..1): fighting stances and
 ## arm goals fade out under it, leg IK lets go.
 static func takeover(roll_: float, fall: float, rise: float) -> float:
+	return takeover_all(roll_, fall, rise)
+
+
+## takeover() plus the round-6 whole-body reactions: a launched tumble, the
+## tech roll after it, and a wall splat (its slump owns the arms; the
+## impact and the push-off share them with the guard).
+static func takeover_all(roll_: float, fall: float, rise: float, tumble_ := 0.0, tech := 0.0, splat := 0.0) -> float:
+	var t := 0.0
+	if tumble_ > 0.001:
+		t = _smooth(tumble_ / 0.06)
+	if tech > 0.001 and tech < 0.999:
+		t = maxf(t, 1.0 - _smooth((tech - 0.8) / 0.2))
+	if splat > 0.001 and splat < 0.999:
+		t = maxf(t, _smooth(splat / 0.05) * (1.0 - _smooth((splat - 0.8) / 0.2)))
+	return maxf(t, _takeover_base(roll_, fall, rise))
+
+
+static func _takeover_base(roll_: float, fall: float, rise: float) -> float:
 	var r := 0.0
 	if roll_ > 0.001 and roll_ < 0.999:
 		r = _smooth(roll_ / 0.08) * (1.0 - _smooth((roll_ - 0.86) / 0.14))
@@ -162,11 +213,20 @@ static func roll(pose: ProceduralPose, progress: float) -> void:
 
 
 ## Knocked down (`fall` 0..1) and getting up (`rise` 0..1, once lying).
-static func knockdown(pose: ProceduralPose, fall: float, rise: float) -> void:
+## `style` picks the get-up: 0 sit up and stand, 1 kip-up, 2 roll-away.
+static func knockdown(pose: ProceduralPose, fall: float, rise: float, style := 0) -> void:
 	if fall < 0.001:
 		return
 	var hh := pose.hips_height
-	var k: Array = sample_knockdown(fall, rise, hh)
+	var k: Array = sample_knockdown(fall, rise, hh, style)
+	apply_body_keys(pose, k, clampf(fall * (1.0 - rise), 0.0, 1.0))
+
+
+## Writes one sample of a whole-body key track ([pitch, hips height, fore-aft,
+## thigh, knee, curl, arms up, arms out]) into the pose. `chin` tucks the
+## head while lying (protecting it).
+static func apply_body_keys(pose: ProceduralPose, k: Array, chin: float) -> void:
+	var hh := pose.hips_height
 	var height: float = minf(k[1], hh)
 	pose.add_rotation("Hips", Vector3.RIGHT, k[0])
 	pose.add_hip_shift(Vector3(0.0, height - hh, k[2]))
@@ -175,13 +235,14 @@ static func knockdown(pose: ProceduralPose, fall: float, rise: float) -> void:
 	pose.add_leg_bend(1, k[3] * 0.8, k[4] * 0.75, -k[3] * 0.3)
 	for bone: String in ["Spine", "Spine1", "Spine2"]:
 		pose.add_rotation(bone, Vector3.RIGHT, k[5] / 3.0)
-	pose.add_rotation("Neck", Vector3.RIGHT, k[5] * 0.5 + 8.0 * clampf(fall * (1.0 - rise), 0.0, 1.0))
+	pose.add_rotation("Neck", Vector3.RIGHT, k[5] * 0.5 + 8.0 * chin)
 	pose.add_rotation("LeftArm", Vector3.RIGHT, -k[6])
 	pose.add_rotation("RightArm", Vector3.RIGHT, -k[6] * 0.85)
 	pose.add_rotation("LeftArm", Vector3.BACK, k[7])
 	pose.add_rotation("RightArm", Vector3.BACK, -k[7] * 0.9)
-	pose.add_rotation("LeftForeArm", Vector3.RIGHT, -20.0 * clampf(fall, 0.0, 1.0))
-	pose.add_rotation("RightForeArm", Vector3.RIGHT, -25.0 * clampf(fall, 0.0, 1.0))
+	var bent := clampf(absf(k[0]) / 40.0 + absf(k[3]) / 60.0, 0.0, 1.0)
+	pose.add_rotation("LeftForeArm", Vector3.RIGHT, -20.0 * bent)
+	pose.add_rotation("RightForeArm", Vector3.RIGHT, -25.0 * bent)
 
 
 ## Parried: the striking arm flung up and out past the head, the chest
@@ -255,12 +316,116 @@ static func buckle(pose: ProceduralPose, side: int, amount: float) -> void:
 	pose.add_crouch(a * 0.18)
 
 
+## Launched (juggled) at `progress` 0..1 of the air arc: tipped back off the
+## blow, tumbling head over heels with the limbs loose, ending on the back in
+## the knockdown's lying pose (a writer then sets fall = 1, or runs `tech`).
+## The turn is centred on the chest, not the hips, so it reads as a body
+## spinning in the air rather than swinging round its seat.
+static func tumble(pose: ProceduralPose, progress: float) -> void:
+	if progress <= 0.001:
+		return
+	var k := sample_tumble(progress, pose.hips_height)
+	apply_body_keys(pose, k, 0.0)
+	var a := deg_to_rad(float(k[0]))
+	var centre := 22.0 * (1.0 - _smooth((progress - 0.75) / 0.25))
+	pose.add_hip_shift(Vector3(0.0, centre - centre * cos(a), -centre * sin(a)))
+
+
+## [pitch, hips height, fore-aft, thigh, knee, curl, arms up, arms out] of a
+## launched body at `progress` (pure, unit-tested): a turn and a half back
+## (-444 deg ends at the lying -84), the limbs loose and the hips up in the
+## air until the last fifth, then set down on the back as in FALL_KEYS.
+static func sample_tumble(progress: float, hips_height := 100.0) -> Array:
+	var p := clampf(progress, 0.0, 1.0)
+	var e := p - sin(TAU * p) / TAU * 0.4
+	var lying: Array = _sample(FALL_KEYS, 1.0, hips_height)
+	var loose := sin(PI * p)
+	var air := [0.0, hips_height, -6.0 * loose, 30.0 + 40.0 * loose, 40.0 + 50.0 * absf(sin(PI * p * 2.0 + 0.6)),
+		-10.0 + 30.0 * sin(PI * minf(p * 1.4, 1.0)), 40.0 + 40.0 * loose, 50.0 + 25.0 * loose]
+	var down := _smooth((p - 0.8) / 0.2)
+	var out := []
+	for j in air.size():
+		out.append(lerpf(air[j], lying[j], down))
+	out[0] = -444.0 * e
+	return out
+
+
+## Tech on landing (`progress` 0..1): a back roll from the lying pose up onto
+## the feet into a crouched guard. Also the roll-away get-up.
+static func tech_roll(pose: ProceduralPose, progress: float) -> void:
+	if progress <= 0.001 or progress >= 0.999:
+		return
+	apply_body_keys(pose, _sample(BACK_ROLL_KEYS, progress, pose.hips_height), 0.0)
+
+
+## Wall splat at `progress` 0..1 (see SPLAT_KEYS).
+static func wall_splat(pose: ProceduralPose, progress: float) -> void:
+	if progress <= 0.001 or progress >= 0.999:
+		return
+	var k := sample_splat(progress, pose.hips_height)
+	apply_body_keys(pose, k, 0.0)
+	# The head snaps back on the impact and rolls forward in the slump.
+	var snap := sin(PI * clampf(progress / 0.2, 0.0, 1.0))
+	pose.add_rotation("Head", Vector3.RIGHT, -12.0 * snap + 14.0 * _smooth((progress - 0.3) / 0.25) * (1.0 - _smooth((progress - 0.7) / 0.2)))
+
+
+static func sample_splat(progress: float, hips_height := 100.0) -> Array:
+	return _sample(SPLAT_KEYS, clampf(progress, 0.0, 1.0), hips_height)
+
+
+## Stagger steps after a hard blow (`progress` 0..1 of ~0.55 s, `dir` the
+## push in the body's frame: x left, y forward; `amp` 0..1.5). The hips are
+## knocked along the push and the torso lags behind them, then two quick
+## catching steps: the leg on the side the body is falling toward goes first.
+static func stagger(pose: ProceduralPose, progress: float, dir: Vector2, amp: float) -> void:
+	if progress <= 0.001 or progress >= 0.999 or amp < 0.01:
+		return
+	var knock := sin(PI * clampf(progress / 0.75, 0.0, 1.0)) * amp
+	pose.add_hip_shift(Vector3(dir.x, -0.25 * absf(knock) * 4.0, dir.y) * 9.0 * knock)
+	pose.add_crouch(10.0 * knock)
+	# The torso is left behind by the hips (whiplash), the head more so.
+	pose.add_rotation("Spine", Vector3.RIGHT, 9.0 * dir.y * knock)
+	pose.add_rotation("Spine1", Vector3.RIGHT, 7.0 * dir.y * knock)
+	pose.add_rotation("Spine", Vector3.BACK, 8.0 * dir.x * knock)
+	pose.add_rotation("Neck", Vector3.RIGHT, 6.0 * dir.y * knock)
+	# Arms come out a little to catch the balance.
+	pose.add_rotation("LeftArm", Vector3.BACK, 14.0 * knock)
+	pose.add_rotation("RightArm", Vector3.BACK, -14.0 * knock)
+	# Steps: pushed back, the rear (right) foot catches first; pushed to the
+	# left, the left foot does.
+	var first := 1 if dir.y < 0.0 else 0
+	if absf(dir.x) > absf(dir.y):
+		first = 0 if dir.x > 0.0 else 1
+	var s1 := sin(PI * clampf((progress - 0.04) / 0.34, 0.0, 1.0)) * amp
+	var s2 := sin(PI * clampf((progress - 0.34) / 0.32, 0.0, 1.0)) * amp * 0.7
+	pose.add_leg_bend(first, 26.0 * s1, 48.0 * s1, -12.0 * s1)
+	pose.add_leg_bend(1 - first, 20.0 * s2, 38.0 * s2, -10.0 * s2)
+
+
+## In the air while striking (a juggle follow-up): the knees tuck under, the
+## leg that isn't kicking (`skip`, -1 = none) folded beneath the body.
+static func air_tuck(pose: ProceduralPose, w: float, skip := -1) -> void:
+	if w < 0.001:
+		return
+	for side in 2:
+		if side == skip:
+			continue
+		var s := 1.0 if side == 0 else 0.8
+		pose.add_leg_bend(side, 46.0 * w * s, 92.0 * w * s, -18.0 * w)
+	pose.add_rotation("Spine", Vector3.RIGHT, 6.0 * w)
+
+
 ## [pitch, hips height (cm), fore-aft, thigh, knee, curl, arms up, arms out]
 ## at a point of the knockdown, for a body whose hips stand `hips_height`
 ## above its soles. Pure, unit-tested.
-static func sample_knockdown(fall: float, rise: float, hips_height := 100.0) -> Array:
+static func sample_knockdown(fall: float, rise: float, hips_height := 100.0, style := 0) -> Array:
 	if rise > 0.0:
-		return _sample(RISE_KEYS, clampf(rise, 0.0, 1.0), hips_height)
+		var keys: Array = RISE_KEYS
+		if style == 1:
+			keys = KIP_KEYS
+		elif style == 2:
+			keys = BACK_ROLL_KEYS
+		return _sample(keys, clampf(rise, 0.0, 1.0), hips_height)
 	return _sample(FALL_KEYS, clampf(fall, 0.0, 1.0), hips_height)
 
 

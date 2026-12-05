@@ -1,6 +1,7 @@
 extends CanvasLayer
-## Pause menu with settings: Controls (rebinding per device), Camera, Display
-## and Interface. Opened with the `menu` action (Esc / Start); pauses the game.
+## Pause menu with settings: Layout (the whole control layout drawn for the
+## device in use, ControlsOverview), Controls (rebinding per device), Camera,
+## Audio, Display, Interface and Multiplayer. Opened with the `menu` action (Esc / Start); pauses the game.
 ## Built in code so its look stays in one place (see _make_theme).
 ##
 ## Rebinding: pick a slot, then press the new input. Esc cancels, Backspace or
@@ -22,30 +23,48 @@ const BACKDROP_SHADER := preload("res://shaders/menu_backdrop.gdshader")
 
 ## The menu's action list: [group, [[action, label], ...]]. Actions registered
 ## in code but missing here still appear, under "Other".
+## Inputs that are shared or combined say so: an action with no input of its
+## own still works through the one named in its label.
 const CATALOG := [
 	["Movement", [
 		["move_forward", "Move forward"], ["move_back", "Move back"], ["move_left", "Move left"],
-		["move_right", "Move right"], ["jump", "Jump"], ["sprint", "Sprint"], ["walk", "Walk"]]],
+		["move_right", "Move right"], ["jump", "Jump"],
+		["dodge", "Step (tap) · sprint (hold)"], ["sprint", "Sprint, own key (optional)"], ["walk", "Walk"]]],
 	["Camera", [
 		["look_up", "Look up"], ["look_down", "Look down"], ["look_left", "Look left"], ["look_right", "Look right"]]],
-	["Combat", [["attack", "Strike"], ["heavy_attack", "Heavy strike (also guard + strike)"],
-		["kick", "Kick (guard + kick: axe kick; in the air: stomp)"], ["grab", "Grab and throw (also strike + kick together)"],
-		["guard", "Guard (hold; raise it just before a blow to parry)"],
-		["dodge", "Aura step / air dash (also guard + jump)"], ["lock_on", "Lock on / let go"]]],
+	["Combat", [["attack", "Strike"], ["heavy_attack", "Heavy strike (or guard + strike)"],
+		["kick", "Kick (guard + kick: axe kick)"], ["grab", "Grab (default: strike + kick)"],
+		["guard", "Guard / parry (hold)"], ["lock_on", "Lock on / let go"], ["throw", "Throw held object"]]],
 	["Nen", [
-		["ren", "Ren (hold)"], ["zetsu", "Zetsu"], ["ten_toggle", "Hold / release Ten"], ["gyo", "Gyo"],
-		["en", "En (hold)"], ["ko", "Ko (hold)"], ["ken", "Ken (also guard + Ren)"],
-		["in", "In (also guard + Zetsu)"], ["shu", "Shu (also guard + Ten)"],
-		["throw", "Throw held object (also guard + strike)"],
-		["ryu_bias_up", "Ryu toward offence (with guard held)"], ["ryu_bias_down", "Ryu toward defence (with guard held)"]]],
+		["ren", "Ren (hold)"], ["zetsu", "Zetsu (pad: hold interact)"], ["ten_toggle", "Hold / release Ten"],
+		["gyo", "Gyo"], ["en", "En (hold)"], ["ko", "Ko (hold, then strike)"],
+		["ken", "Ken (default: guard + Ren)"], ["in", "In (default: guard + Zetsu)"],
+		["shu", "Shu (default: guard + Ten)"],
+		["ryu_bias_up", "Ryu toward offence (guard held)"], ["ryu_bias_down", "Ryu toward defence (guard held)"]]],
 	["Hatsu", [["hatsu", "Use Hatsu"], ["nen_type_cycle", "Change type (debug)"]]],
-	["System", [["interact", "Talk / interact"], ["journal", "Training journal"], ["menu", "Pause menu"],
-		["hints_toggle", "Show / hide the full control list"]]],
+	["System", [["interact", "Talk / interact / pick up"], ["journal", "Training journal"], ["menu", "Pause menu"],
+		["hints_toggle", "Full control list on / off"]]],
 ]
+## Help-strip lines for bindings whose input is shared or combined.
+const BINDING_HELP := {
+	"dodge": "Tap to aura step where you're moving (no direction: a backstep; in the air: a dash). Hold to sprint.",
+	"sprint": "Sprinting is the step key held. Bind a key here only if you want sprint on a key of its own.",
+	"grab": "By default strike and kick pressed together grab. A key here grabs on its own.",
+	"zetsu": "On a controller, hold interact (d-pad right) to close your nodes; with guard held it is In.",
+	"ken": "By default guard and Ren held together. A key here raises Ken on its own.",
+	"in": "By default guard + Zetsu. A key here draws In on its own.",
+	"shu": "By default guard + Ten. A key here coats a held object on its own.",
+	"ko": "Hold to gather aura into one point; strike, kick or heavy releases it into that limb.",
+	"heavy_attack": "A slower blow that breaks guards. Guard + strike throws one too.",
+	"kick": "Kicks chain after strikes (roundhouse). Guard + kick: axe kick. In the air: stomp.",
+	"ryu_bias_up": "With guard held, the wheel (or d-pad up on a controller) shifts aura toward offence.",
+	"ryu_bias_down": "With guard held, the wheel (or d-pad down on a controller) shifts aura toward defence.",
+}
 
-const PAGES := ["Controls", "Camera", "Audio", "Display", "Interface", "Multiplayer"]
+const PAGES := ["Layout", "Controls", "Camera", "Audio", "Display", "Interface", "Multiplayer"]
 ## Shown in the help strip when no row is under the mouse or focus.
 const PAGE_HELP := [
+	"Shows the device you last touched: move the mouse or press a controller button to switch. Change any input on the Controls page.",
 	"Each action has two slots per device. Pick one with the mouse or the controller, then press the new input. A rebound action shows in light blue; Reset puts it back.",
 	"Point at a setting (or move to it with the controller) to see what it does.",
 	"Point at a setting (or move to it with the controller) to see what it does.",
@@ -67,6 +86,8 @@ var _panel: PanelContainer
 var _nav_buttons: Array[Button] = []
 var _pages: Array[Control] = []
 var _controls_list: VBoxContainer
+## The Layout page's drawing.
+var _overview: ControlsOverview
 var _device_buttons: Array[Button] = []
 var _notice: Label
 ## The strip at the foot of the content: what the focused setting does.
@@ -145,6 +166,8 @@ func open() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	get_tree().paused = true
 	_set_visible(true)
+	# The bindings list opens on the device in use, like the Layout picture.
+	_device = Settings.active_device
 	_refresh_controls()
 	if _net_panel:
 		_net_panel.refresh()
@@ -233,7 +256,7 @@ func _build() -> void:
 	_help.add_theme_font_size_override("font_size", 14)
 	_help.add_theme_color_override("font_color", COLOR_DIM)
 	column.add_child(_help)
-	_pages = [_build_controls_page(), _build_camera_page(), _build_audio_page(), _build_display_page(), _build_interface_page(),
+	_pages = [_build_layout_page(), _build_controls_page(), _build_camera_page(), _build_audio_page(), _build_display_page(), _build_interface_page(),
 		_build_multiplayer_page()]
 	for page in _pages:
 		page.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -292,6 +315,18 @@ func _build_nav() -> Control:
 	quit.pressed.connect(func() -> void: Settings.save_settings(); get_tree().quit())
 	column.add_child(quit)
 	return margin
+
+
+## The control layout as a picture (ControlsOverview), for the device in use.
+func _build_layout_page() -> Control:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 12)
+	page.add_child(_page_title("Layout", "Every combat and Nen input at a glance."))
+	_overview = ControlsOverview.new()
+	_overview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_overview.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(_overview)
+	return page
 
 
 func _build_controls_page() -> Control:
@@ -520,8 +555,16 @@ func _binding_row(action: StringName, label_text: String) -> Control:
 	var label := Label.new()
 	label.text = label_text
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# A long label shortens with an ellipsis instead of widening the page.
+	label.clip_text = true
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
 	label.add_theme_color_override("font_color", COLOR_TEXT if Settings.is_default(action) else COLOR_AURA)
 	row.add_child(label)
+	var help: String = BINDING_HELP.get(String(action), "")
+	if not help.is_empty():
+		label.mouse_entered.connect(_set_help.bind(help))
+		label.mouse_exited.connect(_set_help.bind(""))
 	var events := Settings.events_for(action, _device)
 	for slot in Settings.SLOTS:
 		var button := Button.new()
@@ -533,6 +576,11 @@ func _binding_row(action: StringName, label_text: String) -> Control:
 			button.text = "—"
 			button.add_theme_color_override("font_color", Color(COLOR_DIM, 0.6))
 		button.pressed.connect(_begin_capture.bind(action, slot, label_text))
+		if not help.is_empty():
+			button.focus_entered.connect(_set_help.bind(help))
+			button.focus_exited.connect(_set_help.bind(""))
+			button.mouse_entered.connect(_set_help.bind(help))
+			button.mouse_exited.connect(_set_help.bind(""))
 		row.add_child(button)
 	var reset := Button.new()
 	reset.text = "Reset"

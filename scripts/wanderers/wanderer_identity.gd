@@ -444,17 +444,25 @@ static func season(p: OpponentTier.Profile, id: WandererIdentity, for_level: int
 			p.parry_chance = minf(0.6, p.parry_chance + 0.1)
 			p.punish_chance = minf(0.95, p.punish_chance + 0.15)
 			p.bias_lean = -0.2
+			# Ren as a shield: holds it through lights, flares when crowded.
+			p.armour_chance = minf(0.7, p.armour_chance + 0.15)
+			p.flare_chance = minf(0.7, p.flare_chance + 0.1)
 		Temper.PROUD:
 			# Pressure: strings, high kicks, offence.
 			p.combo_chance = minf(0.8, p.combo_chance + 0.12)
 			p.feint_chance += 0.04
 			p.high_low = minf(0.9, p.high_low + 0.15)
 			p.bias_lean = 0.2
+			# Shows off: charged heavies, launches and long juggles.
+			p.charge_chance = minf(0.7, p.charge_chance + 0.15)
+			p.launch_chance = minf(0.8, p.launch_chance + 0.15)
 		Temper.CURIOUS:
 			# Tries things: feints to bait, mixes high and low.
 			p.read_chance = minf(0.98, p.read_chance + 0.1)
 			p.bait_chance = minf(0.8, p.bait_chance + 0.2)
 			p.high_low = minf(0.9, p.high_low + 0.2)
+			# Reads and exploits: Ko-kicks where Gyo shows them thin.
+			p.ko_kick_chance = minf(0.8, p.ko_kick_chance + 0.2)
 		Temper.GRUFF:
 			# A wrestler: grabs, kicks, leans forward.
 			p.speed *= 1.08
@@ -462,10 +470,17 @@ static func season(p: OpponentTier.Profile, id: WandererIdentity, for_level: int
 			p.grab_chance = minf(0.8, p.grab_chance + 0.25)
 			p.kick_share = minf(0.7, p.kick_share + 0.15)
 			p.bias_lean = 0.3
+			# Bulls through: holds Ren and walks through lights, charges.
+			p.armour_chance = minf(0.8, p.armour_chance + 0.25)
+			p.charge_chance = minf(0.7, p.charge_chance + 0.2)
 		Temper.PLAYFUL:
 			p.feint_chance += 0.08
 			p.broken_rhythm = minf(0.6, p.broken_rhythm + 0.1)
 			p.bait_chance = minf(0.8, p.bait_chance + 0.25)
+			# Loves the air game: launches, juggles, kips up.
+			p.launch_chance = minf(0.8, p.launch_chance + 0.2)
+			p.juggle_hits = maxi(p.juggle_hits, 1) if for_level >= L.STEADY else p.juggle_hits
+			p.kip_up = minf(0.9, p.kip_up + 0.3)
 		Temper.WEARY:
 			# Economical: kicks less, guards and breaks grabs, leans to defence.
 			p.speed *= 0.9
@@ -473,6 +488,10 @@ static func season(p: OpponentTier.Profile, id: WandererIdentity, for_level: int
 			p.kick_share *= 0.6
 			p.grab_break = minf(0.8, p.grab_break + 0.15)
 			p.bias_lean = -0.3
+			# Spends nothing it needn't: rarely flares, never kips up.
+			p.flare_chance *= 0.5
+			p.kip_up = 0.0
+			p.roll_away = minf(0.8, p.roll_away + 0.3)
 	if for_level == L.NOVICE:
 		p.hatsu_chance = 0.12
 		p.hatsu_gap = 9.0

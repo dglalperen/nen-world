@@ -19,6 +19,11 @@ extends CharacterBody3D
 ## it. While it is held the technique moves the body itself, and can ask for a
 ## lean and a model offset (set_body_pose) so the body lies close to the
 ## surface. Aiming techniques turn the body with `aim_yaw`.
+##
+## Shared inputs read here (InputSetup's layout): the step key (tap = step,
+## hold = sprint) in PlayerMoves.read_step_key, and on a pad the interact
+## button, which also carries Zetsu: held ZETSU_HOLD it closes the nodes,
+## with guard held it is In at once (guard + Zetsu, read by NenController).
 
 signal jumped
 signal landed(impact_speed: float)
@@ -27,6 +32,9 @@ const STEP_PROBE_CLEARANCE := 0.05
 const STEP_LIFT_MARGIN := 0.01
 ## CharacterBody3D's default; a technique holding locomotion may lower it.
 const DEFAULT_WALL_MIN_SLIDE_ANGLE := 0.2617994 # 15 degrees
+## Interact held this long (s) on a pad closes the nodes (Zetsu). Longer than
+## the step key's tap: a talk or pick-up press must never also Zetsu.
+const ZETSU_HOLD := 0.35
 
 @export_group("Ground")
 @export var walk_speed := 1.67
@@ -114,6 +122,10 @@ var aim_yaw := NAN
 ## locomotion; its RemotePlayer child writes body, pose and aura each tick.
 ## It joins "remote_player" and "nen_user" instead of "player".
 var remote := false
+## The pad's interact button as Zetsu (see the class notes).
+var _context_key := PlayerMoves.TapHold.new(ZETSU_HOLD)
+## Physics frames until the Zetsu press sent for the context key is let go.
+var _zetsu_pulse := 0
 
 
 ## Jump height after aura enhancement. Timing stays fixed, so a stronger
@@ -246,6 +258,13 @@ func on_parried(by: Node3D) -> void:
 		combat.on_parried(by)
 
 
+## Another fighter's Ren flare reached this player (PlayerCombat shoves and
+## breaks the windup).
+func on_ren_flare(from: Node3D, strength: float) -> void:
+	if combat:
+		combat.on_ren_flare(from, strength)
+
+
 ## Converts stick/WASD input into a world-space direction on the ground plane.
 func camera_relative(input: Vector2) -> Vector3:
 	return camera_rig.get_planar_basis() * Vector3(input.x, 0.0, input.y)
@@ -278,7 +297,7 @@ func foot_ik_weight() -> float:
 	if pose == null:
 		return 0.0
 	# A kicking leg is posed in the air: the ground fit lets go while it kicks.
-	return (1.0 - maxf(ReactionPoses.takeover(pose.roll, pose.fall, pose.rise), pose.air_dash)) * (1.0 - pose.kick_weight)
+	return (1.0 - maxf(ReactionPoses.takeover(pose.roll, pose.fall, pose.rise), pose.air_dash)) * (1.0 - (pose.ground_release() if pose.has_method(&"ground_release") else pose.kick_weight))
 
 
 ## Shifts the model vertically by `dy`; it eases back to the body. Hides snaps.
@@ -363,12 +382,59 @@ func _update_pose() -> void:
 
 
 func _read_input() -> void:
+	moves.read_step_key()
+	_read_context_key()
 	move_input = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	if Input.is_action_just_pressed("jump"):
 		_jump_buffer_timer = jump_buffer_time
 	if Input.is_action_just_released("jump") and _jump_rising and velocity.y > 0.0:
 		velocity.y *= jump_cut
 		_jump_rising = false
+
+
+## On a pad with no Zetsu button of its own, interact doubles as Zetsu: a
+## press still talks or picks up (every prompt reads interact on the press),
+## a hold of ZETSU_HOLD closes the nodes, and with guard held the press is
+## Zetsu at once so guard + it gives In.
+func _read_context_key() -> void:
+	if _zetsu_pulse > 0:
+		_zetsu_pulse -= 1
+		if _zetsu_pulse == 0:
+			_send_action(&"zetsu", false)
+	var pad := Settings.active_device == Settings.Device.CONTROLLER \
+		and Settings.events_for(&"zetsu", Settings.Device.CONTROLLER).is_empty()
+	var down := pad and Input.is_action_pressed(&"interact")
+	match _context_key.update(down, Time.get_ticks_usec() / 1e6):
+		PlayerMoves.TapHold.PRESS:
+			if Input.is_action_pressed(&"guard") and _zetsu_free():
+				_context_key.consume()
+				_pulse_zetsu()
+		PlayerMoves.TapHold.HOLD:
+			if not _context_key.used and _zetsu_free():
+				_pulse_zetsu()
+
+
+## Not while the story holds the body (dialogue) or a training spot does
+## (their own holds use interact). Lessons that read Zetsu themselves (the
+## controller's input off) still get it: they poll the same action.
+func _zetsu_free() -> bool:
+	return not _movement_override.is_valid() and not ledge.is_busy()
+
+
+## One Zetsu press, sent as an input event so it reads exactly like a real
+## button (just-pressed for one physics frame), let go two frames later.
+func _pulse_zetsu() -> void:
+	if _zetsu_pulse > 0:
+		return
+	_send_action(&"zetsu", true)
+	_zetsu_pulse = 2
+
+
+func _send_action(action: StringName, pressed: bool) -> void:
+	var event := InputEventAction.new()
+	event.action = action
+	event.pressed = pressed
+	Input.parse_input_event(event)
 
 
 func _tick_timers(delta: float) -> void:

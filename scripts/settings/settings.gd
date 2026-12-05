@@ -8,6 +8,12 @@ extends Node
 ## player changed are written to disk.
 ##
 ## Autotest runs ignore the saved file, so scripted playtests stay reproducible.
+##
+## Layouts: the file records the default layout it was written against
+## ([meta] layout, InputSetup.LAYOUT). A file from an older layout is
+## migrated when loaded (apply_saved_bindings): saved bindings that are still
+## that layout's defaults give way to the new defaults, the player's own
+## rebinds are kept.
 
 signal changed
 signal bindings_changed
@@ -16,6 +22,7 @@ signal device_changed
 
 const PATH := "user://settings.cfg"
 const SLOTS := 2
+const InputSetupScript := preload("res://scripts/core/input_setup.gd")
 
 enum Device { KEYBOARD_MOUSE, CONTROLLER }
 enum Glyphs { XBOX, PLAYSTATION, NINTENDO }
@@ -148,7 +155,6 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--autotest="):
 			autotest = true
-	_add_ui_actions()
 	for action: StringName in InputMap.get_actions():
 		if str(action).begins_with("ui_"):
 			continue
@@ -161,20 +167,6 @@ func _ready() -> void:
 	apply_all()
 	get_tree().node_added.connect(_on_node_added)
 	get_tree().root.size_changed.connect(func() -> void: _apply_scene(get_tree().current_scene))
-
-
-## Interface actions registered here (InputSetup holds the game's): the key
-## that opens or shortens the control hints (F1 / right stick click).
-func _add_ui_actions() -> void:
-	if InputMap.has_action(&"hints_toggle"):
-		return
-	InputMap.add_action(&"hints_toggle", 0.2)
-	var key := InputEventKey.new()
-	key.physical_keycode = KEY_F1
-	InputMap.action_add_event(&"hints_toggle", key)
-	var button := InputEventJoypadButton.new()
-	button.button_index = JOY_BUTTON_RIGHT_STICK
-	InputMap.action_add_event(&"hints_toggle", button)
 
 
 ## The hints key: shows the full list, or back to the short row (and turns
@@ -205,13 +197,67 @@ func _input(event: InputEvent) -> void:
 		device_changed.emit()
 
 
-## The input for `action` on the device in use, for on-screen hints. Falls back
-## to the keyboard binding (then `fallback`) when the device has none.
+## Inputs that are another action's input used differently, so their hint
+## names that input: [base action, device it applies to (-1 = both), prefix].
+## Sprint is the step key held (PlayerMoves); on a pad Zetsu is interact held
+## (Player). Only used while the action has no binding of its own.
+const HOLD_ALIASES := {
+	&"sprint": [&"dodge", -1, ""],
+	&"zetsu": [&"interact", Device.CONTROLLER, "hold "],
+}
+## Combination actions with no default input of their own: their hint shows
+## the two inputs pressed together (NenController / PlayerCombat read them).
+const COMBOS := {
+	&"ken": [&"guard", &"ren"],
+	&"in": [&"guard", &"zetsu"],
+	&"shu": [&"guard", &"ten_toggle"],
+	&"grab": [&"attack", &"kick"],
+	&"throw": [&"guard", &"attack"],
+}
+
+
+## The input for `action` on the device in use, for on-screen hints. An
+## action with no binding names what triggers it instead (HOLD_ALIASES,
+## COMBOS); then the keyboard binding, then `fallback`.
 func hint(action: StringName, fallback := "—") -> String:
-	var label := action_label(action, active_device)
-	if label == "—" and active_device != Device.KEYBOARD_MOUSE:
-		label = action_label(action, Device.KEYBOARD_MOUSE)
-	return fallback if label == "—" else label
+	var label := hint_for(action, active_device)
+	if label.is_empty() and active_device != Device.KEYBOARD_MOUSE:
+		label = hint_for(action, Device.KEYBOARD_MOUSE)
+	return fallback if label.is_empty() else label
+
+
+## Hint text for `action` on `device` ("" when nothing triggers it there).
+func hint_for(action: StringName, device: int) -> String:
+	var events := events_for(action, device)
+	if not events.is_empty():
+		return short_label(events[0])
+	if HOLD_ALIASES.has(action):
+		var alias: Array = HOLD_ALIASES[action]
+		var base := _raw_hint(action, device)
+		if not base.is_empty():
+			return alias[2] + base
+	if COMBOS.has(action):
+		var pair: Array = COMBOS[action]
+		var a := _raw_hint(pair[0], device)
+		var b := _raw_hint(pair[1], device)
+		if not a.is_empty() and not b.is_empty():
+			return "%s+%s" % [a, b]
+	return ""
+
+
+## The bare input behind `action` on `device`: its own binding, or the input
+## its alias rides on (without "hold"), for building combination hints.
+func _raw_hint(action: StringName, device: int) -> String:
+	var events := events_for(action, device)
+	if not events.is_empty():
+		return short_label(events[0])
+	if HOLD_ALIASES.has(action):
+		var alias: Array = HOLD_ALIASES[action]
+		if alias[1] < 0 or alias[1] == device:
+			var base := events_for(alias[0], device)
+			if not base.is_empty():
+				return short_label(base[0])
+	return ""
 
 
 ## The four movement inputs as one hint: "WASD" on keys, "Left Stick" on a pad.
@@ -402,6 +448,7 @@ func save_settings() -> void:
 	for section: String in _SAVED:
 		for property: String in _SAVED[section]:
 			file.set_value(section, property, get(property))
+	file.set_value("meta", "layout", InputSetupScript.LAYOUT)
 	for action in bindable_actions():
 		if not is_default(action):
 			file.set_value("bindings", action, _event_strings(InputMap.action_get_events(action)))
@@ -416,16 +463,71 @@ func load_settings() -> void:
 		for property: String in _SAVED[section]:
 			if file.has_section_key(section, property):
 				set(property, file.get_value(section, property))
-	if file.has_section("bindings"):
-		for action_name in file.get_section_keys("bindings"):
-			var action := StringName(action_name)
-			if not InputMap.has_action(action):
-				continue
+	if apply_saved_bindings(file):
+		save_settings() # Written once in the new layout, so it migrates only once.
+
+
+## Applies a saved file's [bindings]. Returns true if the file was written for
+## an older layout and was migrated.
+##
+## Migration, per action and per device: the saved inputs are compared with
+## the old layout's defaults for that action on that device, less any of
+## those inputs another saved action now holds (the menu moved them there
+## when the player rebound that other action). Equal means the player never
+## touched this action: the new default stays. Different means a real rebind:
+## it is kept, and it wins over any new default on the same input (that
+## action loses the input, as a rebind in the menu would do). Actions not in
+## the file were at the old default and simply get the new one.
+func apply_saved_bindings(file: ConfigFile) -> bool:
+	var layout: int = file.get_value("meta", "layout", 1)
+	var migrate := layout < InputSetupScript.LAYOUT
+	if not file.has_section("bindings"):
+		return migrate
+	var old: Dictionary = InputSetupScript.default_events(layout) if migrate else {}
+	var saved_all := {}
+	var holder := {} # input text -> the saved action that has it
+	for action_name in file.get_section_keys("bindings"):
+		var events: Array[InputEvent] = []
+		for text: String in file.get_value("bindings", action_name, PackedStringArray()):
+			var event := string_to_event(text)
+			if event:
+				events.append(event)
+				holder[event_to_string(event)] = action_name
+		saved_all[action_name] = events
+	var kept: Array = []
+	for action_name: String in saved_all:
+		var action := StringName(action_name)
+		if not InputMap.has_action(action):
+			continue
+		var saved: Array[InputEvent] = saved_all[action_name]
+		if not migrate:
 			InputMap.action_erase_events(action)
-			for text: String in file.get_value("bindings", action_name, PackedStringArray()):
-				var event := string_to_event(text)
-				if event:
-					InputMap.action_add_event(action, event)
+			for event in saved:
+				InputMap.action_add_event(action, event)
+			continue
+		for device: int in [Device.KEYBOARD_MOUSE, Device.CONTROLLER]:
+			var mine := _of_device(saved, device)
+			var was: Array[InputEvent] = []
+			for event in _of_device(old.get(action_name, []), device):
+				if holder.get(event_to_string(event), action_name) == action_name:
+					was.append(event)
+			if _event_strings(mine) == _event_strings(was):
+				continue
+			_set_device_events(action, device, mine)
+			for event in mine:
+				kept.append([action, event])
+	for pair: Array in kept:
+		for other in conflicts(pair[1], pair[0]):
+			_remove_matching(other, pair[1])
+	return migrate
+
+
+func _of_device(events: Array, device: int) -> Array[InputEvent]:
+	var out: Array[InputEvent] = []
+	for event: InputEvent in events:
+		if device_of(event) == device:
+			out.append(event)
+	return out
 
 
 # --- Applying -----------------------------------------------------------------
@@ -691,10 +793,11 @@ func event_label(event: InputEvent) -> String:
 		if index < names.size():
 			return names[index]
 		match index:
-			JOY_BUTTON_DPAD_UP: return "D-pad Up"
-			JOY_BUTTON_DPAD_DOWN: return "D-pad Down"
-			JOY_BUTTON_DPAD_LEFT: return "D-pad Left"
-			JOY_BUTTON_DPAD_RIGHT: return "D-pad Right"
+			# Arrows keep d-pad hints short ("LT+D-pad →" for In).
+			JOY_BUTTON_DPAD_UP: return "D-pad ↑"
+			JOY_BUTTON_DPAD_DOWN: return "D-pad ↓"
+			JOY_BUTTON_DPAD_LEFT: return "D-pad ←"
+			JOY_BUTTON_DPAD_RIGHT: return "D-pad →"
 			JOY_BUTTON_TOUCHPAD: return "Touchpad"
 		return "Button %d" % index
 	if event is InputEventJoypadMotion:
@@ -709,6 +812,25 @@ func event_label(event: InputEvent) -> String:
 			JOY_AXIS_TRIGGER_RIGHT: return _TRIGGER_NAMES[glyphs][1]
 		return "Axis %d" % motion.axis
 	return "?"
+
+
+## Compact mouse names for hints and key caps (the menu keeps the long ones).
+const _MOUSE_SHORT := {
+	MOUSE_BUTTON_LEFT: "LMB",
+	MOUSE_BUTTON_RIGHT: "RMB",
+	MOUSE_BUTTON_MIDDLE: "MMB",
+	MOUSE_BUTTON_WHEEL_UP: "Wheel ↑",
+	MOUSE_BUTTON_WHEEL_DOWN: "Wheel ↓",
+}
+
+
+## event_label, with short mouse names: hints sit in small key caps.
+func short_label(event: InputEvent) -> String:
+	if event is InputEventMouseButton:
+		var button := (event as InputEventMouseButton).button_index
+		if _MOUSE_SHORT.has(button):
+			return _MOUSE_SHORT[button]
+	return event_label(event)
 
 
 ## First binding of `action` for `device` as text (for hints), or "—".

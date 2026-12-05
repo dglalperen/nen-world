@@ -106,6 +106,22 @@ class Profile:
 	## + offence: a temperament) and how fully it leans with the situation.
 	var bias_lean := 0.0
 	var bias_skill := 0.5
+	## Ren in the fight (round 6): chance it flares Ren when pressed up close,
+	## chance it holds Ren to trade through a flurry of lights, chance it puts
+	## a Ko into a kick at a region Gyo shows thin, chance it charges a heavy
+	## into a turtle (or a raised guard), chance it launches an opening, how
+	## many air blows it follows a launch with, and on its own landing from
+	## one, the chance it techs (rolls up at once) rather than lying.
+	var flare_chance := 0.0
+	var armour_chance := 0.0
+	var ko_kick_chance := 0.0
+	var charge_chance := 0.1
+	var launch_chance := 0.0
+	var juggle_hits := 0
+	var tech_chance := 0.15
+	## Get-up when floored: chance of a kip-up (skilled) and of a roll-away.
+	var kip_up := 0.0
+	var roll_away := 0.2
 
 
 static func progress_for(level: int) -> NenProgress:
@@ -175,4 +191,14 @@ static func profile_from(p: NenProgress, level: int) -> Profile:
 	out.punish_chance = [0.2, 0.5, 0.8][tier]
 	out.bait_chance = [0.0, 0.3, 0.55][tier]
 	out.bias_skill = [0.35, 0.7, 1.0][tier]
+	var ren := p.skill(T.REN)
+	out.flare_chance = [0.04, 0.3, 0.5][tier] * clampf(0.5 + ren, 0.0, 1.2)
+	out.armour_chance = [0.0, 0.25, 0.45][tier]
+	out.ko_kick_chance = [0.0, 0.25, 0.45][tier]
+	out.charge_chance = [0.1, 0.3, 0.45][tier]
+	out.launch_chance = [0.0, 0.3, 0.5][tier]
+	out.juggle_hits = [0, 1, 3][tier]
+	out.tech_chance = lerpf(0.1, 0.85, control)
+	out.kip_up = [0.0, 0.25, 0.6][tier]
+	out.roll_away = [0.15, 0.35, 0.3][tier]
 	return out

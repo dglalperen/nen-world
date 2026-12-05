@@ -357,6 +357,33 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	return result
 
 
+## A Ren flare reached the post (NenController.try_flare): the burst rocks
+## it back on its spring like a shove to the chest, harder the stronger and
+## closer, less if its own aura is up in Ren; a sparring counter that is
+## still winding up is broken (the arm drops, it recovers). Every region's
+## shroud flares with the burst.
+func on_ren_flare(from: Node3D, strength: float) -> void:
+	if from == null or not is_instance_valid(from) or net_puppet:
+		return
+	var away := global_position - from.global_position
+	away.y = 0.0
+	away = away.normalized() if away.length_squared() > 1e-4 else -global_basis.z
+	var resist := 1.0 - (0.4 * aura.ren_power if aura.mode == AuraState.Mode.REN else 0.0)
+	var s := clampf(strength, 0.0, 1.5) * resist
+	apply_impulse(global_position + Vector3.UP * 1.25, away * (60.0 + 90.0 * s), R.TORSO)
+	for region: int in GUARDABLE:
+		_flare[region] = maxf(float(_flare.get(region, 0.0)), 0.6 * s)
+	if _spar == Spar.WINDUP and s > 0.2:
+		_spar = Spar.RECOVER
+		_spar_timer = SPAR_RECOVER + 0.3 * s
+		_arm_swing = [0.0, 0.0]
+		_rest_tilt = Vector3.ZERO
+		flow.clear_ryu()
+		if guarded_region >= 0:
+			flow.set_ryu(guarded_region, ryu_amount)
+		spar_strike.emit(null, _spar_high)
+
+
 ## Region of a collider shape hit by a query (TORSO if it isn't tagged).
 func region_of(collider: Object, shape_index: int) -> int:
 	var body := collider as CollisionObject3D

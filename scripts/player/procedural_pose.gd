@@ -91,6 +91,52 @@ var head_snap := 0.0
 var girth := 1.0
 const NET_KEYS := ["land", "dodge", "dodge_dir", "air_dash", "roll", "fall", "rise", "sprint"]
 
+## --- Combat depth (round 6). Written by PlayerCombat for the player and by
+## the opponents for themselves; all smoothed or self-timed here, so a writer
+## may set them as plain on/off values without snapping the pose.
+## Charged heavy wind-up held (0..1): the body sinks and coils over the rear
+## leg, the rear fist draws back past the hip, the lead hand reaches out to
+## measure; trembling grows near full charge.
+var heavy_charge := 0.0
+## The current kick is thrown out of a sprint: a leaping kick. The body leaves
+## the ground (hips lifted), the standing leg tucks under, the arms swing.
+var flying := false
+## Ko charge riding the current strike, whatever the limb (0..1). A Ko-kick
+## swings bigger and more committed: deeper chamber, more hip, further reach.
+## The punch Ko (Kind.KO) still reads `ko_charge` as before.
+var strike_ko := 0.0
+## In the air while striking (juggle follow-up, 0..1): knees tucked, the
+## non-striking leg folded under, the chest over the blow.
+var airborne := 0.0
+## Launched (juggled): 0 = not, otherwise the progress through the air arc
+## (0..1, 1 = at the ground). The body tips back and tumbles head over heels
+## with the limbs loose. `tech` (0..1 progress) is the recovery on landing: a
+## roll back onto the feet into a crouched guard.
+var tumble := 0.0
+var tech := 0.0
+## Wall splat progress (0 = none, 0..1): the back slams flat into the wall
+## (head snapped back, arms flung), slides down into a slump, then pushes off
+## back up to the guard.
+var wall_splat := 0.0
+## Ren flare (0..1 target): chest and arms thrown open, head back, as aura
+## bursts out. Eased in fast and out slowly, so a writer can set 1 for the
+## burst and 0 after.
+var ren_flare := 0.0
+## How the next get-up looks: 0 = sit up and stand (the knockdown's own
+## rise), 1 = a kip-up (skilled: legs whip, the body springs up off the
+## shoulders), 2 = a roll back over the shoulder onto the feet (roll-away).
+var rise_style := 0
+## Combat fields a multiplayer snapshot may carry (all floats 0..1 except
+## rise_style). Kept apart from NET_KEYS so the existing packet stays as is;
+## remote players pass them through if the snapshot sends them.
+const NET_COMBAT_KEYS := ["heavy_charge", "strike_ko", "airborne", "tumble", "tech", "wall_splat", "ren_flare"]
+## Optional, per limb (left arm, right arm, left leg, right leg): how much
+## aura is packed into it beyond Ten (0..1, e.g. Ryu or Ko from AuraFlow).
+## Only thickens the strike trail; empty = derive from the strike alone.
+var limb_aura := PackedFloat32Array()
+## The white aura smear behind fast limbs (created in _ready, not headless).
+var trail: StrikeTrail
+
 ## Knuckle positions (skeleton space, after all layers) of the left and right
 ## fist, recorded each update. Skeleton3D only exposes the posed result while
 ## the modifiers run, so hit detection reads it from here.
@@ -101,9 +147,38 @@ var fists_ready := false
 var feet := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 
 var _weights := {"ren": 0.0, "tremble": 0.0, "zetsu": 0.0, "exhausted": 0.0, "hang": 0.0, "stationary": 1.0,
-	"fight": 0.0, "guard": 0.0, "ko": 0.0, "ko_charge": 0.0, "en": 0.0, "en_open": 0.0, "gyo": 0.0, "reel": 0.0}
+	"fight": 0.0, "guard": 0.0, "ko": 0.0, "ko_charge": 0.0, "en": 0.0, "en_open": 0.0, "gyo": 0.0, "reel": 0.0,
+	"heavy_charge": 0.0, "charging": 0.0, "flying": 0.0, "airborne": 0.0, "strike_ko": 0.0}
 const _RATES := {"ren": 7.0, "tremble": 6.0, "zetsu": 3.0, "exhausted": 2.5, "hang": 6.0, "stationary": 6.0,
-	"fight": 7.0, "guard": 13.0, "ko": 9.0, "ko_charge": 10.0, "en": 4.0, "en_open": 3.0, "gyo": 5.0, "reel": 14.0}
+	"fight": 7.0, "guard": 13.0, "ko": 9.0, "ko_charge": 10.0, "en": 4.0, "en_open": 3.0, "gyo": 5.0, "reel": 14.0,
+	"heavy_charge": 6.0, "charging": 9.0, "flying": 12.0, "airborne": 10.0, "strike_ko": 14.0}
+## Ren flare: eased in fast (the burst), out slowly (the aura settling).
+const FLARE_IN := 26.0
+const FLARE_OUT := 3.5
+var _flare := 0.0
+## Hit reaction springs (local feel, driven by take_hit): a spin from round
+## blows (deg, + to the left), a buckling knee (deg, on _buckle_side), the
+## guard pushed back by a heavy (0..1), and the stagger clock.
+var _spin := 0.0
+var _spin_vel := 0.0
+var _buckle := 0.0
+var _buckle_vel := 0.0
+var _buckle_side := 0
+var _guard_push := 0.0
+var _guard_push_vel := 0.0
+var _stagger_p := 0.0
+var _stagger_dir := Vector2.ZERO
+var _stagger_amp := 0.0
+## Seconds a full stagger (two catching steps) takes.
+const STAGGER_TIME := 0.55
+## The current strike's foot pivot, leaping-kick lift (cm) and standing-leg tuck.
+var _pivot := 0.0
+var _pivot_side := 1
+var _lift := 0.0
+var _tuck := 0.0
+## Combat-body hip shift and yaw that the planted feet undo (see _plant_legs).
+var _plant_shift := Vector3.ZERO
+var _plant_yaw := 0.0
 
 var _bones := {}
 var _leg_length := 0.0
@@ -129,6 +204,35 @@ var _leg_goal: CombatPose.Leg = null
 var _leg_side := 1
 
 
+func _ready() -> void:
+	_make_trail()
+
+
+## The strike trail, kept outside the character: the dressing, aura and
+## Hatsu code treat every mesh under a model as skinned body (the trail is
+## top_level anyway). Freed when the pose leaves the tree, made again when
+## it comes back (a character hidden by being taken out of the scene).
+func _make_trail() -> void:
+	if DisplayServer.get_name() == "headless" or trail != null or not is_inside_tree():
+		return
+	trail = StrikeTrail.new()
+	trail.name = "StrikeTrail"
+	trail.pose = self
+	var host: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host.add_child.call_deferred(trail)
+
+
+func _enter_tree() -> void:
+	if is_node_ready():
+		_make_trail()
+
+
+func _exit_tree() -> void:
+	if trail and is_instance_valid(trail):
+		trail.queue_free()
+	trail = null
+
+
 func _validate_bone_names() -> void:
 	_bones.clear()
 
@@ -147,7 +251,8 @@ func _process_modification_with_delta(delta: float) -> void:
 	_smooth_weights(delta)
 	_ops.clear()
 	_overlay_crouch = 0.0
-	_body_takeover = ReactionPoses.takeover(roll, fall, rise)
+	_step_springs(delta)
+	_body_takeover = ReactionPoses.takeover_all(roll, fall, rise, tumble, tech, wall_splat)
 	_frame = _combat_frame()
 	_layer_breathing(delta)
 	_layer_stances()
@@ -159,6 +264,7 @@ func _process_modification_with_delta(delta: float) -> void:
 			overlay.call(self, delta)
 	_layer_overlay_crouch()
 	_apply(skeleton)
+	_plant_legs(skeleton)
 	for side in 2:
 		_solve_arm(skeleton, side, _frame.arms[side])
 	if _leg_goal != null and kick_weight > 0.001:
@@ -187,9 +293,16 @@ func _record_fists(skeleton: Skeleton3D) -> void:
 func _smooth_weights(delta: float) -> void:
 	var targets := {"ren": ren, "tremble": tremble, "zetsu": zetsu, "exhausted": exhausted,
 		"hang": hang, "stationary": stationary, "fight": fight, "guard": guard, "ko": ko,
-		"ko_charge": ko_charge, "en": en, "en_open": en_open, "gyo": gyo, "reel": reel}
+		"ko_charge": ko_charge, "en": en, "en_open": en_open, "gyo": gyo, "reel": reel,
+		"heavy_charge": heavy_charge, "charging": 1.0 if heavy_charge > 0.01 else 0.0,
+		"flying": 1.0 if flying and strike_move != null and strike_move.is_kick else 0.0,
+		"airborne": airborne, "strike_ko": strike_ko}
 	for key: String in targets:
 		_weights[key] = lerpf(_weights[key], targets[key], 1.0 - exp(-_RATES[key] * delta))
+	var flare_rate := FLARE_IN if ren_flare > _flare else FLARE_OUT
+	_flare = lerpf(_flare, clampf(ren_flare, 0.0, 1.0), 1.0 - exp(-flare_rate * delta))
+	if _flare < 0.002 and ren_flare <= 0.0:
+		_flare = 0.0
 
 
 ## Stances from the smoothed weights, with the current strike layered on top.
@@ -199,6 +312,19 @@ func _combat_frame() -> CombatPose.Frame:
 	var free_arms: float = (1.0 - clampf(_weights.hang, 0.0, 1.0)) * (1.0 - _body_takeover)
 	var f := CombatPose.stance(_weights.fight * free_arms, _weights.guard * free_arms, _weights.ko * free_arms,
 		_weights.ko_charge * free_arms, _weights.en, _weights.en_open, _weights.gyo)
+	# A heavy blow on the guard shoves the forearms back into the face and
+	# rocks the weight onto the heels.
+	var push := clampf(_guard_push, -0.3, 1.5) * free_arms
+	if absf(push) > 0.01:
+		f.body = f.body.plus({"lean": -6.0 * push, "neck": 4.0 * push, "shift": Vector3(0, 0, -4.0 * push)})
+		for side in 2:
+			f.arms[side].offset += Vector3(-1.0, 2.0, -8.0) * push
+	# Charged heavy: coiled over the rear leg while the charge is held.
+	var charge_w: float = _weights.charging * free_arms
+	if charge_w > 0.001:
+		f.body = f.body.lerp_to(CombatPose.heavy_charge_body(_weights.heavy_charge), charge_w)
+		f.arms[0] = f.arms[0].layer(CombatPose.HEAVY_CHARGE_LEAD, charge_w)
+		f.arms[1] = f.arms[1].layer(CombatPose.HEAVY_CHARGE_REAR, charge_w)
 	var reel_w: float = _weights.reel * free_arms
 	if reel_w > 0.001:
 		f.body = f.body.lerp_to(CombatPose.REEL_BODY, reel_w)
@@ -206,9 +332,17 @@ func _combat_frame() -> CombatPose.Frame:
 		f.arms[1] = f.arms[1].layer(CombatPose.REEL_REAR, reel_w)
 	_leg_goal = null
 	kick_weight = 0.0
+	_pivot = 0.0
+	_lift = 0.0
+	_tuck = 0.0
 	if strike_move != null:
-		var s := CombatPose.strike(strike_move, strike_time, strike_aim, _weights.ko_charge)
+		var mods := {"charge": _weights.heavy_charge, "ko": _weights.strike_ko, "flying": _weights.flying > 0.5}
+		var s := CombatPose.strike(strike_move, strike_time, strike_aim, _weights.ko_charge, mods)
 		var blend: float = s.blend * free_arms
+		_pivot = float(s.get("pivot", 0.0)) * blend
+		_pivot_side = int(s.get("pivot_side", 1))
+		_lift = float(s.get("lift", 0.0)) * blend * _weights.flying
+		_tuck = float(s.get("tuck", 0.0)) * blend * _weights.flying
 		var side := strike_move.side
 		f.body = f.body.lerp_to(s.body, blend)
 		f.arms[side] = f.arms[side].layer(s.arm, blend)
@@ -218,6 +352,13 @@ func _combat_frame() -> CombatPose.Frame:
 			_leg_goal = leg
 			_leg_side = side
 			kick_weight = blend * (1.0 - _body_takeover)
+	# Ren flare over everything else: the burst throws the arms open even
+	# out of a guard or a strike's recovery.
+	var flare_w := _flare * (1.0 - clampf(_weights.hang, 0.0, 1.0)) * (1.0 - _body_takeover)
+	if flare_w > 0.001:
+		f.body = f.body.lerp_to(CombatPose.REN_FLARE_BODY, flare_w)
+		f.arms[0] = f.arms[0].layer(CombatPose.REN_FLARE_ARM, flare_w)
+		f.arms[1] = f.arms[1].layer(CombatPose.REN_FLARE_ARM, flare_w)
 	return f
 
 
@@ -282,12 +423,21 @@ func _layer_combat_body(body: CombatPose.Body) -> void:
 	var still: float = _weights.stationary
 	# Pelvis turns with the strike; the legs undo it so the feet stay planted.
 	# Kicking, the standing foot pivots with half the turn instead.
+	# Punching, the pivoting foot (rear on a cross, lead on a hook) turns on
+	# its ball with part of the turn and lifts its heel.
 	var pivot := [1.0, 1.0]
 	if kick_weight > 0.0:
 		pivot[1 - _leg_side] = 1.0 - 0.5 * kick_weight
+	if _pivot > 0.001:
+		pivot[_pivot_side] = minf(pivot[_pivot_side], 1.0 - 0.55 * _pivot)
+		var foot_bone := "LeftFoot" if _pivot_side == 0 else "RightFoot"
+		var toe_bone := "LeftToeBase" if _pivot_side == 0 else "RightToeBase"
+		_add(foot_bone, Vector3.RIGHT, 16.0 * _pivot)
+		_add(toe_bone, Vector3.RIGHT, -16.0 * _pivot)
 	_add("Hips", Vector3.UP, body.hip_yaw)
 	_add("LeftUpLeg", Vector3.UP, -body.hip_yaw * pivot[0])
 	_add("RightUpLeg", Vector3.UP, -body.hip_yaw * pivot[1])
+	_plant_yaw = body.hip_yaw
 	# Spine: twist builds up the chain, the lean follows the hips.
 	_add("Spine", Vector3.UP, body.twist * 0.3)
 	_add("Spine1", Vector3.UP, body.twist * 0.3)
@@ -321,6 +471,7 @@ func _layer_combat_body(body: CombatPose.Body) -> void:
 		_add(side + "Leg", Vector3.RIGHT, 2.0 * crouch)
 		_add(side + "Foot", Vector3.RIGHT, -crouch + stride * out)
 	_hip_offset = body.shift
+	_plant_shift = body.shift
 
 
 ## Movement and reaction layers (see the fields): ReactionPoses writes them
@@ -334,7 +485,21 @@ func _layer_motion() -> void:
 	ReactionPoses.step(self, dodge, dodge_dir * TAU)
 	ReactionPoses.air_dash(self, air_dash)
 	ReactionPoses.roll(self, roll)
-	ReactionPoses.knockdown(self, fall, rise)
+	ReactionPoses.knockdown(self, fall, rise, rise_style)
+	ReactionPoses.tumble(self, tumble)
+	ReactionPoses.tech_roll(self, tech)
+	ReactionPoses.wall_splat(self, wall_splat)
+	if _stagger_p > 0.0:
+		ReactionPoses.stagger(self, _stagger_p, _stagger_dir, _stagger_amp * (1.0 - _body_takeover))
+	ReactionPoses.spin(self, _spin * (1.0 - _body_takeover))
+	ReactionPoses.buckle(self, _buckle_side, _buckle * (1.0 - _body_takeover))
+	# Striking in the air: knees tucked under the blow.
+	var skip := _leg_side if kick_weight > 0.01 else -1
+	ReactionPoses.air_tuck(self, _weights.airborne * (1.0 - _body_takeover) * (1.0 if strike_move else 0.6), skip)
+	# Leaping kick: the hips rise off the ground, the standing leg tucks up.
+	if _lift > 0.01 or _tuck > 0.01:
+		add_hip_shift(Vector3(0.0, _lift, 0.0))
+		add_leg_bend(1 - _leg_side, 62.0 * _tuck, 112.0 * _tuck, -14.0 * _tuck)
 	if absf(flinch.x) + absf(flinch.y) + absf(flinch.z) + absf(head_snap) > 0.05:
 		OpponentPoses.flinch(self, flinch.x, flinch.y, flinch.z, head_snap)
 
@@ -456,6 +621,152 @@ func _solve_leg(skeleton: Skeleton3D, side: int, goal: CombatPose.Leg, w: float)
 	_set_global_rotation(skeleton, thigh, (chain * rest_thigh).normalized(), w)
 	_set_global_rotation(skeleton, shin, (chain * knee * rest_shin).normalized(), w)
 	_set_global_rotation(skeleton, foot, (chain * knee * ankle * rest_foot).normalized(), w)
+
+
+## Keeps the standing feet where they were while the combat body shifts and
+## turns the hips over them: without this a power straight's 9 cm hip drive
+## and a roundhouse's 66 deg hip turn slide both feet across the floor. Each
+## planted leg is re-solved with a two-bone IK (knee kept in the plane the
+## pose gave it, foot orientation kept), so the knees bend and straighten to
+## absorb the weight transfer instead. The kicking leg, a leaping kick and the
+## whole-body reactions are left alone; moving, the walk cycle owns the feet.
+func _plant_legs(skeleton: Skeleton3D) -> void:
+	var plant: float = _weights.stationary * (1.0 - _body_takeover) * (1.0 - _weights.flying) * (1.0 - _weights.airborne)
+	if plant < 0.01 or (_plant_shift.length_squared() < 0.04 and absf(_plant_yaw) < 0.5):
+		return
+	var hips: int = _bones.get("Hips", -1)
+	if hips < 0:
+		return
+	var centre := skeleton.get_bone_global_pose(hips).origin
+	var unturn := Quaternion(Vector3.UP, deg_to_rad(-_plant_yaw))
+	for side in 2:
+		if kick_weight > 0.01 and side == _leg_side:
+			continue
+		var prefix := "Left" if side == 0 else "Right"
+		var thigh: int = _bones.get(prefix + "UpLeg", -1)
+		var shin: int = _bones.get(prefix + "Leg", -1)
+		var foot: int = _bones.get(prefix + "Foot", -1)
+		if thigh < 0 or shin < 0 or foot < 0:
+			continue
+		var ankle := skeleton.get_bone_global_pose(foot).origin
+		# Where the ankle would be had the hips not turned or moved.
+		var rel := ankle - centre
+		var flat := Vector3(rel.x, 0.0, rel.z)
+		var back := (unturn * flat) - flat
+		var target := ankle + (back - _plant_shift) * plant
+		_two_bone_leg(skeleton, thigh, shin, foot, target)
+
+
+## Two-bone IK for a leg in skeleton space: the ankle to `target`, the knee in
+## the plane it already bends in, the foot's orientation unchanged.
+func _two_bone_leg(skeleton: Skeleton3D, thigh: int, shin: int, foot: int, target: Vector3) -> void:
+	var hip := skeleton.get_bone_global_pose(thigh).origin
+	var knee := skeleton.get_bone_global_pose(shin).origin
+	var ankle := skeleton.get_bone_global_pose(foot).origin
+	var l1 := hip.distance_to(knee)
+	var l2 := knee.distance_to(ankle)
+	if l1 < 0.01 or l2 < 0.01:
+		return
+	var foot_rot := skeleton.get_bone_global_pose(foot).basis.get_rotation_quaternion()
+	var offset := target - hip
+	var dir := offset.normalized()
+	var d := clampf(offset.length(), absf(l1 - l2) + 0.5, (l1 + l2) * 0.999)
+	var pole := knee - hip
+	var bend := pole - dir * pole.dot(dir)
+	if bend.length_squared() < 1e-5:
+		bend = Vector3.FORWARD - dir * dir.z
+	bend = bend.normalized()
+	var cos_a := clampf((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0)
+	var knee_goal := hip + (dir * cos_a + bend * sqrt(1.0 - cos_a * cos_a)) * l1
+	var thigh_rot := skeleton.get_bone_global_pose(thigh).basis.get_rotation_quaternion()
+	_set_global_rotation(skeleton, thigh, _arc(knee - hip, knee_goal - hip) * thigh_rot, 1.0)
+	knee = skeleton.get_bone_global_pose(shin).origin
+	ankle = skeleton.get_bone_global_pose(foot).origin
+	var shin_rot := skeleton.get_bone_global_pose(shin).basis.get_rotation_quaternion()
+	var reach := knee + (hip + dir * d - knee).normalized() * l2
+	_set_global_rotation(skeleton, shin, _arc(ankle - knee, reach - knee) * shin_rot, 1.0)
+	_set_global_rotation(skeleton, foot, foot_rot, 1.0)
+
+
+static func _arc(from: Vector3, to: Vector3) -> Quaternion:
+	if from.length_squared() < 1e-8 or to.length_squared() < 1e-8:
+		return Quaternion.IDENTITY
+	var a := from.normalized()
+	var b := to.normalized()
+	if a.dot(b) > 0.99999:
+		return Quaternion.IDENTITY
+	return Quaternion(a, b)
+
+
+## A blow landed on this body: kicks off the reaction springs that make it
+## read by region, strength and direction. Shared by the player (PlayerCombat),
+## puppets, Tsumugi, the wanderers and Oboro, so a roundhouse spins all of
+## them the same way. `local_dir` is the blow's travel in the body's frame
+## (+x its left, +z its forward; a blow from the front has z < 0), `force`
+## ~0.15 (a tap) .. 1.5 (a heavy), `region` an AuraFlow.Region, `move_kind`
+## a StrikeMove.Kind (-1 unknown), `blocked` through a guard.
+##  - round blows (hook, roundhouse, Ko-kicks) to the head or body spin it,
+##  - low kicks to a leg buckle that knee,
+##  - hard clean blows stagger it two catching steps along the push,
+##  - heavies on the guard shove the forearms back into the face.
+func take_hit(local_dir: Vector3, force: float, region: int, move_kind := -1, blocked := false) -> void:
+	var f := clampf(force, 0.0, 1.6)
+	var flat := Vector2(local_dir.x, local_dir.z)
+	flat = flat.normalized() if flat.length_squared() > 1e-4 else Vector2(0.0, -1.0)
+	var round_blow := move_kind == StrikeMove.Kind.HOOK or move_kind == StrikeMove.Kind.ROUNDHOUSE
+	var legs := region == AuraFlow.Region.LEFT_LEG or region == AuraFlow.Region.RIGHT_LEG
+	if blocked:
+		var heavy_blow := f > 0.55 or move_kind in [StrikeMove.Kind.HEAVY, StrikeMove.Kind.KO, StrikeMove.Kind.AXE_KICK,
+			StrikeMove.Kind.ROUNDHOUSE, StrikeMove.Kind.DASH]
+		_guard_push_vel += (9.0 if heavy_blow else 3.5) * clampf(f / 0.5, 0.4, 1.6)
+		return
+	if round_blow and not legs:
+		# Turned away from the blow: a blow travelling to the body's right
+		# (x < 0) turns it to the right (negative yaw).
+		_spin_vel += signf(flat.x if absf(flat.x) > 0.15 else -1.0) * 520.0 * f
+	if legs and (move_kind == StrikeMove.Kind.LOW_KICK or move_kind == -1 or f > 0.3):
+		_buckle_side = 0 if region == AuraFlow.Region.LEFT_LEG else 1
+		_buckle_vel += 360.0 * clampf(f / 0.6, 0.4, 1.6)
+	if f >= 0.5 and not legs:
+		_stagger_p = 0.001
+		_stagger_dir = flat
+		_stagger_amp = clampf((f - 0.3) / 0.8, 0.25, 1.2)
+
+
+## Steps the reaction springs and the stagger clock (see take_hit).
+func _step_springs(delta: float) -> void:
+	var dt := minf(delta, 0.05)
+	_spin_vel += (-90.0 * _spin - 2.0 * sqrt(90.0) * 0.6 * _spin_vel) * dt
+	_spin += _spin_vel * dt
+	_buckle_vel += (-140.0 * _buckle - 2.0 * sqrt(140.0) * 0.7 * _buckle_vel) * dt
+	_buckle += _buckle_vel * dt
+	_guard_push_vel += (-180.0 * _guard_push - 2.0 * sqrt(180.0) * 0.55 * _guard_push_vel) * dt
+	_guard_push += _guard_push_vel * dt
+	if _stagger_p > 0.0:
+		_stagger_p += dt / STAGGER_TIME
+		if _stagger_p >= 1.0:
+			_stagger_p = 0.0
+	for name: String in ["_spin", "_buckle", "_guard_push"]:
+		if absf(get(name)) < 0.01 and absf(get(name + "_vel")) < 0.05:
+			set(name, 0.0)
+			set(name + "_vel", 0.0)
+
+
+## How much the feet are off the ground in the pose itself (0 = planted):
+## a leaping kick, a launched tumble, the tech roll. PlayerFootIK lets go by it.
+func ground_release() -> float:
+	return clampf(maxf(_weights.flying, maxf(_body_takeover, _weights.airborne)), 0.0, 1.0)
+
+
+## How much `side`'s foot is free of the ground this frame (the kicking leg,
+## or the standing leg tucked in a leaping kick), for a per-foot ground fit.
+func foot_release(side: int) -> float:
+	var r := ground_release()
+	if side == _leg_side:
+		r = maxf(r, kick_weight)
+	else:
+		r = maxf(r, _tuck)
+	return clampf(r, 0.0, 1.0)
 
 
 ## A wide build (girth above 1) needs its hands further out and forward to

@@ -26,6 +26,14 @@ extends RefCounted
 ## REWIND_SLACK m): favour the attacker, as everyone's view is late. Bounded:
 ## a blow seen more than MAX_REWIND_MS ago, or a picture that doesn't match
 ## (the defender had already dashed away), is refused.
+##
+## Round 6: the hit carries what the attacker decided (NetHit format 2:
+## launch, juggle count, counter-hit, charged guard wear, knockback), so a
+## Ko kick, a juggle or a wall-bound throw land on the defender exactly as
+## thrown. A Ren flare that reaches a puppet goes to its owner as
+## RemotePlayer.Event.REN_FLARE (the defender's machine shoves its own
+## body, PlayerCombat.on_ren_flare); a wall splat is shown to everyone as
+## Event.WALL_SPLAT.
 
 ## How far back a blow may reach (ms), and how far the attacker's picture of
 ## the defender may be off from the defender's own record of that moment (m).
@@ -40,6 +48,9 @@ var results_seen := 0
 var yields := 0
 var refused_late := 0
 var refused_far := 0
+## Ren flares sent to / taken from other players (logs, tests).
+var flares_sent := 0
+var flares_taken := 0
 ## Rewind depth (ms) of the last accepted blow (logs, tests).
 var last_rewind_ms := 0.0
 var _yield: NetYield
@@ -52,12 +63,16 @@ func install() -> void:
 	PlayerCombat.remote_strike_hook = _on_remote_strike
 	PlayerCombat.remote_parry_hook = _on_local_parry
 	PlayerCombat.remote_grab_break_hook = _on_local_grab_break
+	PlayerCombat.remote_flare_hook = _on_local_flare
+	PlayerCombat.remote_splat_hook = _on_local_splat
 
 
 func uninstall() -> void:
 	PlayerCombat.remote_strike_hook = Callable()
 	PlayerCombat.remote_parry_hook = Callable()
 	PlayerCombat.remote_grab_break_hook = Callable()
+	PlayerCombat.remote_flare_hook = Callable()
+	PlayerCombat.remote_splat_hook = Callable()
 	if _yield and is_instance_valid(_yield):
 		_yield.stop()
 	_yield = null
@@ -104,6 +119,38 @@ func _on_local_grab_break(grabber: Object) -> void:
 	var ref: Array = Net.ref_of(grabber as Node)
 	if Net.online and ref[0] == NetRef.PLAYER and ref[1] != Net.my_id():
 		Net.send_event(RemotePlayer.Event.GRAB_BREAK, [ref[1]])
+
+
+## Our Ren flare reached another player's puppet: their machine shoves
+## them (RemotePlayer.Event.REN_FLARE: [victim peer id, strength]).
+## `puppet` null: the flare itself, sent once so everyone sees the burst.
+func _on_local_flare(puppet: Node3D, strength: float) -> void:
+	if puppet == null:
+		if Net.online:
+			Net.send_event(RemotePlayer.Event.REN_FLARE, [0, strength])
+		return
+	var ref: Array = Net.ref_of(puppet)
+	if Net.online and Net.pvp and ref[0] == NetRef.PLAYER and ref[1] != Net.my_id():
+		Net.send_event(RemotePlayer.Event.REN_FLARE, [ref[1], strength])
+		flares_sent += 1
+
+
+## We were slammed into a wall: everyone else sees it on our puppet.
+func _on_local_splat(point: Vector3) -> void:
+	if Net.online:
+		var local: Player = Net.local_player()
+		var rel := point - local.global_position if local else Vector3.ZERO
+		Net.send_event(RemotePlayer.Event.WALL_SPLAT, [rel.x, rel.y, rel.z])
+
+
+## A flare from player `from` (their puppet here) reached us: our own body
+## takes it, as from anyone (PlayerCombat.on_ren_flare).
+func on_flare(from: Node3D, strength: float) -> void:
+	var local: Player = Net.local_player()
+	if local == null or yielding or not Net.pvp:
+		return
+	flares_taken += 1
+	local.combat.on_ren_flare(from, clampf(strength, 0.0, 1.5))
 
 
 ## PlayerCombat.remote_strike_hook: a blow on a puppet on this machine.
@@ -193,8 +240,14 @@ func on_hit(attacker_type: int, attacker_id: int, bytes: PackedByteArray, captio
 	# The move kind rides with the hit: the receiver contract (kick, grab,
 	# guard wear, unblockable, knockback) comes from the same move here.
 	strike.move = local.combat.seq.move_of_kind(hit.move_kind)
+	# The contract (kind, unblockable) comes from the same move here; what
+	# the attacker decided on top (wear, knockback, flags) rides in the hit.
+	var wear := strike.guard_wear
+	var knock := strike.knockback
 	strike.take_contract(strike.move)
-	strike.counter = attacker_type == NetRef.PLAYER and caption == "COUNTER"
+	strike.guard_wear = wear
+	strike.knockback = knock
+	strike.counter = hit.counter and attacker_type == NetRef.PLAYER
 	var result := local.combat.receive_strike(strike)
 	hits_taken += 1
 	# The shove rides on NenEffects so walking doesn't cancel it at once.

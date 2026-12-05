@@ -7,7 +7,7 @@ extends RefCounted
 ## before the blow, or it snaps all the same. All three boards with the stave
 ## whole: Shu is learned.
 ##
-## Until it is learned the trial reads Shu itself ({shu}, or guard + {ten_toggle}).
+## Until it is learned the trial reads Shu itself ({shu}: guard + Ten by default).
 
 ## At the far edge of the mat, clear of the dummies and the sparring partner.
 const STAND := Vector3(12.6, 0, 5.7)
@@ -76,7 +76,7 @@ func run(director: StoryDirector) -> void:
 	else:
 		await d.say("Hm. Strong arm. The stave won't always be so lucky.")
 	await d.say("Now do what you do with your body every waking minute: Ten. Only spread it into the stave as if it were your arm. That's Shu.")
-	await d.say("{shu}, or guard and {ten_toggle} together. Watch the coat creep to the tip. Strike before it's there and you'll snap another.")
+	await d.say("{shu}: guard and Ten together. Watch the coat creep to the tip. Strike before it's there and you'll snap another.")
 	stand.restack()
 	_hand_stave()
 	mentor.gesture("behind")
@@ -144,7 +144,7 @@ func _coated() -> void:
 		if not hands.holding:
 			d.ui.prompt("")
 		elif not nen.shu_on:
-			d.ui.prompt("{shu} Shu  ·  or guard + {ten_toggle}")
+			d.ui.prompt("{shu} Shu  ·  guard + Ten")
 		elif hands.coat < 0.98:
 			d.ui.prompt("the coat is spreading…")
 		else:

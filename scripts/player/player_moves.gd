@@ -18,6 +18,13 @@ extends Node
 ## dash-in strike (PlayerCombat): the step ends there and its speed carries
 ## into the strike. Air attacks end on a landing recovery (land_recovery): the
 ## crouched three-point landing, a short window with no guard, step or strike.
+##
+## One key, two moves (Shift / B): a tap shorter than TAP_TIME steps (on the
+## release; with no direction held it is a backstep), holding it sprints.
+## A hold never steps. The `sprint` action is pressed for the player while
+## the key is held, so everything that reads sprint keeps working. In the air
+## there is nothing to sprint, so the press air-dashes at once. TapHold tells
+## the two apart on real time, so slow motion and hit-stop don't stretch it.
 
 signal stepped(direction: Vector3, power: float, aura: bool)
 signal rolled
@@ -25,6 +32,57 @@ signal knocked_down
 signal got_up
 
 enum State { NONE, STEP, AIR_DASH, ROLL, DOWN, HARD_LAND }
+
+
+## Tap versus hold on one input. Fed the input's state and the time (s) each
+## frame; reports PRESS on the edge, then TAP on a release before
+## `threshold`, or HOLD once it has been down that long and HOLD_END on its
+## release. A press marked used (consume) reports no TAP.
+class TapHold:
+	enum { NONE, PRESS, TAP, HOLD, HOLD_END }
+	var threshold := 0.2
+	var down := false
+	var holding := false
+	var used := false
+	var _since := 0.0
+
+	func _init(seconds := 0.2) -> void:
+		threshold = seconds
+
+	func update(pressed: bool, now: float) -> int:
+		if pressed and not down:
+			down = true
+			holding = false
+			used = false
+			_since = now
+			return PRESS
+		if pressed:
+			if not holding and now - _since >= threshold:
+				holding = true
+				return HOLD
+			return NONE
+		if not down:
+			return NONE
+		down = false
+		if holding:
+			holding = false
+			return HOLD_END
+		# Released late without a HOLD seen (the game was paused meanwhile):
+		# a long press is never a tap.
+		if used or now - _since >= threshold:
+			return NONE
+		return TAP
+
+	## The current press did its job on PRESS: no TAP on its release.
+	func consume() -> void:
+		used = true
+
+	## Forget the press (the key is treated as up from now on).
+	func reset() -> void:
+		down = false
+		holding = false
+		used = false
+
 
 ## Aura step: duration (s), distance (m) at power 1, AP cost, cooldown.
 const STEP_TIME := 0.3
@@ -57,6 +115,9 @@ const MAX_SLIDE := 5.0
 const BUFFER_TIME := 0.16
 ## A strike this soon (s) after a step ends is still a dash-in strike.
 const DASH_STRIKE_AFTER := 0.18
+## The step key released sooner than this (s) is a tap (a step); held longer
+## it sprints.
+const TAP_TIME := 0.2
 
 var state := State.NONE
 ## Seconds into the current state.
@@ -86,6 +147,8 @@ var _buffer := 0.0
 var _air_dash_used := false
 var _land_kick := 0.0
 var _dodge_w := 0.0
+## How the next get-up goes: 0 plain, 1 kip-up (jump), 2 roll away (step key).
+var _rise_style := 0
 var _air_w := 0.0
 var _sprint_w := 0.0
 var _turn_w := 0.0
@@ -96,6 +159,15 @@ var _thudded := false
 ## Invulnerable until this game time (s) besides the step (getting up).
 var _guarded_until := 0.0
 var _clock := 0.0
+## The step / sprint key (`dodge`): tap steps, hold sprints.
+var step_key := TapHold.new(TAP_TIME)
+## True while this node holds the `sprint` action down for the step key.
+var sprint_held := false
+## This frame's step request from the key (a tap, or a press in the air),
+## set by read_step_key before update reads it.
+var _key_step := false
+## This frame's step-key press (getting up off the ground).
+var _key_press := false
 
 
 func _ready() -> void:
@@ -255,6 +327,7 @@ func knock_down(push: Vector3) -> void:
 	_enter(State.DOWN)
 	fall = 0.0
 	rise = 0.0
+	_rise_style = 0
 	_down_for = 0.0
 	_thudded = false
 	_dust_left = 0.0
@@ -279,19 +352,63 @@ func apply_pose(pose: ProceduralPose, delta: float) -> void:
 	pose.roll = clampf(time / ROLL_TIME, 0.0, 1.0) if state == State.ROLL else 0.0
 	pose.fall = fall
 	pose.rise = rise
+	if "rise_style" in pose:
+		pose.rise_style = _rise_style
 	pose.sprint = _sprint_w
 	pose.turn = _turn_w
 
 
+## Reads the step / sprint key; Player calls it first every physics frame
+## (whatever drives the body), so a held sprint is always let go.
+## `now` is real time in seconds (tests pass their own clock).
+func read_step_key(now := -1.0) -> void:
+	if now < 0.0:
+		now = Time.get_ticks_usec() / 1e6
+	_key_step = false
+	_key_press = false
+	var down := Input.is_action_pressed("dodge") or Input.is_action_just_pressed("dodge")
+	match step_key.update(down, now):
+		TapHold.PRESS:
+			_key_press = true
+			if state == State.DOWN:
+				step_key.consume() # Getting up; the release is no step.
+			elif not _player.is_on_floor() and not _player.ledge.is_busy():
+				_key_step = true # The air dash, at once.
+				step_key.consume()
+		TapHold.TAP:
+			_key_step = true
+		TapHold.HOLD:
+			_set_sprint(true)
+		TapHold.HOLD_END:
+			_set_sprint(false)
+
+
+## Presses or lets go of `sprint` for the held step key.
+func _set_sprint(on: bool) -> void:
+	if on == sprint_held:
+		return
+	sprint_held = on
+	if on:
+		Input.action_press(&"sprint")
+	else:
+		Input.action_release(&"sprint")
+
+
+func _exit_tree() -> void:
+	_set_sprint(false)
+
+
 func _read_input() -> void:
 	var guard_jump := Input.is_action_pressed("guard") and Input.is_action_just_pressed("jump")
-	var pressed := Input.is_action_just_pressed("dodge") or guard_jump
+	var pressed := _key_step or guard_jump
 	if guard_jump:
 		_player.consume_jump()
 	if state == State.DOWN:
 		# Getting up early: a press once lying.
-		if (pressed or Input.is_action_just_pressed("jump")) and fall >= 1.0 and _down_for >= TECH_AFTER and rise <= 0.0:
+		if (_key_press or guard_jump or Input.is_action_just_pressed("jump")) and fall >= 1.0 and _down_for >= TECH_AFTER and rise <= 0.0:
 			_down_for = DOWN_TIME
+			# Jump kips up, the step key rolls away (ProceduralPose.rise_style).
+			_rise_style = 2 if _key_press or guard_jump else 1
 		return
 	if pressed:
 		_buffer = BUFFER_TIME
@@ -398,5 +515,6 @@ func cancel() -> void:
 	rise = 0.0
 	_slide = Vector3.ZERO
 	_buffer = 0.0
+	_key_step = false
 	land = 0.0
 	_land_kick = 0.0

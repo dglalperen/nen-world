@@ -117,7 +117,7 @@ func _test_axe_kick_inputs() -> void:
 	seq.cancel()
 	_step(seq, 1.0)
 	seq.press_kick()
-	_check(seq.step(DT, 0.9) == seq.low_kick, "Ko charge doesn't turn a kick into Ko (Ko is a fist)")
+	_check(seq.step(DT, 0.9) == seq.low_kick, "Ko charge keeps a kick a kick (PlayerCombat puts the Ko in the leg)")
 
 
 func _test_grab_press_and_chord() -> void:

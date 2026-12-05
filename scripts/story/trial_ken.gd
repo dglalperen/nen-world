@@ -63,7 +63,7 @@ func run(director: StoryDirector) -> void:
 	d.frame_between(player.global_position, mentor.global_position, 28.0, -4.0, 2.8, 1.5)
 	mentor.gesture("talk")
 	await d.say("Ren pushes aura out. It's loud and it's brief. Ken is the same push, held — not a flare, a wall. Even, all the way round.")
-	await d.say("Raise it with {ken}, or guard and {ren} together. Let it go with {ren}. Don't push harder; push longer.")
+	await d.say("Raise it with {ken}: guard and Ren together. Let it go with {ren}. Don't push harder; push longer.")
 	await d.say("It costs, and it tires you in a way Ten doesn't. You'll last seconds. Everybody does, at first.")
 	await d.say("When it gives out, step back into Ten and breathe. Then put it up again. I want to see it take %d blows." % NEEDED)
 	mentor.gesture("behind")
@@ -142,7 +142,7 @@ func _drill() -> void:
 		elif spent:
 			d.ui.prompt("Ken spent — Ten, and breathe")
 		else:
-			d.ui.prompt("{ken} Ken  ·  or guard + {ren}")
+			d.ui.prompt("{ken} Ken  ·  guard + Ren")
 
 
 ## Ken, read by the trial until it is learned.

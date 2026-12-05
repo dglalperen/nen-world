@@ -85,6 +85,16 @@ static func profile(phase: int) -> OpponentTier.Profile:
 			p.grab_chance = 0.35
 			p.bait_chance = 0.2
 			p.bias_lean = -0.1 # Testing your offence: he leans to defend.
+			# Round 6, as a teacher: holds Ren through your lights to show
+			# they don't move him, flares once you crowd him, charges a heavy
+			# into a turtle; launches but follows with one air blow only.
+			p.armour_chance = 0.5
+			p.flare_chance = 0.4
+			p.charge_chance = 0.4
+			p.launch_chance = 0.25
+			p.juggle_hits = 1
+			p.ko_kick_chance = 0.0
+			p.kip_up = 0.7
 		Phase.VEIL:
 			p.uses_in = true
 			p.uses_ko = false
@@ -97,6 +107,11 @@ static func profile(phase: int) -> OpponentTier.Profile:
 			p.grab_chance = 0.4
 			p.bait_chance = 0.5
 			p.parry_chance = 0.4
+			# Under In: the Ko-kicks you'd only read with Gyo, full juggles.
+			p.ko_kick_chance = 0.5
+			p.launch_chance = 0.4
+			p.juggle_hits = Strike.JUGGLE_CAP
+			p.flare_chance = 0.45
 		Phase.LAST:
 			p.uses_in = false
 			p.uses_ko = true
@@ -109,6 +124,13 @@ static func profile(phase: int) -> OpponentTier.Profile:
 			p.parry_chance = 0.0
 			p.grab_chance = 0.0
 			p.bait_chance = 0.0
+			# Nothing but the exchange: no flares, charges or juggles.
+			p.flare_chance = 0.0
+			p.armour_chance = 0.0
+			p.charge_chance = 0.0
+			p.launch_chance = 0.0
+			p.juggle_hits = 0
+			p.ko_kick_chance = 0.0
 	return p
 
 

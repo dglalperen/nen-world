@@ -58,6 +58,15 @@ func _initialize() -> void:
 	_test_bias_by_situation()
 	_test_notebook_defence_habits()
 	_test_move_data()
+	_test_round6_profiles()
+	_test_brain_flares_off_pressure()
+	_test_reflex_flare()
+	_test_brain_juggles()
+	_test_brain_ko_kicks_thin_legs()
+	_test_brain_charges_a_turtle()
+	_test_brain_launches_openings()
+	_test_brain_armours_through_lights()
+	_test_temper_seasons_round6()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -212,7 +221,15 @@ func _test_brain_respects_ren() -> void:
 	var seen := _seen(1.8)
 	seen.ren = 0.8
 	var plan := brain.decide(seen, _own(3.0))
-	_check(plan.action == Action.RETREAT, "a strong Ren up close: it steps out (%s)" % OpponentBrain.ACTION_NAMES[plan.action])
+	# Trained (steady): it steps out, or braces in Ren with its split to
+	# defence (Ken) and gives ground round them; a novice always steps out.
+	var braced := plan.action == Action.CIRCLE and plan.armour and plan.bias < -0.2
+	_check(plan.action == Action.RETREAT or braced, "a strong Ren up close: it steps out or braces in Ken (%s)" % plan.reason)
+	var novice := _brain(OpponentTier.Level.NOVICE)
+	var ran := 0
+	for i in 40:
+		ran += 1 if novice.decide(seen, _own(3.0)).action == Action.RETREAT else 0
+	_check(ran == 40, "a novice always backs off a strong Ren (%d of 40)" % ran)
 	seen.distance = 4.0
 	_check(brain.decide(seen, _own(3.0)).action == Action.CIRCLE, "a strong Ren from outside: it circles and waits")
 
@@ -618,8 +635,9 @@ func _test_brain_grabs_a_turtle() -> void:
 
 
 func _test_brain_punishes_whiffs_and_breaks() -> void:
+	# A launch is a punish too (it opens a juggle, round 6).
 	var is_heavy := func(p: OpponentBrain.Plan) -> bool:
-		return p.action == Action.ATTACK and (p.move == Move.HEAVY or p.move == Move.HIGH_KICK)
+		return p.action == Action.ATTACK and (p.move == Move.HEAVY or p.move == Move.HIGH_KICK or p.move == Move.LAUNCH)
 	var seen := _seen(1.4)
 	seen.whiffed = true
 	var adept := _count(_brain(LV.ADEPT, 3), seen, _own(0.3), 100, is_heavy)
@@ -758,3 +776,138 @@ func _test_move_data() -> void:
 		ok = ok and OpponentMoves.TELL.has(m) and OpponentMoves.DAMAGE.has(m) and OpponentMoves.GUARD_WEAR.has(m)
 	_check(ok, "every move has a tell, a damage and a guard wear")
 	_check(OpponentMoves.GUARD_WEAR[Move.HIGH_KICK] > OpponentMoves.GUARD_WEAR[Move.JAB], "a high kick wears a guard far more than a jab")
+
+
+# --- Round 6: Ren in the fight, Ko-kicks, charges, launches and juggles ----------
+
+func _test_round6_profiles() -> void:
+	var lv := [OpponentTier.profile(LV.NOVICE), OpponentTier.profile(LV.STEADY), OpponentTier.profile(LV.ADEPT)]
+	_check(lv[0].flare_chance < lv[1].flare_chance and lv[1].flare_chance < lv[2].flare_chance,
+		"Ren flares by training (%.2f < %.2f < %.2f)" % [lv[0].flare_chance, lv[1].flare_chance, lv[2].flare_chance])
+	_check(lv[0].juggle_hits == 0 and lv[1].juggle_hits == 1 and lv[2].juggle_hits == Strike.JUGGLE_CAP,
+		"juggles: none for a novice, one for steady, the full cap for an adept")
+	_check(lv[0].tech_chance < lv[2].tech_chance and lv[2].kip_up > lv[0].kip_up, "an adept techs and kips up far more")
+	_check(lv[0].ko_kick_chance == 0.0 and lv[2].ko_kick_chance > 0.3, "only a trained Ko user Ko-kicks")
+	var ok := true
+	for m in [Move.LAUNCH, Move.AIR]:
+		ok = ok and OpponentMoves.TELL.has(m) and OpponentMoves.DAMAGE.has(m) and OpponentMoves.GUARD_WEAR.has(m) \
+			and OpponentMoves.KNOCKBACK.has(m) and OpponentMoves.ID.has(m)
+	_check(ok, "launch and air blows have their data")
+	_check(OpponentMoves.knockback(Move.LAUNCH, Vector3(0, 0, 1)).y > 4.0, "the launcher lifts")
+	_check(OpponentMoves.juggle_lift(1) > OpponentMoves.juggle_lift(2) and OpponentMoves.juggle_lift(Strike.JUGGLE_CAP) == 0.0,
+		"each juggle blow lifts less, and the cap lets the body fall")
+
+
+func _flare_seen() -> OpponentBrain.Seen:
+	var seen := _seen(1.4)
+	seen.pressing = true
+	return seen
+
+
+func _test_brain_flares_off_pressure() -> void:
+	var is_flare := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.FLARE
+	var me := _own(0.3)
+	me.flare_ready = true
+	var adept := _count(_brain(LV.ADEPT, 4), _flare_seen(), me, 200, is_flare)
+	var novice := _count(_brain(LV.NOVICE, 4), _flare_seen(), me, 200, is_flare)
+	var spent := _count(_brain(LV.ADEPT, 4), _flare_seen(), _own(0.3), 200, is_flare)
+	var calm := _seen(1.4)
+	var unpressed := _count(_brain(LV.ADEPT, 4), calm, me, 200, is_flare)
+	_check(adept > 40 and adept > novice * 3, "pressed up close, an adept bursts Ren out (%d vs a novice's %d of 200)" % [adept, novice])
+	_check(spent == 0 and unpressed == 0, "never on cooldown or without pressure (%d, %d)" % [spent, unpressed])
+	var far := _flare_seen()
+	far.distance = 3.2
+	_check(_count(_brain(LV.ADEPT, 4), far, me, 100, is_flare) == 0, "never with them outside the flare's reach")
+
+
+func _test_reflex_flare() -> void:
+	var profile := OpponentTier.profile(LV.ADEPT)
+	profile.guard_chance = 1.0
+	var brain := OpponentBrain.new(profile, 11)
+	var seen := _flare_seen()
+	seen.striking = true
+	seen.their_move = &"jab"
+	var flares := 0
+	var without := 0
+	for i in 200:
+		flares += 1 if brain.reflex(seen, true, true, true) == OpponentBrain.Reflex.FLARE else 0
+		without += 1 if brain.reflex(seen, true, true, false) == OpponentBrain.Reflex.FLARE else 0
+	_check(flares > 25 and without == 0, "as a pressed blow starts it can answer with a flare (%d of 200), only when ready" % flares)
+	seen.their_move = &"grab"
+	var on_grab := 0
+	for i in 100:
+		on_grab += 1 if brain.reflex(seen, true, true, true) == OpponentBrain.Reflex.FLARE else 0
+	_check(on_grab == 0, "a grab isn't flared at (it is stepped out of)")
+
+
+func _test_brain_juggles() -> void:
+	var seen := _seen(1.3)
+	seen.airborne = true
+	var is_air := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.AIR
+	var me := _own(0.1)
+	_check(_count(_brain(LV.ADEPT, 2), seen, me, 20, is_air) == 20, "an adept follows its launch into the air")
+	me.juggle = Strike.JUGGLE_CAP
+	_check(_count(_brain(LV.ADEPT, 2), seen, me, 20, is_air) == 0, "...up to the juggle cap, then lets them fall")
+	var steady := _own(0.1)
+	steady.juggle = 1
+	_check(_count(_brain(LV.STEADY, 2), seen, steady, 20, is_air) == 0, "steady takes one air blow only")
+	_check(_count(_brain(LV.NOVICE, 2), seen, _own(0.1), 20, is_air) == 0, "a novice doesn't juggle")
+
+
+func _test_brain_ko_kicks_thin_legs() -> void:
+	var seen := _seen(1.7)
+	seen.densities[R.LEFT_LEG] = 0.3
+	seen.densities[R.RIGHT_LEG] = 0.3
+	var is_ko_kick := func(p: OpponentBrain.Plan) -> bool:
+		return p.action == Action.ATTACK and p.ko and OpponentMoves.is_kick(p.move)
+	var me := _own(4.0)
+	me.gyo = true
+	var with_gyo := _count(_brain(LV.ADEPT, 6), seen, me, 300, is_ko_kick)
+	var blind := _count(_brain(LV.ADEPT, 6), seen, _own(4.0), 300, is_ko_kick)
+	var novice := _count(_brain(LV.NOVICE, 6), seen, me, 300, is_ko_kick)
+	_check(with_gyo > 15 and blind == 0 and novice == 0,
+		"legs reading thin under its Gyo draw Ko-kicks (%d of 300; without Gyo %d, a novice %d)" % [with_gyo, blind, novice])
+
+
+func _test_brain_charges_a_turtle() -> void:
+	var seen := _seen(1.3)
+	seen.guarding = true
+	seen.guard_time = 2.0
+	seen.turtling = true
+	var is_charge := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.HEAVY and p.charge
+	var adept := _count(_brain(LV.ADEPT, 8), seen, _own(1.0), 200, is_charge)
+	var open := _count(_brain(LV.ADEPT, 8), _seen(1.3), _own(1.0), 200, is_charge)
+	_check(adept > 25 and open == 0, "a turtle gets a charged heavy (%d of 200), an open body doesn't (%d)" % [adept, open])
+
+
+func _test_brain_launches_openings() -> void:
+	var seen := _seen(1.4)
+	seen.guard_broken = true
+	var is_launch := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.LAUNCH
+	var adept := _count(_brain(LV.ADEPT, 12), seen, _own(0.3), 200, is_launch)
+	var novice := _count(_brain(LV.NOVICE, 12), seen, _own(0.3), 200, is_launch)
+	_check(adept > 40 and novice == 0, "a broken guard is launched by an adept (%d of 200), never by a novice" % adept)
+
+
+func _test_brain_armours_through_lights() -> void:
+	var seen := _flare_seen()
+	seen.distance = 1.7
+	var armoured := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.armour
+	var adept := _count(_brain(LV.ADEPT, 14), seen, _own(4.0), 300, armoured)
+	seen.strike_heavy = true
+	var heavy := _count(_brain(LV.ADEPT, 14), seen, _own(4.0), 300, armoured)
+	_check(adept > 20 and heavy == 0, "against a flurry of lights it holds Ren and trades (%d of 300), not against heavies" % adept)
+
+
+func _test_temper_seasons_round6() -> void:
+	var id := WandererIdentity.new()
+	id.temper = WandererIdentity.Temper.GRUFF
+	var gruff := WandererIdentity.season(OpponentTier.profile(LV.STEADY), id, LV.STEADY)
+	id.temper = WandererIdentity.Temper.WEARY
+	var weary := WandererIdentity.season(OpponentTier.profile(LV.STEADY), id, LV.STEADY)
+	id.temper = WandererIdentity.Temper.PLAYFUL
+	var playful := WandererIdentity.season(OpponentTier.profile(LV.STEADY), id, LV.STEADY)
+	_check(gruff.armour_chance > weary.armour_chance and gruff.charge_chance > weary.charge_chance,
+		"a gruff wanderer walks through lights and charges more than a weary one")
+	_check(weary.flare_chance < gruff.flare_chance and weary.kip_up == 0.0, "a weary one rarely flares and never kips up")
+	_check(playful.launch_chance > weary.launch_chance and playful.kip_up > gruff.kip_up, "a playful one loves the air game")

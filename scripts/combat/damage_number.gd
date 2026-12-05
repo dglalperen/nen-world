@@ -37,6 +37,20 @@ static func spawn(parent: Node, point: Vector3, result: DamageModel.Result, extr
 	return n
 
 
+## A caption alone, without a number ("ABSORBED", "COUNTER-HIT"): the same
+## pop, rise and fade, in the caption style but larger.
+static func caption(parent: Node, point: Vector3, text_: String) -> DamageNumber:
+	if parent == null:
+		return null
+	var r := DamageModel.Result.new()
+	r.damage = 0.0
+	var n := spawn(parent, point, r, "")
+	n.text = text_
+	n.font_size = 34
+	n._base_scale = 1.0
+	return n
+
+
 func _setup(result: DamageModel.Result, extra: String) -> void:
 	var amount := result.damage
 	text = str(roundi(amount)) if amount >= 1.0 else "%.1f" % amount

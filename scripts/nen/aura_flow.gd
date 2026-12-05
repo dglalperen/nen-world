@@ -10,6 +10,14 @@ extends RefCounted
 ##   time to flow (`ryu_flow_rate`).
 ## - Ko: everything into one region. That region becomes devastating and every
 ##   other region is left as bare as in Zetsu. Builds up while charging.
+##   Ko gathers into `ko_gather_region` (the right fist for an apprentice;
+##   the core, TORSO, once Ko is learned: NenController sets it) and is then
+##   released into whichever limb strikes (`release_ko(region)`): the
+##   gathered share snaps into that fist or leg at KO_SNAP_GAIN times the
+##   Ryu flow rate, with the charge held while it travels (`ko_locked`). A
+##   master's snap arrives whole by the time the blow lands; a novice's
+##   (slow ryu_flow_rate) only partly, so the blow lands thinner
+##   (`ko_arrival`). consume_ko ends it.
 ## - Gyo: a share gathers in the eyes, which lets you see aura hidden with In.
 ## - En: the shroud is stretched into a sphere around the body; anything inside
 ##   is felt. Cost grows with the square of the radius.
@@ -69,6 +77,10 @@ const BASE_SHARE := {
 	Region.RIGHT_LEG: 0.18,
 }
 
+## The Ko snap (release_ko): shares flow this many times faster than Ryu
+## while a released Ko travels from the gather point into the striking limb.
+const KO_SNAP_GAIN := 4.0
+
 ## Ryu split tuning (see the header).
 ## One HUD snap point: 10 percentage points of the offence / defence split.
 const BIAS_STEP := 0.2
@@ -108,8 +120,15 @@ var available := true
 var ryu_focus := {}
 ## Ko: held while charging; `ko_charge` builds 0..1 toward a full Ko.
 var ko_held := false
+## Where Ko sits now: the gather region while charging, the striking limb
+## once released.
 var ko_region := Region.RIGHT_ARM
 var ko_charge := 0.0
+## Where a held Ko gathers before it is released (see the header).
+var ko_gather_region := Region.RIGHT_ARM
+## A released Ko on its way into a limb: the charge neither grows nor fades
+## until consume_ko (the blow lands, misses or is cut off).
+var ko_locked := false
 var gyo := false
 ## 0..1: how far a novice has got gathering aura for Gyo (stats.gyo_ramp_time);
 ## the eyes only fill as it rises. Always 1 when the ramp time is 0.
@@ -295,12 +314,37 @@ static func read_bias(flow: AuraFlow, gyo: bool, hidden_by_in: bool, time := -1.
 	return clampf(0.35 * b + 0.3 * noise, -1.0, 1.0)
 
 
+## Sends the gathered Ko into `region` (a striking fist or leg): it snaps
+## there fast (KO_SNAP_GAIN) and the charge is held until consume_ko. Does
+## nothing without a charge.
+func release_ko(region: int) -> void:
+	if ko_charge <= 0.0:
+		return
+	ko_region = region as Region
+	ko_locked = true
+
+
+## Sets where Ko sits right now without releasing it (AI, tests, the trial).
+func set_ko_region(region: int) -> void:
+	ko_region = region as Region
+
+
+## 0..1: how much of the Ko charge has reached `region` (1 = all of it, the
+## snap complete). What a novice's slow Ryu loses on a quick blow.
+func ko_arrival(region: int) -> float:
+	if ko_charge <= 0.001 or not share.has(region):
+		return 0.0
+	var rest: float = BASE_SHARE[region] * (1.0 - ko_charge)
+	return clampf((share[region] - rest) / maxf(ko_charge, 0.001), 0.0, 1.0)
+
+
 ## Ends a Ko strike: returns how charged it was (0..1) and drops the charge.
 ## The reserve cost is reported through `ko_spent` (AP = ko_strike_cost * charge).
 func consume_ko() -> float:
 	var charge := ko_charge
 	ko_charge = 0.0
 	ko_held = false
+	ko_locked = false
 	if charge > 0.0:
 		ko_spent.emit(charge)
 	return charge
@@ -313,6 +357,7 @@ func step(delta: float, intensity_: float, available_: bool) -> void:
 		gyo = false
 		en_held = false
 		ko_held = false
+		ko_locked = false
 		clear_ryu()
 
 	# The lean flows toward its target; shut nodes (or no Ryu) let it relax
@@ -323,8 +368,11 @@ func step(delta: float, intensity_: float, available_: bool) -> void:
 	if absf(bias) < 0.0005 and lean_to == 0.0:
 		bias = 0.0
 
-	if ko_held:
+	if ko_locked:
+		pass # Released: travelling into the limb, held until it lands.
+	elif ko_held:
 		# A novice can't hold everything in one point: some spills back out.
+		ko_region = ko_gather_region
 		ko_charge = minf(ko_limit, ko_charge + stats.ko_charge_rate * delta)
 	else:
 		ko_charge = maxf(0.0, ko_charge - stats.ko_charge_rate * 3.0 * delta)
@@ -339,9 +387,10 @@ func step(delta: float, intensity_: float, available_: bool) -> void:
 		gyo_ramp = 0.0
 
 	var target := target_share()
-	var t := 1.0 - exp(-stats.ryu_flow_rate * delta)
+	var rate := stats.ryu_flow_rate * (KO_SNAP_GAIN if ko_locked else 1.0)
+	var t := 1.0 - exp(-rate * delta)
 	var eye_rate := stats.gyo_flow_rate
-	if eye_rate <= 0.0 or is_equal_approx(eye_rate, stats.ryu_flow_rate):
+	if eye_rate <= 0.0 or is_equal_approx(eye_rate, rate):
 		for region: int in share:
 			share[region] = lerpf(share[region], target[region], t)
 	else:

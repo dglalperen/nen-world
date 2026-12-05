@@ -214,7 +214,11 @@ func _test_sequencer_heavy_from_neutral_and_finisher() -> void:
 	_check(seq.step(DT, 0.0) == seq.heavy, "a heavy after a heavy is the straight again")
 	seq.cancel()
 	seq.press(true)
-	_check(seq.step(DT, 0.9) == seq.ko, "a charged fist still throws Ko on the heavy button")
+	_check(seq.step(DT, 0.9) == seq.heavy, "Ko on the heavy button stays the heavy (PlayerCombat sends the Ko into its fist)")
+	seq.cancel()
+	_step(seq, 1.0)
+	seq.press()
+	_check(seq.step(DT, 0.9) == seq.ko, "Ko on the strike button is the Ko straight")
 
 
 func _test_sequencer_kinds_round_trip() -> void:

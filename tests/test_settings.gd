@@ -40,6 +40,22 @@ func _initialize() -> void:
 	cross.button_index = JOY_BUTTON_A
 	_check(settings.event_label(cross) == "Cross", "PlayStation names")
 
+	# Layout 2 defaults (the full layout, clashes and migration: test_controls.gd).
+	var first := func(action: StringName, device: int) -> String:
+		var events: Array = settings.events_for(action, device)
+		return settings.event_to_string(events[0]) if not events.is_empty() else ""
+	_check(first.call(&"kick", 0) == "key:%d" % KEY_Q and first.call(&"heavy_attack", 0) == "key:%d" % KEY_F,
+		"kick on Q, heavy on F")
+	_check(first.call(&"interact", 0) == "key:%d" % KEY_E and first.call(&"dodge", 0) == "key:%d" % KEY_SHIFT,
+		"interact on E, step / sprint on Shift")
+	_check(first.call(&"lock_on", 0) == "mouse:%d" % MOUSE_BUTTON_MIDDLE and first.call(&"walk", 0) == "key:%d" % KEY_CTRL,
+		"lock on the middle button, walk on Ctrl")
+	_check(first.call(&"dodge", 1) == "joyb:%d" % JOY_BUTTON_B and first.call(&"kick", 1) == "joyb:%d" % JOY_BUTTON_Y
+		and first.call(&"heavy_attack", 1) == "joyb:%d" % JOY_BUTTON_RIGHT_SHOULDER, "pad: B step, Y kick, RB heavy")
+	_check(settings.events_for(&"sprint", 0).is_empty() and settings.events_for(&"grab", 0).is_empty(),
+		"sprint and grab ride on other inputs by default")
+	_check(_input_setup().LAYOUT == 2, "layout version 2")
+
 	# Graphics presets: each sets every graphics option; a hand-moved option
 	# reads as Custom until it matches a preset again.
 	settings.apply_preset("low")
@@ -61,6 +77,10 @@ func _initialize() -> void:
 	_check(GraphicsQuality.aura_shell_slot(1, 4, 1) == 0.5 and GraphicsQuality.aura_shell_slot(2, 4, 1) < 0.0, "Medium keeps one middle layer")
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
+
+
+func _input_setup() -> GDScript:
+	return load("res://scripts/core/input_setup.gd")
 
 
 func _check(ok: bool, label: String) -> void:

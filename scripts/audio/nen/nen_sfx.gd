@@ -29,6 +29,13 @@ const EVENTS := {
 	# Ren
 	&"ren_burst": [NEN + "ren_burst", &"Nen", -1.0, 0.04, 6.0, 70.0],
 	&"ren_release": [NEN + "ren_release", &"Nen", -10.0, 0.04, 4.0, 40.0],
+	# The Ren flare: the burst's heavy thump of air (Surge's landing, pitched
+	# per flare), layered under ren_burst by NenController.try_flare.
+	&"ren_flare": [NEN + "surge_land", &"Nen", -3.0, 0.04, 6.0, 60.0],
+	# Ren armour taking a light blow: a dull, dense knock.
+	&"ren_absorb": [COMBAT + "hit_reinforced", &"Combat", -7.0, 0.05, 5.0, 40.0],
+	# A body slammed into a wall.
+	&"wall_splat": [COMBAT + "throw_land", &"Combat", -5.0, 0.05, 6.0, 50.0],
 	&"exhaust": [NEN + "exhaust", &"Nen", -4.0, 0.0, 4.0, 40.0],
 	&"recover": [NEN + "recover", &"Nen", -9.0, 0.0, 4.0, 40.0],
 	# Gyo / En / Ko / Ryu
@@ -116,7 +123,7 @@ const EVENTS := {
 }
 
 ## Big moments duck the world's buses for a beat (depth 0..1, see HatsuSfx.duck).
-const DUCKS := {&"ren_burst": 0.6, &"ko_impact": 0.8, &"surge_land": 0.35, &"exhaust": 0.5,
+const DUCKS := {&"ren_burst": 0.6, &"ren_flare": 0.5, &"ko_impact": 0.8, &"surge_land": 0.35, &"exhaust": 0.5,
 	&"guard_break": 0.4, &"throw_land": 0.3}
 
 ## How long the impact pitch dips under a hit-stop (real seconds), and how far.
@@ -181,6 +188,9 @@ static func strike_landed(strike: Strike, result: DamageModel.Result, power: flo
 	if strike.ko_charge > 0.0:
 		main = play(&"ko_impact", at, strength_db(strike.ko_charge, 9.0), 1.08 - 0.12 * strike.ko_charge)
 		play(id, at, -5.0, pitch * 0.9)
+		if strike.kind == &"kick" or (strike.move and strike.move.is_kick):
+			# A Ko kick: the shin's heavy slap under the burst, lower than a fist's.
+			play(&"kick_land", at, strength_db(strike.ko_charge, 6.0) - 1.0, 0.82 - 0.08 * strike.ko_charge)
 	else:
 		# Most blows land at 0.1..0.3 power: a square root keeps a jab audible
 		# while a reinforced cross into a thin spot still stands out.

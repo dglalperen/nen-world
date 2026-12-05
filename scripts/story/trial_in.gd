@@ -7,7 +7,7 @@ extends RefCounted
 ## less time to settle it. Two of three hidden: then he looks with full Gyo
 ## and sees straight through it, because that is what Gyo does to In.
 ##
-## Until In is learned the trial reads it itself ({in}, or guard + {zetsu}).
+## Until In is learned the trial reads it itself ({in}: guard + Zetsu by default).
 ##
 ## Made to be clear on the first go:
 ## - The goal is on screen the whole time: a meter of how deep In has settled
@@ -74,7 +74,7 @@ func run(director: StoryDirector) -> void:
 	eyes.attach(mentor)
 	mentor.gesture("talk")
 	await d.say("You've read my hidden numbers. That was In: Zetsu, but only for what you show. The aura stays on; it just stops being seen.")
-	await d.say("{in} draws it in, or guard and {zetsu} together. It takes a breath to settle. Push — Ren, a strike — and it tears.")
+	await d.say("{in} draws it in: guard and Zetsu together. It takes a breath to settle. Push — Ren, a strike — and it tears.")
 	await d.say("I'll turn my back. Hide it. When I turn round, I'll look — not hard. If I see you, you lose the round.")
 	await d.say("Press {in} once and hold still. Watch the bar: once it's past the line, I won't see you. Don't press it again; that only lets it go.")
 	if nen.aura.mode != AuraState.Mode.TEN and nen.aura.mode != AuraState.Mode.REN:
@@ -161,7 +161,7 @@ func _round(round: int) -> bool:
 		_read_in()
 		d.ui.gauges.countdown = 1.0 - t / hide
 		_show_depth(hidden_below, false)
-		d.ui.prompt("{in} In  ·  or guard + {zetsu}" if not nen.in_active else "In is up. Keep still while it settles.")
+		d.ui.prompt("{in} In  ·  guard + Zetsu" if not nen.in_active else "In is up. Keep still while it settles.")
 	d.ui.gauges.countdown = 0.0
 	# He turns and looks.
 	mentor.face_point(player.global_position)

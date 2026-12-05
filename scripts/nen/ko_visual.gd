@@ -1,6 +1,10 @@
 class_name KoVisual
 extends Node3D
 ## Ko, as seen at the fist (or whichever limb AuraFlow.ko_region names).
+## Gathered at the core (once Ko is learned) it burns in front of the navel;
+## released into a strike it travels to that limb, a fist or the kicking
+## foot, at the snap's speed (AuraFlow.KO_SNAP_GAIN x the Ryu flow rate), so
+## the leg lights up as the kick comes round and a slow snap is seen lagging.
 ##
 ## The shroud itself already collapses into the limb through AuraVisual's Ryu
 ## flow. This adds what only a full concentration has:
@@ -24,7 +28,10 @@ const LIMB_POINTS := {
 	AuraFlow.Region.LEFT_ARM: ["LeftHand", "LeftHandMiddle1"],
 	AuraFlow.Region.RIGHT_LEG: ["RightFoot", "RightToeBase"],
 	AuraFlow.Region.LEFT_LEG: ["LeftFoot", "LeftToeBase"],
+	AuraFlow.Region.TORSO: ["Hips", "Spine1"],
 }
+## The core point sits this far in front of the belly (m), outside the body.
+const CORE_FORWARD := 0.2
 
 ## Set by AuraVisual before add_child.
 var visual: AuraVisual
@@ -61,6 +68,8 @@ var _wave_time := -1.0
 var _spill: GPUParticles3D
 var _spill_material: ParticleProcessMaterial
 var _jitter := 0.0
+## Where the concentration is drawn: travels to the Ko region's point.
+var _shown_point := Vector3.INF
 
 
 func _ready() -> void:
@@ -76,11 +85,20 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	var flow := visual.nen.flow
-	var point := concentration_point()
-	# The charge as shown: follows the limb's actual gathered aura, so it
-	# arrives with the flow instead of before it.
-	var gathered := clampf((visual.region_density(flow.ko_region) - 1.5) / 8.0, 0.0, 1.0)
-	var target := minf(flow.ko_charge, gathered) if flow.ko_charge > 0.0 else 0.0
+	var goal := concentration_point()
+	# The point travels with the aura: fast for a master's snap, visibly
+	# late for a novice's.
+	if _shown_point == Vector3.INF or flow.ko_charge <= 0.01:
+		_shown_point = goal
+	else:
+		var rate := flow.stats.ryu_flow_rate * (AuraFlow.KO_SNAP_GAIN if flow.ko_locked else 1.5)
+		_shown_point = _shown_point.lerp(goal, 1.0 - exp(-rate * delta))
+	var point := _shown_point
+	# The charge as shown: follows how much has actually gathered in the Ko
+	# region, so it arrives with the flow instead of before it. At the core
+	# (a wide region) it is the charge itself.
+	var gathered := 1.0 if flow.ko_region == AuraFlow.Region.TORSO else flow.ko_arrival(flow.ko_region)
+	var target := flow.ko_charge * lerpf(0.35, 1.0, gathered) if flow.ko_charge > 0.0 else 0.0
 	_shown_charge = lerpf(_shown_charge, target, 1.0 - exp(-10.0 * delta))
 	var c := _shown_charge * clampf(visual.shown_intensity, 0.0, 1.6)
 
@@ -129,15 +147,19 @@ func _process(delta: float) -> void:
 
 ## Where Ko gathers right now (between the bones of the Ko limb's fist or foot).
 func concentration_point() -> Vector3:
-	var bones: PackedInt32Array = _points.get(visual.nen.flow.ko_region, _points[AuraFlow.Region.RIGHT_ARM])
-	return visual.bone_position(bones[0]).lerp(visual.bone_position(bones[1]), 0.5)
+	var region := visual.nen.flow.ko_region
+	var bones: PackedInt32Array = _points.get(region, _points[AuraFlow.Region.RIGHT_ARM])
+	var at := visual.bone_position(bones[0]).lerp(visual.bone_position(bones[1]), 0.5)
+	if region == AuraFlow.Region.TORSO:
+		at += visual.player.visual.global_basis.z.normalized() * CORE_FORWARD
+	return at
 
 
 func _on_ko_spent(charge: float) -> void:
 	var s := clampf(charge, 0.0, 1.0)
 	if s < 0.05:
 		return
-	var point := concentration_point()
+	var point := _shown_point if _shown_point != Vector3.INF else concentration_point()
 	var forward := visual.player.visual.global_basis.z.normalized()
 	_release_point = point
 	_flash = 1.0

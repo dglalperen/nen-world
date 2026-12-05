@@ -8,13 +8,19 @@ extends Label
 ## - hanging from a ledge: climb / drop;
 ## - an object in hand: throw, Shu, set it down;
 ## - a new player who hasn't moved, looked, jumped and sprinted yet: the basics;
-## - something to fight within reach (a dummy, Tsumugi): strike, kick, grab,
-##   guard, step, Ko, Ken;
+## - something to fight within reach (a dummy, Tsumugi): strike, kick, heavy,
+##   grab, guard, step, lock on, Ko, Ken, Gyo, Ryu;
 ## - otherwise the Nen this user has learned (Ren, Zetsu, Ten, Gyo, En, Hatsu).
 ## The mouse-capture hint leads while the mouse is free. The row ends with the
 ## key that opens the full list ({hints_toggle}); the full list groups every
-## control, learned ones only in an apprenticeship. The row cross-fades when
-## the context changes instead of jumping.
+## control, learned ones only in an apprenticeship. On a pad, which has no
+## spare button for it, the row ends with the pause menu instead (its
+## Controls page draws the whole layout). The row cross-fades when the
+## context changes instead of jumping.
+##
+## Keys come from Settings.hint, which also names shared inputs (sprint =
+## the step key held, pad Zetsu = interact held) and combinations (Ken =
+## guard + Ren, grab = strike + kick), so nothing here hard-codes a key.
 ##
 ## The node stays a Label (the scene's), but draws itself; its text is empty.
 
@@ -135,9 +141,9 @@ func _compact_items() -> Array:
 		return _with_toggle(items)
 	var hands: HeldObjectHands = _player.combat.hands if _player and _player.combat else null
 	if hands and hands.holding:
-		items.append([_combo(&"throw", &"attack"), "throw"])
+		items.append([s.hint(&"throw"), "throw"])
 		if _knows(T.SHU):
-			items.append([_combo(&"shu", &"ten_toggle"), "Shu"])
+			items.append([s.hint(&"shu"), "Shu"])
 		items.append([s.hint(&"attack"), "swing"])
 		items.append([s.hint(&"interact"), "set down"])
 		return _with_toggle(items)
@@ -145,20 +151,20 @@ func _compact_items() -> Array:
 		items.append([s.move_hint(), "move"])
 		items.append(["Right Stick" if _pad() else "Mouse", "look"])
 		items.append([s.hint(&"jump"), "jump"])
-		items.append([s.hint(&"sprint"), "sprint"])
+		items.append(["hold " + s.hint(&"sprint"), "sprint"])
 		return _with_toggle(items)
 	if _fight_nearby():
 		items.append([s.hint(&"attack"), "strike"])
 		items.append([s.hint(&"kick"), "kick"])
 		items.append([s.hint(&"heavy_attack"), "heavy"])
-		items.append([_grab_hint(), "grab"])
+		items.append([s.hint(&"grab"), "grab"])
 		items.append([_guard_hint(), "guard / parry"])
-		items.append([s.hint(&"dodge"), "step"])
+		items.append(["tap " + s.hint(&"dodge"), "step"])
 		items.append([s.hint(&"lock_on"), "lock on"])
 		if _knows(T.KO):
 			items.append(["hold " + s.hint(&"ko"), "Ko"])
 		if _knows(T.KEN):
-			items.append([_combo(&"ken", &"ren"), "Ken"])
+			items.append([s.hint(&"ken"), "Ken"])
 		if _knows(T.GYO):
 			items.append([s.hint(&"gyo"), "Gyo"])
 		if _knows(T.RYU):
@@ -182,7 +188,11 @@ func _compact_items() -> Array:
 
 
 func _with_toggle(items: Array) -> Array:
-	items.append([Settings.hint(&"hints_toggle", "F1"), "all controls" if not Settings.hints_expanded else "fewer"])
+	var toggle := Settings.hint_for(&"hints_toggle", Settings.active_device)
+	if toggle.is_empty():
+		items.append([Settings.hint(&"menu"), "controls"])
+	else:
+		items.append([toggle, "all controls" if not Settings.hints_expanded else "fewer"])
 	return items
 
 
@@ -206,35 +216,35 @@ func _full_list() -> Array:
 	var sandbox := _nen == null or _nen.progress.sandbox
 	var groups: Array = []
 	var move: Array = [
-		[s.move_hint(), "move"], ["Right Stick" if pad else "Mouse", "look"], [s.hint(&"sprint"), "sprint"],
+		[s.move_hint(), "move"], ["Right Stick" if pad else "Mouse", "look"], ["hold " + s.hint(&"sprint"), "sprint"],
 		[s.hint(&"jump"), "jump (hold = higher)"], [s.hint(&"move_forward") + "/" + s.hint(&"jump"), "climb a grabbed ledge"],
 	]
 	if not pad:
 		move.insert(3, [s.hint(&"walk"), "walk"])
 		move.append(["Wheel", "zoom"])
 	groups.append(["MOVE", move])
+	var fight: Array = [[s.hint(&"attack"), "strike"], [s.hint(&"heavy_attack"), "heavy strike"],
+		[s.hint(&"kick"), "kick (chain after strikes: roundhouse)"], [_guard_hint() + "+" + s.hint(&"kick"), "axe kick"],
+		[s.hint(&"grab"), "grab and throw"], [_guard_hint(), "guard (raise just before a blow: parry)"],
+		["tap " + s.hint(&"dodge"), "aura step (no direction: back; in the air: dash)"],
+		["tap " + s.hint(&"dodge") + " then " + s.hint(&"attack"), "dash-in strike"],
+		[s.hint(&"jump") + " then " + s.hint(&"kick"), "stomp"], [s.hint(&"lock_on"), "lock on"]]
+	if _knows(T.SHU):
+		fight.append([s.hint(&"throw"), "throw a held object"])
+	groups.append(["FIGHT", fight])
 	var nen: Array = []
 	if _knows(T.REN): nen.append(["hold " + s.hint(&"ren"), "Ren"])
 	if _knows(T.ZETSU): nen.append([s.hint(&"zetsu"), "Zetsu"])
 	if _knows(T.TEN): nen.append([s.hint(&"ten_toggle"), "release Ten"])
 	if _knows(T.GYO): nen.append([s.hint(&"gyo"), "Gyo"])
 	if _knows(T.EN): nen.append(["hold " + s.hint(&"en"), "En"])
-	if _knows(T.RYU): nen.append([_guard_hint() + " + wheel / d-pad ↑↓", "Ryu split (offence / defence)"])
-	if _knows(T.KO): nen.append(["hold " + s.hint(&"ko"), "Ko"])
-	if _knows(T.KEN): nen.append([_combo(&"ken", &"ren"), "Ken"])
-	if _knows(T.IN): nen.append([_combo(&"in", &"zetsu"), "In"])
-	if _knows(T.SHU): nen.append([_combo(&"shu", &"ten_toggle"), "Shu"])
+	if _knows(T.RYU): nen.append([_guard_hint() + " + " + ("D-pad ↑↓" if pad else "wheel"), "Ryu split (offence / defence)"])
+	if _knows(T.KO): nen.append(["hold " + s.hint(&"ko"), "Ko (then strike, kick or heavy)"])
+	if _knows(T.KEN): nen.append([s.hint(&"ken"), "Ken"])
+	if _knows(T.IN): nen.append([s.hint(&"in"), "In"])
+	if _knows(T.SHU): nen.append([s.hint(&"shu"), "Shu"])
 	if not nen.is_empty():
 		groups.append(["NEN", nen])
-	var fight: Array = [[s.hint(&"attack"), "strike"], [s.hint(&"heavy_attack"), "heavy strike"],
-		[s.hint(&"kick"), "kick (chain after strikes: roundhouse)"], [_guard_hint() + "+" + s.hint(&"kick"), "axe kick"],
-		[_grab_hint(), "grab and throw"], [_guard_hint(), "guard (raise just before a blow: parry)"],
-		[s.hint(&"dodge"), "aura step (in the air: dash)"], [s.hint(&"dodge") + " then " + s.hint(&"attack"), "dash-in strike"],
-		[s.hint(&"jump") + " then " + s.hint(&"kick"), "stomp"], [s.hint(&"lock_on"), "lock on"]]
-	if _knows(T.SHU):
-		fight.append([s.hint(&"interact"), "pick up / set down"])
-		fight.append([_combo(&"throw", &"attack"), "throw"])
-	groups.append(["FIGHT", fight])
 	var hatsu: Array = []
 	if _knows(T.HATSU): hatsu.append([s.hint(&"hatsu"), "use Hatsu"])
 	if sandbox:
@@ -244,33 +254,22 @@ func _full_list() -> Array:
 		hatsu.append(["hold " + s.hint(&"ren"), "at the glass of water: learn your type"])
 	if not hatsu.is_empty():
 		groups.append(["HATSU", hatsu])
-	var system: Array = [[s.hint(&"menu"), "menu"]]
+	var system: Array = [[s.hint(&"interact"), "talk / interact / pick up"], [s.hint(&"menu"), "menu (all controls)"]]
 	if not sandbox:
 		system.append([s.hint(&"journal"), "journal"])
-	system.append([s.hint(&"hints_toggle", "F1"), "fewer hints"])
+	var toggle := s.hint_for(&"hints_toggle", s.active_device)
+	if not toggle.is_empty():
+		system.append([toggle, "fewer hints"])
 	groups.append(["SYSTEM", system])
 	return groups
 
 
-## A held technique: its own key on a keyboard, guard + the base technique on
-## a pad (no spare buttons there).
-func _combo(own: StringName, with_guard: StringName) -> String:
-	if _pad():
-		return "%s+%s" % [Settings.hint(&"guard"), Settings.hint(with_guard)]
-	return Settings.hint(own)
-
-
-## Grab: strike + kick together (the `grab` key on a keyboard if it is bound).
-func _grab_hint() -> String:
-	return "%s+%s" % [Settings.hint(&"attack"), Settings.hint(&"kick")]
-
-
-## Guard has two keyboard bindings by default (RMB and F); show both.
+## Guard, with both inputs if the player gave it a second one.
 func _guard_hint() -> String:
 	var events := Settings.events_for(&"guard", Settings.active_device)
 	if events.size() < 2:
 		return Settings.hint(&"guard")
-	return "%s/%s" % [Settings.event_label(events[0]), Settings.event_label(events[1])]
+	return "%s/%s" % [Settings.short_label(events[0]), Settings.short_label(events[1])]
 
 
 # --- Drawing --------------------------------------------------------------------

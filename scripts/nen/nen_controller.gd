@@ -9,6 +9,25 @@ extends Node
 ## (G / d-pad up), hold En (E / d-pad down) to spread it, hold Ko (Q / left
 ## shoulder) to gather everything into the right fist.
 ##
+## Ko gathers into the core once learned (AuraFlow.ko_gather_region = TORSO;
+## an apprentice still gathers it in the right fist) and PlayerCombat sends
+## it into whichever limb strikes next: a punch's fist, a kick's leg.
+##
+## Ren in battle (the anti-pressure burst and the stance):
+## - Ren flare: the moment Ren is raised with a fighter close (FLARE_ENGAGE
+##   m), the aura bursts outward. Everyone within FLARE_RADIUS is shoved off
+##   and their windup broken (`on_ren_flare(from, strength)` on dummies,
+##   partners, wanderers; a remote player's own machine through
+##   PlayerCombat.remote_flare_hook / NetPvp), scaled by the Ren output the
+##   body has trained and by Ren skill, falling off with distance. It costs
+##   FLARE_COST AP and then rests FLARE_COOLDOWN s: inside that, Ren rises
+##   without a flare. `ren_flare` tells HUD, sound and tips.
+## - Held: intensity thickens every region, so strikes land harder and the
+##   body takes less (DamageModel on the densities); PlayerCombat adds the
+##   extra knockback and the armour (light blows don't flinch). Holding it
+##   past REN_FATIGUE_START s tires it: the push sags (`ren_fatigue`) until
+##   it is let down. `ren_effect()` is the live readout the HUD shows.
+##
 ## Other systems request Ryu through `flow.set_ryu(region, amount)` (a strike
 ## pulls aura to the fist, a guard to the forearms) and read `flow.density()`.
 ##
@@ -72,6 +91,24 @@ signal in_changed(on: bool)
 signal shu_changed(on: bool)
 ## The chosen Ryu split moved (AuraFlow.target_bias, -1 defence .. +1 offence).
 signal ryu_bias_changed(value: float)
+## Raising Ren burst outward in a fight (see the header): `strength` 0..~1.3
+## at the body, `shoved` how many fighters it reached.
+signal ren_flare(strength: float, shoved: int)
+
+## Ren flare tuning (see the header).
+const FLARE_RADIUS := 2.5
+## A fighter this close makes raising Ren a flare (in battle); further off
+## Ren just rises, for free.
+const FLARE_ENGAGE := 4.5
+const FLARE_COOLDOWN := 6.0
+const FLARE_COST := 8.0
+## Groups a flare reaches (anyone with on_ren_flare).
+const FLARE_GROUPS := [&"training_dummy", &"sparring_partner", &"mentor_fighter", &"wanderer", &"remote_player"]
+## Ren held this long (s) starts to tire; at REN_FATIGUE_FULL the push has
+## sagged by REN_FATIGUE_SAG.
+const REN_FATIGUE_START := 4.0
+const REN_FATIGUE_FULL := 12.0
+const REN_FATIGUE_SAG := 0.35
 
 ## Script per category, created the first time the category is selected.
 const HATSU_SCRIPTS := {
@@ -143,6 +180,13 @@ var _shu_trained := 0.0
 var _en_by_guard := false
 ## Ryu split wheel steps from _unhandled_input, applied in _read_input.
 var _bias_steps := 0
+## Game clock (s) and when the next Ren flare is ready.
+var _clock := 0.0
+var flare_ready_at := 0.0
+## 0..1: how tired a long-held Ren is (its push sags by REN_FATIGUE_SAG).
+var ren_fatigue := 0.0
+## Seconds Ren has been held without a break (combat fatigue).
+var _ren_streak := 0.0
 
 
 ## Ken is being held.
@@ -202,6 +246,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_clock += delta
 	if _stats_dirty:
 		_recompute_stats()
 	if not _combat_bound:
@@ -216,6 +261,7 @@ func _physics_process(delta: float) -> void:
 		+ veil.drain_per_second() + (shu_drain if can_use else 0.0)
 	aura.step(delta)
 	aura.strain = move_toward(aura.strain, 0.0, delta * 0.7)
+	_step_ren_fatigue(delta)
 	_report_training(delta)
 
 
@@ -576,7 +622,8 @@ func _read_input() -> void:
 		aura.set_mode(AuraState.Mode.REN)
 	if aura.mode == AuraState.Mode.REN:
 		if ren > 0.05:
-			aura.ren_drive = ren
+			# A long-held Ren tires: the push sags (see the header).
+			aura.ren_drive = ren * (1.0 - REN_FATIGUE_SAG * ren_fatigue)
 		else:
 			aura.set_mode(AuraState.Mode.TEN)
 
@@ -666,6 +713,9 @@ func _apply_gates(settle: bool) -> void:
 		flow.en_held = false
 	if not knows(T.KO):
 		flow.ko_held = false
+	# An apprentice gathers Ko in the fist; once learned it gathers at the
+	# core and goes into whichever limb strikes (PlayerCombat).
+	flow.ko_gather_region = AuraFlow.Region.TORSO if knows(T.KO) else AuraFlow.Region.RIGHT_ARM
 	if not progress.awakened:
 		aura.rest_mode = AuraState.Mode.DORMANT
 		aura.force_mode(AuraState.Mode.DORMANT)
@@ -976,6 +1026,7 @@ func _on_move_milestone(key: String, milestone: int) -> void:
 
 func _on_ren_burst(strength: float) -> void:
 	ren_burst.emit(strength)
+	try_flare()
 	var shape := SphereShape3D.new()
 	shape.radius = burst_radius
 	var query := PhysicsShapeQueryParameters3D.new()
@@ -991,3 +1042,115 @@ func _on_ren_burst(strength: float) -> void:
 		var falloff := 1.0 - clampf(offset.length() / burst_radius, 0.0, 1.0)
 		var direction := (Vector3(offset.x, 0.0, offset.z).normalized() + Vector3.UP * 0.35).normalized()
 		rigid.apply_central_impulse(direction * burst_impulse * strength * falloff * falloff)
+
+
+# --- Ren in battle ------------------------------------------------------------------
+
+func _step_ren_fatigue(delta: float) -> void:
+	if aura.mode == AuraState.Mode.REN and not aura.ken:
+		_ren_streak += delta
+	else:
+		_ren_streak = maxf(0.0, _ren_streak - delta * 2.0)
+	var want := smoothstep(REN_FATIGUE_START, REN_FATIGUE_FULL, _ren_streak)
+	ren_fatigue = move_toward(ren_fatigue, want, delta * (0.5 if want > ren_fatigue else 0.25))
+
+
+## True if a flare could go off now (cooldown over, enough AP, nodes open).
+func flare_ready() -> bool:
+	return _clock >= flare_ready_at and techniques_available and aura.reserve >= FLARE_COST
+
+
+## Seconds until the next flare (0 when ready).
+var flare_cooldown_left: float:
+	get: return maxf(0.0, flare_ready_at - _clock)
+
+
+## How hard this body's Ren flare bursts (0.3..1.3): the Ren output it has
+## trained (ren_ceiling), Ren skill, and how full the reserve is.
+func flare_power() -> float:
+	var output := clampf((aura.stats.ren_ceiling - 1.0) / 2.5, 0.35, 1.3)
+	var know := lerpf(0.6, 1.0, skill(T.REN))
+	return output * know * lerpf(0.7, 1.0, aura.reserve_ratio)
+
+
+## The fighters a flare would reach and how hard: [[node, strength], ...]
+## (strength falls off with distance inside FLARE_RADIUS). Pure on the
+## scene, so tests can ask without firing one.
+func flare_targets(power: float) -> Array:
+	var out: Array = []
+	if _body == null or not _body.is_inside_tree():
+		return out
+	var seen := {}
+	for group: StringName in FLARE_GROUPS:
+		for node in _body.get_tree().get_nodes_in_group(group):
+			var body := node as Node3D
+			if body == null or body == _body or seen.has(body):
+				continue
+			seen[body] = true
+			var d := Vector2(body.global_position.x - _body.global_position.x,
+				body.global_position.z - _body.global_position.z).length()
+			if d > FLARE_RADIUS or absf(body.global_position.y - _body.global_position.y) > 2.0:
+				continue
+			var falloff := 1.0 - 0.6 * pow(d / FLARE_RADIUS, 2.0)
+			out.append([body, power * falloff])
+	return out
+
+
+## Someone to burst at: a fighter within FLARE_ENGAGE.
+func _fighter_near() -> bool:
+	if _body == null or not _body.is_inside_tree():
+		return false
+	for group: StringName in FLARE_GROUPS:
+		for node in _body.get_tree().get_nodes_in_group(group):
+			var body := node as Node3D
+			if body and body != _body and body.global_position.distance_to(_body.global_position) <= FLARE_ENGAGE:
+				return true
+	return false
+
+
+## The Ren flare (see the header). Called as Ren is raised; does nothing on
+## a puppet, inside the cooldown, without the AP, or with nobody near.
+## Returns how many fighters it shoved (-1 if it didn't go off).
+func try_flare() -> int:
+	var player := _body as Player
+	if player == null or player.remote or not flare_ready() or not _fighter_near():
+		return -1
+	var power := flare_power()
+	aura.spend(FLARE_COST)
+	flare_ready_at = _clock + FLARE_COOLDOWN
+	var shoved := 0
+	for pair: Array in flare_targets(power):
+		var target: Node3D = pair[0]
+		var strength: float = pair[1]
+		if target is Player and (target as Player).remote:
+			if PlayerCombat.remote_flare_hook.is_valid():
+				PlayerCombat.remote_flare_hook.call(target, strength)
+				shoved += 1
+		elif target.has_method(&"on_ren_flare"):
+			target.call(&"on_ren_flare", _body, strength)
+			shoved += 1
+	if PlayerCombat.remote_flare_hook.is_valid():
+		PlayerCombat.remote_flare_hook.call(null, power) # Others see the burst on our puppet.
+	FeelFx.ren_flare(_body.get_tree().current_scene, _body.global_position, power, FLARE_RADIUS)
+	NenSfx.play(&"ren_flare", _body, NenSfx.strength_db(clampf(power, 0.0, 1.0), 6.0), 1.05 - 0.12 * clampf(power, 0.0, 1.0))
+	ren_flare.emit(power, shoved)
+	return shoved
+
+
+## What Ren is doing for this body right now, for the HUD: strikes (how
+## much harder a strike lands than at Ten, from the striking arm's density
+## and Ren's strength), body (how much less a blow on the torso does),
+## ap (AP per second it costs, net), on (Ren held). Computed from the live
+## densities, not a table, so Ryu, Ko and fatigue show in it.
+func ren_effect() -> Dictionary:
+	var on := aura.mode == AuraState.Mode.REN
+	var I := maxf(aura.intensity, 0.05)
+	var arm := flow.density(AuraFlow.Region.RIGHT_ARM)
+	var torso := flow.density(AuraFlow.Region.TORSO)
+	var at_ten_arm := arm / I
+	var at_ten_torso := torso / I
+	var strike := DamageModel.multiplier(arm, 1.0, strength_multiplier) \
+		/ maxf(DamageModel.multiplier(at_ten_arm, 1.0, 1.0), 0.001)
+	var body := DamageModel.multiplier(1.0, at_ten_torso) / maxf(DamageModel.multiplier(1.0, torso), 0.001)
+	return {"on": on, "strikes": strike, "body": body, "ap": -aura.net_flow, "fatigue": ren_fatigue,
+		"flare_in": flare_cooldown_left}

@@ -769,7 +769,7 @@ func _input(event: InputEvent) -> void:
 		_try_start()
 	elif pressed and event.is_action("ko"):
 		_switch_move(-1)
-	elif pressed and ((event.is_action("en") and not pad) or (event.is_action("sprint") and event is InputEventJoypadButton)):
+	elif pressed and ((event.is_action("en") and not pad) or (event.is_action("heavy_attack") and event is InputEventJoypadButton)):
 		_switch_move(1)
 	elif pressed and (event.is_action("ui_accept") or event.is_action("interact")):
 		if _time - _opened_at > 0.2:

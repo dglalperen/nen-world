@@ -13,6 +13,14 @@ extends Node3D
 ##   block: a parry costs the guard nothing, it reads as a click, not a crunch);
 ## - guard_shatter: the guard's aura bursting apart when it is worn to nothing,
 ##   flecks flung out in a ring and a slow cloud of shroud drifting down.
+## - ren_flare: Ren raised in a fight bursting outward: a low ring of white
+##   shroud rolling out along the ground to the flare's reach, a pressure
+##   ring at chest height and a pale flash, the smoke thinning as it goes;
+## - armour_flare: a light blow taken in Ren's shroud: a small, dense white
+##   bloom flattened against the body and a few flecks, no splash;
+## - charge_glint: a held heavy reaching full charge: a hard glint at the fist;
+## - wall_splat: a body slammed into a wall: dust and grit off the wall and
+##   a ring across its face.
 ## Each frees itself when done. Particle counts are small on purpose.
 
 const LIFETIME := 1.6
@@ -187,6 +195,121 @@ static func guard_shatter(parent: Node, point: Vector3) -> FeelFx:
 		cloud.color_ramp = _ramp(Color(0.96, 0.97, 1.0), 0.45)
 		cloud.angle_max = 360.0
 		fx._emit(cloud, _wisp_material, 10, 1.1, 0.3, 0.85)
+	return fx
+
+
+## The Ren flare at `point` (feet), `power` 0.3..1.3, reaching about
+## `radius` m (NenController.FLARE_RADIUS; passed in so this file stays free
+## of the player's dependencies). Low quality: the rings and the flash only.
+static func ren_flare(parent: Node, point: Vector3, power: float, radius := 2.5) -> FeelFx:
+	if parent == null:
+		return null
+	_build_shared()
+	var low := GraphicsQuality.level(&"effects") == GraphicsQuality.LOW
+	var p := clampf(power, 0.3, 1.3)
+	var fx := FeelFx.new()
+	parent.add_child(fx)
+	fx.global_position = point
+	var reach := radius * (0.8 + 0.25 * p)
+	fx._emit_ring(Vector3.UP, reach, 0.34, Color(1.25, 1.25, 1.3, 0.75))
+	var chest := FeelFx.new()
+	fx.add_child(chest)
+	chest.position = Vector3.UP * 1.1
+	chest._emit_ring(Vector3.UP, reach * 0.8, 0.26, Color(1.1, 1.1, 1.15, 0.5))
+	chest._emit_flash(1.2 + 0.6 * p, Color(1.3, 1.3, 1.35, 0.55), 0.2)
+	if not low:
+		# The shroud rolling out along the ground: slow, soft, thinning.
+		var roll := ParticleProcessMaterial.new()
+		roll.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
+		roll.emission_ring_axis = Vector3.UP
+		roll.emission_ring_radius = 0.35
+		roll.emission_ring_inner_radius = 0.2
+		roll.emission_ring_height = 0.2
+		roll.direction = Vector3(1, 0.15, 0)
+		roll.spread = 180.0
+		roll.flatness = 0.85
+		roll.initial_velocity_min = 4.0 + 2.0 * p
+		roll.initial_velocity_max = 6.5 + 3.0 * p
+		roll.damping_min = 5.0
+		roll.damping_max = 7.0
+		roll.gravity = Vector3(0.0, 0.5, 0.0)
+		roll.scale_min = 0.8
+		roll.scale_max = 1.5
+		roll.scale_curve = _curve_texture([Vector2(0.0, 0.4), Vector2(0.4, 1.0), Vector2(1.0, 1.6)])
+		roll.color_ramp = _ramp(Color(0.97, 0.98, 1.0), 0.42)
+		roll.angle_max = 360.0
+		fx._emit(roll, _wisp_material, int(18 + 14 * p), 0.9, 0.55, 0.95)
+		# A column of aura thrown up off the body.
+		var lift := ParticleProcessMaterial.new()
+		lift.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+		lift.emission_sphere_radius = 0.35
+		lift.direction = Vector3.UP
+		lift.spread = 35.0
+		lift.initial_velocity_min = 1.5
+		lift.initial_velocity_max = 3.5 + 1.5 * p
+		lift.damping_min = 3.0
+		lift.damping_max = 5.0
+		lift.scale_min = 0.7
+		lift.scale_max = 1.3
+		lift.scale_curve = _curve_texture([Vector2(0.0, 0.5), Vector2(0.5, 1.0), Vector2(1.0, 1.4)])
+		lift.color_ramp = _ramp(Color(0.97, 0.98, 1.0), 0.35)
+		lift.angle_max = 360.0
+		chest._emit(lift, _wisp_material, int(8 + 8 * p), 0.8, 0.4, 0.9)
+	return fx
+
+
+## A light blow absorbed by Ren's shroud at `point`, `normal` toward the
+## attacker, `ren` 0..1 (denser for more).
+static func armour_flare(parent: Node, point: Vector3, normal: Vector3, ren: float) -> FeelFx:
+	if parent == null:
+		return null
+	_build_shared()
+	var fx := FeelFx.new()
+	parent.add_child(fx)
+	fx.global_position = point
+	var n := normal.normalized() if normal.length_squared() > 0.001 else Vector3.BACK
+	var r := clampf(ren, 0.2, 1.0)
+	fx._emit_flash(0.45 + 0.35 * r, Color(1.5, 1.5, 1.55, 0.85), 0.14)
+	fx._emit_ring(n, 0.35 + 0.2 * r, 0.16, Color(1.3, 1.3, 1.35, 0.7))
+	if GraphicsQuality.level(&"effects") != GraphicsQuality.LOW:
+		var process := ParticleProcessMaterial.new()
+		process.direction = n
+		process.spread = 70.0
+		process.flatness = 0.6
+		process.initial_velocity_min = 1.5
+		process.initial_velocity_max = 3.0
+		process.damping_min = 10.0
+		process.damping_max = 14.0
+		process.scale_min = 0.5
+		process.scale_max = 0.9
+		process.scale_curve = _curve_texture([Vector2(0.0, 1.0), Vector2(1.0, 0.2)])
+		process.color_ramp = _ramp(Color(1.0, 1.0, 1.0), 0.9)
+		fx._emit(process, _spark_material, 8, 0.25, 0.05, 1.0)
+	return fx
+
+
+## A held heavy at full charge: a hard little glint at the fist.
+static func charge_glint(parent: Node, point: Vector3) -> FeelFx:
+	if parent == null:
+		return null
+	_build_shared()
+	var fx := FeelFx.new()
+	parent.add_child(fx)
+	fx.global_position = point
+	fx._emit_flash(0.4, Color(1.8, 1.8, 1.9, 0.9), 0.18)
+	fx._emit_ring(Vector3.UP, 0.3, 0.16, Color(1.4, 1.4, 1.45, 0.7))
+	return fx
+
+
+## A body slammed into a wall at `point`, `normal` out of the wall.
+static func wall_splat(parent: Node, point: Vector3, normal: Vector3) -> FeelFx:
+	if parent == null:
+		return null
+	var fx := dust(parent, point, normal, 0.8)
+	if fx == null:
+		return null
+	fx._emit_ring(normal, 0.8, 0.22, Color(1.1, 1.1, 1.15, 0.6))
+	fx._emit_flash(0.6, Color(1.2, 1.2, 1.25, 0.5), 0.14)
 	return fx
 
 

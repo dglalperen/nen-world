@@ -212,6 +212,33 @@ static var REEL_LEAD := Arm.new(Vector3(22, -26, 8), Vector3(0.6, -0.3, -1), -40
 static var REEL_REAR := Arm.new(Vector3(24, -30, 2), Vector3(0.6, -0.3, -1), -50.0, 0.3, 10.0)
 
 
+## Charged heavy, held (0..1 deep): a power straight cocked. The body sinks
+## and winds away over the rear leg, the rear fist drawn back by the cheek
+## with the elbow behind, the lead hand reaching out half open to measure the
+## distance. Starts from the fighting stance so the charge never snaps in.
+static var HEAVY_CHARGE_BODY := Body.make({"twist": -40.0, "hip_yaw": -15.0, "crouch": 20.0, "lean": 2.0,
+	"side": 5.0, "stride": 12.0, "shift": Vector3(-2.5, -2.0, -6.0), "neck": 7.0, "pro_r": -14.0,
+	"up_r": -3.0, "pro_l": 9.0, "up_l": 4.0})
+static var HEAVY_CHARGE_REAR := Arm.new(Vector3(-5, 7, -5), Vector3(0.4, -1, -0.7), 15.0, 1.0)
+static var HEAVY_CHARGE_LEAD := Arm.new(Vector3(-7, 3, 42), Vector3(0.5, -1, 0.0), 55.0, 0.45, 10.0)
+
+## Ren flare: the aura bursts out of the whole body at once. Chest thrown
+## open, head back, knees sunk and wide, both arms flung out and down with
+## the fists clenched, as if the burst pushed them open.
+static var REN_FLARE_BODY := Body.make({"crouch": 16.0, "width": 9.0, "lean": -8.0, "neck": -12.0, "head": -6.0,
+	"up_l": -5.0, "up_r": -5.0, "pro_l": -12.0, "pro_r": -12.0, "shift": Vector3(0, -2, -2)})
+static var REN_FLARE_ARM := Arm.new(Vector3(42, -16, 8), Vector3(0.2, -1, -0.6), -60.0, 1.0, -10.0)
+
+
+## The charged heavy's body at `charge` (0..1): from the fighting stance to
+## the full coil, trembling only near full charge.
+static func heavy_charge_body(charge: float) -> Body:
+	var c := clampf(charge, 0.0, 1.0)
+	var b := FIGHT_BODY.lerp_to(HEAVY_CHARGE_BODY, 0.45 + 0.55 * c)
+	b.tremble = 0.5 * smoothstep(0.65, 1.0, c)
+	return b
+
+
 ## Builds the stance frame from smoothed layer weights.
 static func stance(fight: float, guard: float, ko: float, ko_charge: float, en: float,
 		en_open: float, gyo: float) -> Frame:
@@ -245,7 +272,10 @@ static func ko_coil_body(charge: float) -> Body:
 ## Per strike kind: the arm at windup and at full extension (striking side),
 ## the off arm, and the body at windup and extension. `aim` (cm) raises or
 ## lowers the extended fist (head vs body shots).
-static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> Dictionary:
+## `mods` (optional): "charge" (0..1, a charged heavy released from the
+## charge pose), "ko" (0..1, Ko riding the limb: bigger and more committed),
+## "flying" (bool, a kick leapt out of a sprint).
+static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float, mods: Dictionary = {}) -> Dictionary:
 	var start_body: Body
 	var wind_body: Body
 	var ext_body: Body
@@ -265,7 +295,7 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 		StrikeMove.Kind.JAB:
 			start_body = FIGHT_BODY
 			wind_body = FIGHT_BODY.plus({"twist": 5.0, "crouch": 3.0, "lean": -1.0, "shift": Vector3(0, 0, -1.5)})
-			ext_body = FIGHT_BODY.plus({"twist": -14.0, "lean": 4.0, "side": -2.0, "shift": Vector3(0.5, 0, 3),
+			ext_body = FIGHT_BODY.plus({"twist": -14.0, "hip_yaw": -4.0, "lean": 4.0, "side": -2.0, "shift": Vector3(0.5, 0, 3),
 				"pro_l": 14.0, "up_l": 6.0, "neck": 2.0})
 			start_arm = FIGHT_LEAD
 			wind_arm = Arm.new(FIGHT_LEAD.offset + Vector3(1, -2, -4), FIGHT_LEAD.pole, 20.0, 1.0)
@@ -325,11 +355,11 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 			# whips in low across the lead thigh; the lead leg stays planted.
 			start_body = FIGHT_BODY
 			wind_body = FIGHT_BODY.plus({"twist": -8.0, "hip_yaw": -6.0, "crouch": 3.0, "shift": Vector3(1, -0.5, -1)})
-			ext_body = FIGHT_BODY.plus({"twist": 26.0, "hip_yaw": 38.0, "lean": 3.0, "side": -8.0, "crouch": 4.0,
+			ext_body = FIGHT_BODY.plus({"twist": 26.0, "hip_yaw": 38.0, "lean": 3.0, "side": -8.0, "crouch": 7.0,
 				"shift": Vector3(4, -1, 3), "pro_l": 6.0, "neck": 2.0})
 			start_arm = FIGHT_REAR
 			wind_arm = Arm.new(Vector3(-5, 4, 16), FIGHT_REAR.pole, 20.0, 1.0)
-			ext_arm = Arm.new(Vector3(6, -30, 4), Vector3(0.4, -0.2, -1), -10.0, 1.0)
+			ext_arm = Arm.new(Vector3(10, -32, -10), Vector3(0.4, -0.2, -1), -10.0, 1.0)
 			off_start = FIGHT_LEAD
 			off_ext = Arm.new(Vector3(-11, 11, 21), Vector3(0.3, -1, 0.3), 10.0, 1.0)
 			leg_wind = Leg.new(34.0, 16.0, 35.0, 72.0, 20.0, 12.0)
@@ -343,7 +373,7 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 			wind_body = FIGHT_BODY.plus({"twist": -12.0, "hip_yaw": 10.0, "lean": -2.0, "side": -4.0, "crouch": 4.0,
 				"shift": Vector3(2, -1, -2)})
 			ext_body = FIGHT_BODY.plus({"twist": 34.0, "hip_yaw": 66.0, "lean": -6.0 - 6.0 * high, "side": -14.0 - 6.0 * high,
-				"crouch": 3.0, "shift": Vector3(5, 0.5, 2), "neck": 4.0, "pro_l": 6.0})
+				"crouch": 7.0, "shift": Vector3(5, 0.5, 2), "neck": 4.0, "pro_l": 6.0})
 			start_arm = FIGHT_REAR
 			wind_arm = Arm.new(Vector3(-4, 2, 14), FIGHT_REAR.pole, 10.0, 1.0)
 			ext_arm = Arm.new(Vector3(8, -42, -8), Vector3(0.3, -0.1, -1), -20.0, 1.0)
@@ -448,16 +478,96 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 			off_start = KO_AIM
 			off_ext = Arm.new(Vector3(-10, -8, 12), Vector3(0.5, -0.6, -1), -30.0, 1.0)
 
+	# Per-move shaping: the arc the fist travels (a bulge added at the middle
+	# of the snap, in the arm's mirrored frame), how far the limb overshoots
+	# before it settles, and which foot pivots on its ball as the hips turn
+	# over (rear foot on rear-hand power shots, the lead foot on the hook).
+	var arc := Vector3(1.0, 0.0, 0.0)
+	var overshoot := 0.8
+	var pivot := 0.0
+	var pivot_side := 1
+	match move.kind:
+		StrikeMove.Kind.JAB:
+			arc = Vector3(0.0, 1.0, -1.0)
+			overshoot = 0.7
+		StrikeMove.Kind.CROSS:
+			arc = Vector3(2.0, 1.0, -1.0)
+			pivot = 0.65
+		StrikeMove.Kind.HOOK:
+			# The fist swings out and round on a level arc, elbow up.
+			arc = Vector3(14.0, 1.0, 4.0)
+			overshoot = 1.1
+			pivot = 0.8
+			pivot_side = 0
+		StrikeMove.Kind.HEAVY, StrikeMove.Kind.DASH, StrikeMove.Kind.KO:
+			arc = Vector3(3.0, 2.0, -2.0)
+			overshoot = 1.2
+			pivot = 1.0
+		StrikeMove.Kind.UPPERCUT:
+			# A J-shaped scoop: low and forward under the line first, then
+			# rising steeply close in front (not a straight diagonal).
+			arc = Vector3(2.0, -6.0, 9.0)
+			overshoot = 1.1
+			pivot = 0.75
+		StrikeMove.Kind.THROW:
+			arc = Vector3(0.0, 8.0, -4.0)
+			pivot = 0.6
+		StrikeMove.Kind.GRAB:
+			arc = Vector3(0.0, 2.0, 0.0)
+			overshoot = 0.4
+		_:
+			arc = Vector3.ZERO
+			overshoot = 0.5
+
+	# Modifiers: a charged heavy starts from the charge pose instead of the
+	# plain load; Ko riding any limb (strike_ko) makes the whole move bigger
+	# and more committed: a deeper load, more hip, more reach.
+	var charge: float = clampf(float(mods.get("charge", 0.0)), 0.0, 1.0)
+	var power: float = clampf(float(mods.get("ko", 0.0)), 0.0, 1.0)
+	var flying: bool = bool(mods.get("flying", false)) and leg_ext != null
+	if move.kind == StrikeMove.Kind.HEAVY and charge > 0.0:
+		var coil := heavy_charge_body(charge)
+		start_body = start_body.lerp_to(coil, charge)
+		wind_body = wind_body.lerp_to(coil.plus({"twist": -3.0, "crouch": 2.0}), charge)
+		start_arm = start_arm.lerp_to(HEAVY_CHARGE_REAR, charge)
+		wind_arm = wind_arm.lerp_to(HEAVY_CHARGE_REAR, charge)
+		off_start = off_start.lerp_to(HEAVY_CHARGE_LEAD, charge)
+		ext_body = ext_body.plus({"twist": 6.0 * charge, "hip_yaw": 4.0 * charge, "lean": 3.0 * charge,
+			"shift": Vector3(0.5, -0.5, 3.0) * charge})
+	if power > 0.0 and move.kind != StrikeMove.Kind.KO:
+		wind_body = FIGHT_BODY.lerp_to(wind_body, 1.0 + 0.7 * power)
+		ext_body = FIGHT_BODY.lerp_to(ext_body, 1.0 + 0.35 * power)
+		overshoot += 0.4 * power
+		if leg_ext != null:
+			leg_wind = Leg.new(leg_wind.flex + 8.0 * power, leg_wind.abduct, leg_wind.roll,
+				leg_wind.knee + 10.0 * power, leg_wind.foot, leg_wind.yaw + 6.0 * power)
+			leg_ext = Leg.new(leg_ext.flex + 10.0 * power, leg_ext.abduct + 4.0 * power, leg_ext.roll,
+				leg_ext.knee, leg_ext.foot, leg_ext.yaw - 6.0 * power)
+	if flying:
+		# Leaping kick: thrown off both feet, the body leans back over the
+		# kick, the leg reaches higher and both arms swing up for balance.
+		ext_body = ext_body.plus({"lean": -6.0, "crouch": -6.0, "neck": 4.0})
+		leg_ext = Leg.new(leg_ext.flex + 12.0, leg_ext.abduct, leg_ext.roll, leg_ext.knee, leg_ext.foot, leg_ext.yaw)
+		ext_arm = Arm.new(Vector3(16, -6, 6), Vector3(0.5, -0.6, -1), -30.0, 1.0)
+
 	# Timeline -> keyframe blend factors.
 	var w := move.windup
 	var x := move.extend
 	var a := _smooth(clampf(t / w, 0.0, 1.0))
 	var u := clampf((t - w) / x, 0.0, 1.0)
 	var e := 1.0 - pow(1.0 - u, 3.0) # snap out, sharp stop
-	# The body leads: hips and shoulders start turning before the arm fires.
-	var ub := clampf((t - w * 0.7) / (x * 0.9 + w * 0.3), 0.0, 1.0)
-	var eb := _smooth(ub)
+	# The limb overshoots a touch past the target line, then settles (the
+	# follow-through), instead of stopping dead on the keyframe.
+	var e_limb := _out_back(u, overshoot)
+	# The body leads: the hips start turning first, the shoulders after them,
+	# the arm fires last (a whip from the ground up).
+	var eb_hips := _smooth(clampf((t - w * 0.5) / (x * 0.8 + w * 0.5), 0.0, 1.0))
+	var eb := _smooth(clampf((t - w * 0.72) / (x * 0.95 + w * 0.28), 0.0, 1.0))
 	var r := _smooth(clampf((t - move.recover_start) / move.recover, 0.0, 1.0))
+	var r_lin := clampf((t - move.recover_start) / move.recover, 0.0, 1.0)
+	# The fist comes back faster than the body settles (back to the guard on
+	# the line it went out on), then eases in.
+	var r_arm := 1.0 - pow(1.0 - _smooth(clampf(r_lin / 0.7, 0.0, 1.0)), 1.6)
 	var follow := sin(clampf((t - w - x) / move.hold, 0.0, 1.0) * PI) if t > w + x else 0.0
 
 	var body: Body
@@ -465,8 +575,9 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 	var off: Arm
 	var leg: Leg = null
 	if leg_ext != null:
+		var e_leg := _out_back(u, 0.6 + 0.4 * power)
 		if t < move.recover_start:
-			leg = STANCE_LEG.lerp_to(leg_wind, a).lerp_to(leg_ext, e)
+			leg = STANCE_LEG.lerp_to(leg_wind, a).lerp_to(leg_ext, e_leg)
 			# Follow-through: the leg carries on across a touch (roundhouse) or
 			# down (axe) before it is pulled back.
 			leg.yaw -= 8.0 * follow
@@ -479,8 +590,19 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 		else:
 			leg = leg_ext.lerp_to(STANCE_LEG, r)
 	if t < move.recover_start:
-		body = start_body.lerp_to(wind_body, a).lerp_to(ext_body, eb)
-		arm = start_arm.lerp_to(wind_arm, a).lerp_to(ext_arm, e)
+		var loaded := start_body.lerp_to(wind_body, a)
+		body = loaded.lerp_to(ext_body, eb)
+		var hips := loaded.lerp_to(ext_body, eb_hips)
+		body.hip_yaw = hips.hip_yaw
+		body.shift = hips.shift
+		body.stride = hips.stride
+		body.crouch = hips.crouch
+		# Follow-through: the torso turns on a little past the blow.
+		var turn_sign := 1.0 if ext_body.twist >= wind_body.twist else -1.0
+		body.twist += 4.0 * follow * turn_sign
+		arm = start_arm.lerp_to(wind_arm, a).lerp_to(ext_arm, e_limb)
+		var el := clampf(e_limb, 0.0, 1.0)
+		arm.offset += arc * 4.0 * el * (1.0 - el)
 		off = off_start.lerp_to(off_ext, maxf(a * 0.5, eb))
 		if move.limb != StrikeMove.Limb.FOOT:
 			arm.offset.z += 2.0 * follow # follow-through: the fist drives on a touch
@@ -488,11 +610,17 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 			# The hands close on the collar.
 			arm.fist = 1.0
 			off.fist = 1.0
+		if power > 0.0:
+			# Straining as the charge is held in the limb, released on the snap.
+			body.tremble = maxf(body.tremble, 0.55 * power * a * (1.0 - eb))
 	else:
 		var end_lead := FIGHT_LEAD if move.side == 0 else FIGHT_REAR
 		var end_off := FIGHT_REAR if move.side == 0 else FIGHT_LEAD
 		body = ext_body.lerp_to(FIGHT_BODY, r)
-		arm = ext_arm.lerp_to(end_lead, r)
+		# Settling: the weight sinks into the knees once as the stance returns.
+		body.crouch += 3.0 * sin(PI * r) * (1.0 + 0.6 * power)
+		arm = ext_arm.lerp_to(end_lead, r_arm)
+		arm.offset += arc * 0.5 * 4.0 * r_arm * (1.0 - r_arm)
 		off = off_ext.lerp_to(end_off, r)
 
 	# Blend weight: eases in over the first half of the windup (from whatever
@@ -503,7 +631,27 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float) -> 
 	off.weight = 1.0
 	if leg:
 		leg.weight = 1.0
-	return {"body": body, "arm": arm, "off": off, "blend": blend, "extension": e * (1.0 - r), "leg": leg}
+	# Foot pivot: on the ball, heel turning out, as the hips turn over; held
+	# through the blow, unwound in recovery.
+	var pivot_w := pivot * eb_hips * (1.0 - r)
+	# Leaping kick: the hips rise off the ground over the kick and come down
+	# before the recovery ends; the standing leg tucks under.
+	var lift := 0.0
+	var tuck := 0.0
+	if flying:
+		var span := move.recover_start + move.recover * 0.55
+		var p := clampf(t / span, 0.0, 1.0)
+		lift = 26.0 * sin(PI * p) * (1.0 + 0.3 * power)
+		tuck = _smooth(clampf(t / (w + x * 0.5), 0.0, 1.0)) * (1.0 - _smooth(clampf((t - move.recover_start) / (move.recover * 0.5), 0.0, 1.0)))
+	return {"body": body, "arm": arm, "off": off, "blend": blend, "extension": e * (1.0 - r), "leg": leg,
+		"pivot": pivot_w, "pivot_side": pivot_side, "lift": lift, "tuck": tuck}
+
+
+## Ease-out with an overshoot of size `s` (0 = plain cubic ease-out, ~1 = a
+## few percent past the target before settling back onto it).
+static func _out_back(u: float, s: float) -> float:
+	var v := u - 1.0
+	return 1.0 + (s + 1.0) * v * v * v + s * v * v
 
 
 static func _smooth(x: float) -> float:

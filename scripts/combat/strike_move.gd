@@ -66,6 +66,13 @@ enum Limb { FIST, FOOT, HANDS }
 ## Launch on a clean hit (m/s): along the blow, and straight up.
 @export var knock_forward := 0.0
 @export var knock_up := 0.0
+## A clean hit launches (Strike.launch): the receiver is lifted at this
+## speed (m/s, replacing knock_up) and can be juggled. 0 = never on its own
+## (a Ko heavy launches anyway, see PlayerCombat.KO_LAUNCH_UP).
+@export var launch_up := 0.0
+## Holding the button through the windup charges it (PlayerCombat: up to
+## CHARGE_TIME, guard-break power at full); a tap throws it plain.
+@export var chargeable := false
 @export_group("Recovery")
 ## Extra recovery (s) when it misses everything: a whiffed heavy or kick
 ## leaves the body open long enough to be punished.
@@ -170,6 +177,7 @@ static func heavy_straight() -> StrikeMove:
 	m.guard_wear = 0.4
 	m.whiff_recover = 0.16
 	m.knock_forward = 2.0
+	m.chargeable = true
 	m.windup = 0.24
 	m.extend = 0.1
 	m.hold = 0.1
@@ -195,6 +203,8 @@ static func uppercut() -> StrikeMove:
 	m.guard_wear = 0.35
 	m.whiff_recover = 0.16
 	m.knock_up = 2.5
+	m.launch_up = 6.0
+	m.chargeable = true
 	m.windup = 0.17
 	m.extend = 0.1
 	m.hold = 0.1
@@ -327,7 +337,7 @@ static func dash_strike() -> StrikeMove:
 	m.kind = Kind.DASH
 	m.id = &"dash_strike"
 	m.side = 1
-	m.windup = 0.05
+	m.windup = 0.07
 	m.extend = 0.1
 	m.hold = 0.08
 	m.recover = 0.3
@@ -455,4 +465,5 @@ static func throw_move() -> StrikeMove:
 	m.guard_wear = 0.0
 	m.knock_forward = 6.5
 	m.knock_up = 4.0
+	m.launch_up = 4.0
 	return m

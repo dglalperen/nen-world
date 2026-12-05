@@ -619,6 +619,7 @@ func _physics_process(delta: float) -> void:
 	# Slowed: tells and blows come slower too, not only the feet.
 	_step_act(delta * (lerpf(1.0, fx.speed_scale(), 0.6) if fx and fx.can_act() else 1.0))
 	hatsu.tick(delta)
+	_step_air_and_wall(delta)
 	_move_body(delta)
 	_step_body(delta)
 	_update_prompt()
@@ -695,6 +696,17 @@ func _sealed() -> bool:
 
 func _step_nen(delta: float) -> void:
 	var usable := (aura.mode == AuraState.Mode.TEN or aura.mode == AuraState.Mode.REN) and not aura.is_exhausted
+	_flare_pose = maxf(0.0, _flare_pose - delta)
+	if _armour_left > 0.0:
+		# Ren held as armour (or as the brace against theirs): kept up while
+		# it lasts and the AP allows.
+		_armour_left -= delta
+		if aura.is_exhausted or aura.reserve < stats.reserve_max * 0.12 or _sealed() or not in_bout:
+			_armour_left = 0.0
+		elif aura.mode != AuraState.Mode.REN:
+			if aura.set_mode(AuraState.Mode.REN):
+				aura.ren_drive = 0.6
+		_ren_left = maxf(_ren_left, minf(_armour_left, 0.3))
 	if _ren_left > 0.0:
 		_ren_left -= delta
 		if _ren_left <= 0.0 and aura.mode == AuraState.Mode.REN:
@@ -843,7 +855,7 @@ func _step_fight(delta: float) -> void:
 		match _plan.action:
 			Action.ATTACK:
 				if act != Act.GUARD or _guard_left < 0.15:
-					_start_move(_plan.move, _plan.target, _plan.ko)
+					_start_move(_plan.move, _plan.target, _plan.ko, false, _plan.charge)
 					_combo = _plan.combo.duplicate()
 					_rhythm = _plan.rhythm.duplicate()
 					_combo_target = _plan.target
@@ -859,6 +871,11 @@ func _step_fight(delta: float) -> void:
 			Action.RETREAT:
 				if _plan.reason == "out of the field":
 					barks.say(&"counter_field")
+			Action.FLARE:
+				if act == Act.NONE or act == Act.GUARD:
+					_do_flare()
+		if _plan.armour:
+			_armour_left = maxf(_armour_left, ARMOUR_TIME)
 		if _plan.guard and act == Act.NONE:
 			_raise_guard(0.7)
 			if brain.habit(&"ranged") > 0.5:
@@ -997,7 +1014,10 @@ func _move_body(delta: float) -> void:
 	# A launch (strike.knockback with lift) keeps its rising speed for the
 	# frame it leaves the floor; otherwise the floor pins it.
 	var rising := velocity.y > 0.05
-	velocity = Vector3(planar.x, velocity.y - 20.0 * delta if (not is_on_floor() or rising) else -0.5, planar.z)
+	var gravity := 20.0
+	if _launched:
+		gravity = LAUNCH_GRAVITY * Strike.juggle_gravity_scale(_juggled)
+	velocity = Vector3(planar.x, velocity.y - gravity * delta if (not is_on_floor() or rising) else -0.5, planar.z)
 	move_and_slide()
 	if _airborne and is_on_floor() and velocity.y <= 0.0:
 		_airborne = false
@@ -1011,14 +1031,17 @@ func _move_body(delta: float) -> void:
 
 # --- Moves -----------------------------------------------------------------------------
 
-func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
+func _start_move(move: int, target: int, ko: bool, from_combo := false, charge := false) -> void:
 	if not from_combo:
 		_combo.clear()
 		_rhythm.clear()
 		_combo_wait = -1.0
 	_move = move
 	_target = target
-	_ko = ko and move == Move.HEAVY
+	# Ko goes into whichever limb throws it: the fist of a heavy, or the
+	# kicking leg (a Ko-kick).
+	_ko = ko and (move == Move.HEAVY or OpponentMoves.is_kick(move))
+	_charge = charge and move == Move.HEAVY and not _ko
 	act = Act.TELL
 	_act_time = 0.0
 	_resolved = false
@@ -1033,10 +1056,21 @@ func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
 			_strike = _jab_move()
 		Move.HEAVY:
 			_limb = R.RIGHT_ARM
-			_strike = _heavy_move(_ko)
+			_strike = _heavy_move(_ko, _charge)
+			if _charge:
+				# Held long and coiled: the wind-up is the tell.
+				_tell = TELL[Move.HEAVY] * scale * 1.9
 		Move.KICK, Move.LOW_KICK, Move.HIGH_KICK:
 			_limb = R.RIGHT_LEG
 			_strike = _kick_move(move)
+			if _ko:
+				_tell *= 1.35 # Gathering the Ko into the leg shows.
+		Move.LAUNCH:
+			_limb = R.RIGHT_ARM
+			_strike = _launch_move()
+		Move.AIR:
+			_limb = R.RIGHT_ARM
+			_strike = _air_move()
 		Move.GRAB:
 			_limb = R.LEFT_ARM
 			_strike = null
@@ -1049,7 +1083,7 @@ func _start_move(move: int, target: int, ko: bool, from_combo := false) -> void:
 	if move != Move.FEINT:
 		if _ko:
 			flow.clear_ryu()
-			flow.ko_region = R.RIGHT_ARM
+			flow.ko_region = _limb
 			flow.ko_held = true
 		elif move == Move.GRAB:
 			flow.set_ryu_split({R.LEFT_ARM: profile.strike_ryu * 0.5, R.RIGHT_ARM: profile.strike_ryu * 0.5})
@@ -1074,7 +1108,16 @@ func _jab_move() -> StrikeMove:
 ## The heavy's timing (built on the Ko's). Only a charged one (`ko`) keeps
 ## the Ko's knockdown; a plain heavy floors the player only as hard as any
 ## blow would (PlayerCombat.knockdown_damage), or every clean one would.
-func _heavy_move(ko := false) -> StrikeMove:
+func _heavy_move(ko := false, charged := false) -> StrikeMove:
+	if charged:
+		# A charged heavy is a power straight released from the coil (the
+		# pose reads ProceduralPose.heavy_charge for its start).
+		var c := StrikeMove.heavy_straight()
+		c.windup = 0.12
+		c.damage = DAMAGE[Move.HEAVY] * 1.35
+		c.impulse = IMPULSE[Move.HEAVY] * 1.3
+		c.knockdown_damage = 0.0
+		return c
 	var m := StrikeMove.ko()
 	m.windup = 0.1
 	m.extend = 0.12
@@ -1085,6 +1128,30 @@ func _heavy_move(ko := false) -> StrikeMove:
 	m.impulse = IMPULSE[Move.HEAVY]
 	if not ko:
 		m.knockdown_damage = 0.0
+	return m
+
+
+## The launcher: a rising rear uppercut that lifts a clean hit off its feet.
+func _launch_move() -> StrikeMove:
+	var m := StrikeMove.uppercut()
+	m.windup = 0.12
+	m.damage = DAMAGE[Move.LAUNCH]
+	m.impulse = IMPULSE[Move.LAUNCH]
+	m.knockdown_damage = 0.0
+	return m
+
+
+## The air follow-up: hopped up after the launched body, a rising rear
+## straight thrown on the way up (ProceduralPose.airborne tucks the legs).
+func _air_move() -> StrikeMove:
+	var m := StrikeMove.cross()
+	m.windup = 0.14
+	m.extend = 0.09
+	m.hold = 0.08
+	m.recover = 0.3
+	m.lunge_speed = 1.2
+	m.damage = DAMAGE[Move.AIR]
+	m.impulse = IMPULSE[Move.AIR]
 	return m
 
 
@@ -1199,6 +1266,51 @@ var _buckle := 0.0
 var _buckle_vel := 0.0
 var _buckle_side := 0
 
+# --- Ren in the fight, charged heavies, launches, juggles, wall splats -------------
+# (round 6: the same mechanics the player has, see OpponentBrain's header)
+
+## Ren flare: AP spent, seconds before the next, reach (m), and how long the
+## open-chest flare pose shows.
+const FLARE_COST := 8.0
+const FLARE_COOLDOWN := 6.5
+const FLARE_RADIUS := 2.5
+const FLARE_POSE_TIME := 0.45
+## Ren held as armour (s) when the plan asks for it.
+const ARMOUR_TIME := 2.2
+## A blow below this (damage) is a light one: Ren armour doesn't flinch.
+const ARMOUR_LIGHT := 9.0
+## Gravity on a launched body (m/s^2, before Strike.juggle_gravity_scale):
+## lighter than the run's 20 so a juggle has air time to read.
+const LAUNCH_GRAVITY := 11.0
+## The roll up after landing from a launch, untouchable (s).
+const TECH_TIME := 0.5
+## Wall splat: how long it takes (s), and how fast a body must be flying to
+## splat rather than bump.
+const SPLAT_TIME := 1.25
+const SPLAT_SPEED := 3.4
+var _flare_ready_at := -10.0
+var _flare_pose := 0.0
+var _armour_left := 0.0
+## The heavy in progress is a charged heavy (held long, coiled).
+var _charge := false
+## Launched: in the air off a launch, the tumble's clock (see _tumble_progress).
+var _launched := false
+var _tumble_t := 0.0
+var _tumble_p0 := 0.0
+var _tumble_t0 := 0.0
+var _tumble_len := 0.6
+var _tumble_finish := -1.0
+## Air blows taken on this launch.
+var _juggled := 0
+var _tech_t := -1.0
+var _splat_t := -1.0
+var _splat_watch := 0.0
+## Seconds since its own launch sent the opponent up, and its air blows on them.
+var _their_launch_t := 99.0
+var _juggle_hits := 0
+## Get-up time for the current knockdown (by style).
+var _rise_time := 0.85
+
 # --- Knockdown (shared look: ReactionPoses via ProceduralPose.fall / rise) ----------
 
 ## Falling, lying and getting up (s).
@@ -1224,7 +1336,8 @@ func _knock_down(push: Vector3) -> void:
 	_cancel_move()
 	act = Act.STAGGER
 	_act_time = 0.0
-	_stagger_time = DOWN_FALL + DOWN_LIE + DOWN_RISE
+	_choose_rise()
+	_stagger_time = DOWN_FALL + DOWN_LIE + _rise_time
 	_down_t = 0.0
 	_down_thud = false
 	var flat := Vector3(push.x, 0.0, push.z).limit_length(5.0)
@@ -1250,7 +1363,7 @@ func _step_down(delta: float) -> void:
 	if slide.length() > 2.0 and _down_dust <= 0.0 and fall > 0.4:
 		_down_dust = 0.08
 		FeelFx.dust(get_tree().current_scene, global_position, slide, clampf(slide.length() / 8.0, 0.2, 0.6))
-	if _down_t >= DOWN_FALL + DOWN_LIE + DOWN_RISE:
+	if _down_t >= DOWN_FALL + DOWN_LIE + _rise_time:
 		_down_t = -1.0
 		act = Act.NONE
 		_act_time = 0.0
@@ -1264,8 +1377,23 @@ func _down_pose() -> Vector2:
 	if _down_t < 0.0:
 		return Vector2.ZERO
 	var fall := clampf(_down_t / DOWN_FALL, 0.0, 1.0)
-	var rise := clampf((_down_t - DOWN_FALL - DOWN_LIE) / DOWN_RISE, 0.0, 1.0)
+	var rise := clampf((_down_t - DOWN_FALL - DOWN_LIE) / _rise_time, 0.0, 1.0)
 	return Vector2(fall, rise)
+
+
+## How it will get up this time (ProceduralPose.rise_style): a skilled
+## fighter often kips up (quick), some roll away over the shoulder, the rest
+## sit up and stand. Also how long that takes.
+func _choose_rise() -> void:
+	var r := _rng.randf()
+	var style := 0
+	if r < profile.kip_up:
+		style = 1
+	elif r < profile.kip_up + profile.roll_away:
+		style = 2
+	_rise_time = [DOWN_RISE, 0.62, 0.75][style]
+	if pose:
+		pose.rise_style = style
 
 
 func _commit() -> void:
@@ -1277,10 +1405,20 @@ func _commit() -> void:
 		Move.JAB:
 			_act_time = _strike.windup # The tell already was the wind-up.
 			NenSfx.play(&"swish_jab", at, 0.0, 0.95)
+		Move.LAUNCH:
+			_act_time = _strike.windup * 0.5 # The dip was the tell.
+			NenSfx.play(&"swish_cross", at, 0.0, 0.9)
+			if level >= OpponentTier.Level.STEADY:
+				_flare_ren(0.5)
+		Move.AIR:
+			# Up after them: a hop timed so the blow meets the body on its way up.
+			if is_on_floor():
+				velocity.y = OpponentMoves.AIR_HOP
+			NenSfx.play(&"swish_jab", at, 0.0, 1.05)
 		Move.HEAVY:
 			# Commit: Ren flares behind it.
-			_flare_ren(0.75)
-			NenSfx.play(&"swish_ko" if _ko else &"swish_cross", at)
+			_flare_ren(0.75 if not _charge else 0.95)
+			NenSfx.play(&"swish_ko" if _ko or _charge else &"swish_cross", at)
 		Move.KICK, Move.LOW_KICK, Move.HIGH_KICK:
 			footwork.lock(OpponentFootwork.RIGHT)
 			var height: float = OpponentMoves.KICK_HEIGHT.get(_move, 0.0)
@@ -1390,15 +1528,23 @@ func _land(contact: Vector3) -> void:
 	if _ko:
 		flow.consume_ko()
 		strike.ko_charge = charge
-	strike.base_damage = DAMAGE[_move] * ((0.6 + 0.8 * charge) if _ko else 1.0)
+	strike.base_damage = DAMAGE[_move] * ((0.6 + 0.8 * charge) if _ko else 1.0) * (1.35 if _charge and _move == Move.HEAVY else 1.0)
 	strike.strength = aura.physical_multiplier * aura.physical_multiplier
 	strike.impulse = minf(DamageModel.impulse(IMPULSE[_move], strike.attacker_density, strike.strength), BODY_MASS * MAX_SHOVE)
 	strike.direction = (direction + Vector3.UP * 0.1).normalized()
 	strike.point = _zone_point(player, _target, direction)
 	_fill_strike(strike, _move, direction)
+	_fill_round6(strike, player)
 	var result: DamageModel.Result = null
 	if combat and combat.has_method(&"receive_strike"):
 		result = combat.receive_strike(strike)
+	if _move == Move.LAUNCH and result and not result.blocked and result.damage > 0.0:
+		_their_launch_t = 0.0
+		_juggle_hits = 0
+		_think = minf(_think, 0.08) # Straight into the follow-up.
+	elif _move == Move.AIR and result and result.damage > 0.0:
+		_juggle_hits += 1
+		_think = minf(_think, 0.12)
 	var outcome: int = result.outcome if result else GuardState.Outcome.HIT
 	if result and result.has_meta(&"evaded"):
 		outcome = -1
@@ -1425,6 +1571,28 @@ func _land(contact: Vector3) -> void:
 	if phase == Phase.FIGHTING:
 		notebook.her_blow(result != null and result.blocked)
 	strike_resolved.emit(result, _target, _move)
+
+
+## The round-6 Strike fields (guarded: Strike gains them with the mechanics):
+## a launch off the launcher, the juggle count and its shrinking lift for an
+## air blow on a body it launched, the charge of a charged heavy (full charge
+## wears a guard through), its Ren at contact.
+func _fill_round6(strike: Strike, player: Node3D) -> void:
+	if "ren" in strike:
+		strike.set(&"ren", aura.ren_power if aura.mode == AuraState.Mode.REN else 0.0)
+	if _move == Move.LAUNCH and "launch" in strike:
+		strike.set(&"launch", true)
+	if _move == Move.AIR and "juggle_count" in strike and _their_launch_t < 2.0 \
+			and player is CharacterBody3D and not (player as CharacterBody3D).is_on_floor():
+		var count := _juggle_hits + 1
+		strike.set(&"juggle_count", count)
+		strike.base_damage *= Strike.juggle_damage_scale(count)
+		strike.knockback = Vector3(strike.knockback.x, OpponentMoves.juggle_lift(count), strike.knockback.z)
+	if _charge and _move == Move.HEAVY:
+		if "charge" in strike:
+			strike.set(&"charge", 1.0)
+		strike.guard_wear = maxf(strike.guard_wear, Strike.GUARD_BREAK_WEAR)
+		strike.caption = "CHARGED" if strike.caption == "" else strike.caption
 
 
 func _whiff() -> void:
@@ -1858,7 +2026,7 @@ func _do_reflex() -> void:
 	seen.striking = true
 	seen.strike_heavy = _reflex_heavy
 	var in_reach := seen.distance < 1.95
-	var reflex := brain.reflex(seen, in_reach, not guard.is_broken(_time))
+	var reflex := brain.reflex(seen, in_reach, not guard.is_broken(_time), flare_ready())
 	if act == Act.TELL:
 		# Mid-tell: a trained partner bails out to defend; a novice trades.
 		if level == OpponentTier.Level.NOVICE or reflex == OpponentBrain.Reflex.NONE:
@@ -1886,6 +2054,8 @@ func _do_reflex() -> void:
 			_act_time = 0.0
 			_stagger_time = 0.32
 			Sfx.play_at(FOLEY + "scuff/tatami", global_position, &"Body", -8.0)
+		OpponentBrain.Reflex.FLARE:
+			_do_flare()
 
 
 ## Raises the guard for `seconds`, aura into both forearms (Ryu), the way the
@@ -1942,6 +2112,7 @@ func _seen() -> OpponentBrain.Seen:
 	seen.guard_broken = _their_guard_broken_left > 0.0
 	seen.whiffed = _whiff_left > 0.0
 	seen.their_move = _their_move_id if _since_their_strike < 0.05 else &""
+	seen.airborne = _their_launch_t < 1.6 and player is CharacterBody3D and not (player as CharacterBody3D).is_on_floor()
 	if combat:
 		seen.guarding = bool(combat.get(&"guarding"))
 		seen.striking = bool(combat.get(&"striking"))
@@ -1989,6 +2160,8 @@ func _own() -> OpponentBrain.Own:
 	own.circle = _circle
 	own.since_hatsu = _since_hatsu
 	own.bout_time = bout_time
+	own.flare_ready = flare_ready()
+	own.juggle = _juggle_hits
 	if hatsu:
 		for id: StringName in [LINE, COCOON, OpponentHatsu.CLOSE]:
 			if hatsu.ready_to(id):
@@ -2336,6 +2509,8 @@ func make_card(outcome: String) -> Dictionary:
 func take_strike(strike: Strike) -> DamageModel.Result:
 	if _down_t >= DOWN_FALL * 0.6:
 		return DamageModel.Result.new() # Down: nobody hits a body on the floor here.
+	if _tech_t >= 0.0 or _tumble_finish >= 0.0:
+		return DamageModel.Result.new() # Rolling up out of a launch: untouchable.
 	var id := strike_id(strike)
 	var is_throw := id == &"throw" or (strike.kind == &"grab" and act == Act.HELD and strike.knockback.length_squared() > 1.0)
 	if strike.kind == &"grab" and not is_throw:
@@ -2390,14 +2565,21 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	# A blow that springs her Riposte doesn't floor her: she was braced for
 	# it, and the pool blooms round her feet with the striker still in it
 	# (floored, she'd slide off and carry it away from them).
-	var floored := Strike.floors(strike, result, 24.0) or is_throw \
-		or (not blocked and strike.knockback.y > 2.2)
+	var launched := not blocked and result.damage > 0.0 and \
+		(("launch" in strike and bool(strike.get(&"launch"))) or strike.knockback.y > 2.2 or (_launched and strike.knockback.y > 0.3))
+	var floored := Strike.floors(strike, result, 24.0) or (is_throw and not launched)
 	# A clean low kick hard enough sweeps the legs.
 	if low and not blocked and id == &"low_kick" and result.damage >= 9.0:
 		floored = true
-	if not riposte and floored and (phase == Phase.FIGHTING or phase == Phase.DRILL or phase == Phase.WAITING):
+	if not riposte and launched and (phase == Phase.FIGHTING or phase == Phase.DRILL or phase == Phase.WAITING):
+		_thrown = is_throw
+		_start_tumble(strike)
+	elif not riposte and floored and (phase == Phase.FIGHTING or phase == Phase.DRILL or phase == Phase.WAITING):
 		_thrown = is_throw
 		_knock_down(strike.direction * maxf(minf(strike.impulse / BODY_MASS, MAX_SHOVE), 3.5) + _flat(strike.knockback))
+	# Sent flying: a wall in the way splats it.
+	if not blocked and _flat(velocity).length() > SPLAT_SPEED:
+		_splat_watch = 0.6
 	hit_taken.emit(result)
 	if in_bout and phase == Phase.FIGHTING and health <= profile.max_health * profile.yield_at and _down_t < 0.0:
 		_yield()
@@ -2495,6 +2677,19 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 	var id := strike_id(strike)
 	if result.blocked:
 		force *= 0.45
+	# Ren armour: a light blow on a body in Ren doesn't move it.
+	var armoured := is_armoured(strike, result)
+	if armoured:
+		force *= 0.35
+	# The shared reaction springs (ProceduralPose.take_hit): spins, buckles,
+	# stagger steps, the guard shoved back. Same look on every fighter.
+	if pose:
+		var kind := strike.move.kind if strike.move else -1
+		if id == &"low_kick":
+			kind = StrikeMove.Kind.LOW_KICK
+		elif id == &"roundhouse":
+			kind = StrikeMove.Kind.ROUNDHOUSE
+		pose.take_hit(local, force * (1.25 if strike.ko_charge > 0.0 else 1.0), result.region, kind, result.blocked)
 	# Pushed from the front: bend back; from a side: bend away from it.
 	_flinch_vel += Vector3(-local.z * 160.0, local.x * 120.0, -local.x * 90.0) * force
 	match result.region:
@@ -2505,14 +2700,8 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 				_flinch_vel.x -= (300.0 if id in [&"heavy", &"cross", &"dash_strike"] else 230.0) * force # A body shot folds it forward.
 		R.LEFT_LEG, R.RIGHT_LEG:
 			_hip_push.y -= 2.5 * force
-			if not result.blocked:
-				_buckle_side = 0 if result.region == R.LEFT_LEG else 1
-				_buckle_vel += (260.0 if id == &"low_kick" else 160.0) * force
 	if not result.blocked:
 		match id:
-			&"roundhouse":
-				# Turned by it: the whole body spins away from the kick.
-				_spin_vel += (420.0 if result.region == R.HEAD else 240.0) * force * (1.0 if local.x >= 0.0 else -1.0)
 			&"uppercut":
 				_head_snap_vel += 320.0 * force
 				_flinch_vel.x += 140.0 * force
@@ -2533,13 +2722,21 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 	if push.length() > 1.6 and is_inside_tree():
 		FeelFx.dust(get_tree().current_scene, global_position, push, clampf(push.length() / 6.0, 0.2, 0.6))
 	footwork.urgency = 1.8
-	if not result.blocked and (result.damage > 7.0 or (strike.counter and result.damage > 0.0)) and act != Act.STAGGER:
+	var counter_hit := "counter_hit" in strike and bool(strike.get(&"counter_hit"))
+	# A heavy-class blow staggers even when Ren has cut its damage: armour
+	# only shrugs off lights, the weight of a heavy still moves the body.
+	var heavy_blow := id in OpponentBrain.THEIR_HEAVY and result.damage > 2.0
+	if not result.blocked and not armoured and (result.damage > 7.0 or heavy_blow or (strike.counter and result.damage > 0.0)) and act != Act.STAGGER:
 		if act == Act.STRIKE and OpponentMoves.is_kick(_move):
 			_plant_kick()
 		_cancel_move()
 		act = Act.STAGGER
 		_act_time = 0.0
 		_stagger_time = clampf(0.22 + result.damage / 45.0, 0.25, 0.8)
+		if counter_hit:
+			# Caught winding up its own blow: a sure, longer stun.
+			_stagger_time = maxf(_stagger_time, 0.7)
+			_head_snap_vel += 120.0
 	if result.damage > 10.0:
 		Sfx.play_at(FOLEY + "body/thump", strike.point, &"Body", -10.0 + minf(result.damage / 4.0, 8.0))
 
@@ -2548,9 +2745,279 @@ func _react(strike: Strike, result: DamageModel.Result) -> void:
 func _on_landed_from_launch() -> void:
 	if not is_inside_tree():
 		return
+	if _launched:
+		_land_from_tumble()
+		return
 	FeelFx.dust(get_tree().current_scene, global_position, velocity, 0.5)
 	Sfx.play_at(FOLEY + "land/tatami", global_position, &"Body", -8.0)
 	_hip_push.y -= 4.0
+
+
+# --- Ren flare, armour, launches, juggles, wall splats ---------------------------------
+
+## A Ren flare could go off now: off cooldown, Ren usable, the AP for it.
+func flare_ready() -> bool:
+	return _time >= _flare_ready_at and not aura.is_exhausted and not _sealed() \
+		and aura.reserve > stats.reserve_max * 0.2 and aura.reserve >= FLARE_COST
+
+
+## Its strength (0.3..1.2) from how much Ren it has trained.
+func flare_power() -> float:
+	if profile == null or profile.progress == null:
+		return 0.6
+	return clampf(0.45 + 0.6 * profile.progress.skill(NenProgress.Technique.REN), 0.3, 1.2)
+
+
+## Raises Ren as a flare: the aura bursts out of the whole body (the
+## open-chest pose, ProceduralPose.ren_flare), and the opponent within
+## FLARE_RADIUS is shoved off and its windup broken: on_ren_flare(self,
+## strength) where it has one, else a plain shove and a cancelled windup.
+## Ren stays up for a moment after.
+func _do_flare() -> bool:
+	if not flare_ready():
+		return false
+	if act == Act.GUARD:
+		_drop_guard_quiet()
+	elif act == Act.TELL or act == Act.FEINT_BACK:
+		_cancel_move()
+	var power := flare_power()
+	aura.spend(FLARE_COST)
+	_flare_ready_at = _time + FLARE_COOLDOWN
+	if aura.set_mode(AuraState.Mode.REN):
+		aura.ren_drive = 1.0
+	_ren_left = maxf(_ren_left, 1.2)
+	_flare_pose = FLARE_POSE_TIME
+	aura_view.burst(0.9 * power)
+	var scene := get_tree().current_scene if is_inside_tree() else null
+	if scene and _feel_has(&"ren_flare"):
+		(FeelFx as Script).call(&"ren_flare", scene, global_position, power)
+	NenSfx.play(&"ren_flare", self, -6.0, 1.08)
+	var target := opponent
+	if target and is_instance_valid(target):
+		var d := _flat_distance(target.global_position)
+		if d <= FLARE_RADIUS:
+			var strength := power * (1.0 - 0.6 * pow(d / FLARE_RADIUS, 2.0))
+			if target.has_method(&"on_ren_flare"):
+				target.call(&"on_ren_flare", self, strength)
+			else:
+				_shove_by_flare(target, strength)
+	return true
+
+
+## A flare on a body without on_ren_flare (the player, until its receiver
+## exists): pushed off, a windup in progress cancelled.
+func _shove_by_flare(target: Node3D, strength: float) -> void:
+	var away := target.global_position - global_position
+	away.y = 0.0
+	away = away.normalized() if away.length_squared() > 1e-4 else _forward_of(self)
+	if target is CharacterBody3D:
+		(target as CharacterBody3D).velocity += away * (2.0 + 4.0 * strength)
+	var combat: Object = target.get(&"combat")
+	if combat and bool(combat.get(&"striking")) and combat.has_method(&"cancel") and strength > 0.25:
+		var seq: Object = combat.get(&"seq")
+		var current: StrikeMove = seq.get(&"current") if seq else null
+		if current == null or float(seq.get(&"time")) < current.active_start:
+			combat.call(&"cancel")
+
+
+## Someone's Ren flare reached it (NenController, another fighter): shoved
+## off, harder the closer and the stronger, less if its own Ren meets it (a
+## body in Ren is braced, Ren held as armour more so). A windup or a guard
+## in progress is broken: it staggers back a beat, open.
+func on_ren_flare(from: Node3D, strength: float) -> void:
+	if from == null or not is_instance_valid(from) or from == self or _down_t >= 0.0 or _launched:
+		return
+	var away := global_position - from.global_position
+	away.y = 0.0
+	away = away.normalized() if away.length_squared() > 1e-4 else -_forward_of(self)
+	var resist := 1.0
+	if aura.mode == AuraState.Mode.REN:
+		resist -= 0.5 * clampf(aura.ren_power, 0.0, 1.0)
+	if _armour_left > 0.0:
+		resist -= 0.15
+	resist = clampf(resist, 0.3, 1.0)
+	var s := clampf(strength, 0.0, 1.5) * resist
+	velocity += (away * (2.0 + 4.5 * s)).limit_length(MAX_SHOVE)
+	var winding := act == Act.TELL or act == Act.HATSU_TELL or act == Act.FEINT_BACK \
+		or (act == Act.STRIKE and _strike != null and _act_time < _strike.active_start)
+	if (winding or act == Act.GUARD) and s > 0.2:
+		if act == Act.GUARD:
+			_drop_guard_quiet()
+		else:
+			if act == Act.STRIKE and OpponentMoves.is_kick(_move):
+				_plant_kick()
+			_cancel_move()
+		act = Act.STAGGER
+		_act_time = 0.0
+		_stagger_time = 0.2 + 0.4 * s
+	var local := visual.global_basis.inverse() * away
+	_flinch_vel += Vector3(-local.z * 150.0, local.x * 100.0, 0.0) * s
+	_head_snap_vel += 90.0 * s
+	if pose:
+		pose.take_hit(local, 0.4 + 0.6 * s, R.TORSO)
+	footwork.urgency = 2.0
+	if is_inside_tree() and s > 0.3:
+		FeelFx.dust(get_tree().current_scene, global_position, away, clampf(s * 0.6, 0.2, 0.6))
+
+
+## True while a light blow wouldn't flinch it: Ren up at some power and the
+## blow light, not a counter, not Ko, not charged.
+func is_armoured(strike: Strike, result: DamageModel.Result) -> bool:
+	if aura.mode != AuraState.Mode.REN or aura.ren_power < 0.3 or result.blocked:
+		return false
+	if strike.counter or strike.ko_charge > 0.0 or ("charge" in strike and float(strike.get(&"charge")) > 0.2):
+		return false
+	return result.damage < ARMOUR_LIGHT and not (strike_id(strike) in OpponentBrain.THEIR_HEAVY)
+
+
+## Launched off its feet: it tumbles through the air (ProceduralPose.tumble)
+## until it lands, a juggle blow re-lifting it (each with more gravity,
+## Strike.juggle_gravity_scale, so it drops out of reach on its own).
+func _start_tumble(strike: Strike) -> void:
+	if act == Act.STRIKE and OpponentMoves.is_kick(_move):
+		_plant_kick()
+	if _launched:
+		_juggled += 1
+	else:
+		_juggled = 0
+		_tumble_t = 0.0
+		_tumble_p0 = 0.0
+		_tumble_t0 = 0.0
+	var p_now := _tumble_progress_raw()
+	_cancel_move()
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = 99.0 # Until it lands.
+	_launched = true
+	_airborne = true
+	_tumble_finish = -1.0
+	var lift := maxf(strike.knockback.y, 2.6 if _juggled == 0 else 0.0)
+	if "juggle_count" in strike and int(strike.get(&"juggle_count")) >= Strike.JUGGLE_CAP:
+		lift = 0.0 # Let fall.
+	velocity.y = maxf(velocity.y, lift)
+	var flat := _flat(strike.direction)
+	if flat.length_squared() > 0.01 and _juggled == 0:
+		facing = atan2(-flat.x, -flat.z)
+		visual.rotation.y = facing
+	# Re-time the tumble so it lands as the body does (never turning back).
+	var g := LAUNCH_GRAVITY * Strike.juggle_gravity_scale(_juggled)
+	var vy := maxf(velocity.y, 0.0)
+	_tumble_p0 = p_now
+	_tumble_t0 = _tumble_t
+	_tumble_len = maxf((vy + sqrt(vy * vy + 2.0 * g * 0.05)) / g, 0.25)
+
+
+func _tumble_progress_raw() -> float:
+	if not _launched:
+		return 0.0
+	var u := clampf((_tumble_t - _tumble_t0) / _tumble_len, 0.0, 1.0)
+	return lerpf(_tumble_p0, 0.92, u)
+
+
+## The pose's tumble progress (0 = not launched): runs to 0.92 in the air,
+## then finishes to 1 (lying) over a beat after it lands.
+func _tumble_progress() -> float:
+	if _tumble_finish >= 0.0:
+		return lerpf(0.92, 1.0, clampf(_tumble_finish / 0.12, 0.0, 1.0))
+	return maxf(_tumble_progress_raw(), 0.001) if _launched else 0.0
+
+
+## Down from a launch: the tumble finishes onto the back, then it techs (a
+## roll straight back up, untouchable) or lies and gets up like a knockdown.
+func _land_from_tumble() -> void:
+	_launched = false
+	_tumble_finish = 0.0
+	FeelFx.dust(get_tree().current_scene, global_position, velocity, 0.6)
+	Sfx.play_at(FOLEY + "body/thump", global_position, &"Body", -5.0)
+	if _thrown:
+		_thrown = false
+		NenSfx.play(&"throw_land", global_position, 0.0)
+	velocity = Vector3(velocity.x * 0.4, 0.0, velocity.z * 0.4)
+
+
+## Launch tumble, tech and wall splat clocks (each physics frame).
+func _step_air_and_wall(delta: float) -> void:
+	_their_launch_t += delta
+	if opponent is CharacterBody3D and is_instance_valid(opponent) and (opponent as CharacterBody3D).is_on_floor() \
+			and _their_launch_t > 0.25:
+		_juggle_hits = 0
+	if _launched:
+		_tumble_t += delta
+	if _tumble_finish >= 0.0:
+		_tumble_finish += delta
+		if _tumble_finish >= 0.12:
+			_tumble_finish = -1.0
+			var techs := _juggled >= Strike.JUGGLE_CAP - 1 or _rng.randf() < profile.tech_chance
+			if techs:
+				_tech_t = 0.0
+				act = Act.STAGGER
+				_act_time = 0.0
+				_stagger_time = TECH_TIME
+				NenSfx.play(&"guard_up", self, -10.0, 1.2)
+			else:
+				# Lying already (the tumble ended on the back): straight into
+				# the knockdown's lie and get-up.
+				_down_t = DOWN_FALL
+				_down_thud = true
+				_choose_rise()
+				act = Act.STAGGER
+				_act_time = 0.0
+				_stagger_time = DOWN_LIE + _rise_time
+	if _tech_t >= 0.0:
+		_tech_t += delta
+		_wish = Vector3.ZERO
+		if _tech_t >= TECH_TIME:
+			_tech_t = -1.0
+			if act == Act.STAGGER:
+				act = Act.NONE
+	if _splat_t >= 0.0:
+		_splat_t += delta
+		_wish = Vector3.ZERO
+		velocity = Vector3(velocity.x * 0.8, velocity.y, velocity.z * 0.8)
+		if _splat_t >= SPLAT_TIME:
+			_splat_t = -1.0
+			if act == Act.STAGGER:
+				act = Act.NONE
+	if _splat_watch > 0.0:
+		_splat_watch -= delta
+		var hit: Dictionary = Strike.wall_check(self, velocity, 0.45) if is_inside_tree() else {}
+		if not hit.is_empty():
+			_wall_splat(hit)
+
+
+## Thrown into a wall: back flat against it, a slump, then up again (the
+## whole of SPLAT_TIME open: a guard can't come up off a wall).
+func _wall_splat(hit: Dictionary) -> void:
+	_splat_watch = 0.0
+	var normal: Vector3 = hit.normal
+	var speed := _flat(velocity).length()
+	_launched = false
+	_airborne = false
+	_tumble_finish = -1.0
+	_cancel_move()
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = SPLAT_TIME
+	_splat_t = 0.0
+	# Back to the wall, facing out of it, bounced off a touch.
+	facing = atan2(normal.x, normal.z)
+	visual.rotation.y = facing
+	velocity = normal * 0.6 + Vector3.DOWN * 0.5
+	var scene := get_tree().current_scene
+	FeelFx.dust(scene, hit.point, normal, clampf(speed / 8.0, 0.3, 0.8))
+	HitEffect.spawn(scene, hit.point + normal * 0.1, normal, 0.5, false)
+	Sfx.play_at(FOLEY + "body/thump", hit.point, &"Body", -2.0)
+	_forward_trauma(0.35)
+	if phase != Phase.YIELDING:
+		health = maxf(0.0, health - 2.0 * clampf(speed / 5.0, 0.5, 1.5))
+
+
+## FeelFx gains effects with the mechanics (ren_flare): call only if present.
+static func _feel_has(method: StringName) -> bool:
+	for m: Dictionary in (FeelFx as Script).get_script_method_list():
+		if StringName(m.name) == method:
+			return true
+	return false
 
 
 func _yield() -> void:
@@ -2639,8 +3106,9 @@ func _step_body(delta: float) -> void:
 	_burst_free = move_toward(_burst_free, 0.0, delta * 2.2)
 	var kicking := act == Act.STRIKE and OpponentMoves.is_kick(_move)
 	_goal.kick = 1.0 if kicking else 0.0
-	# The heavy blow winds up in the Ko coil, its charge rising with the tell.
-	var coiling := telling and (_move == Move.HEAVY or _move == Move.FEINT)
+	# The heavy blow winds up in the Ko coil, its charge rising with the tell
+	# (a charged heavy coils its own way: ProceduralPose.heavy_charge).
+	var coiling := telling and (_move == Move.HEAVY or _move == Move.FEINT) and not _charge
 	_coil = lerpf(_coil, _tell_u if coiling else 0.0, 1.0 - exp(-14.0 * delta))
 	if kicking:
 		var kt: Array = _kick_times()
@@ -2671,7 +3139,7 @@ func _step_body(delta: float) -> void:
 	pose.ko = 1.0 if _coil > 0.02 else 0.0
 	pose.ko_charge = _coil
 	var striking := act == Act.STRIKE and _strike != null
-	pose.strike_move = _strike if (striking or (telling and _move == Move.JAB)) else null
+	pose.strike_move = _strike if (striking or (telling and (_move == Move.JAB or _move == Move.LAUNCH))) else null
 	if striking:
 		pose.strike_time = _act_time
 	elif pose.strike_move:
@@ -2681,6 +3149,20 @@ func _step_body(delta: float) -> void:
 	if striking and _move == Move.HEAVY:
 		pose.ko = 0.0
 		pose.ko_charge = 1.0
+	# Round 6 pose fields: the charged heavy's coil, a Ko riding a kick, the
+	# Ren flare, the air tuck of a juggle blow, launched tumbles, the tech
+	# roll and the wall splat.
+	var charging := _charge and _move == Move.HEAVY and _strike != null and (telling or (striking and _act_time < _strike.windup))
+	pose.heavy_charge = (_tell_u if telling else 1.0) if charging else 0.0
+	if _charge and (telling or striking):
+		pose.ko = 0.0
+		pose.ko_charge = 0.0
+	pose.strike_ko = clampf(0.6 + flow.ko_charge, 0.0, 1.0) if _ko and OpponentMoves.is_kick(_move) and (telling or striking) else 0.0
+	pose.ren_flare = 1.0 if _flare_pose > 0.0 else 0.0
+	pose.airborne = 1.0 if (_move == Move.AIR and (striking or act == Act.RECOVER) and not is_on_floor()) else 0.0
+	pose.tumble = _tumble_progress()
+	pose.tech = clampf(_tech_t / TECH_TIME, 0.0, 1.0) if _tech_t >= 0.0 else 0.0
+	pose.wall_splat = clampf(_splat_t / SPLAT_TIME, 0.0, 1.0) if _splat_t >= 0.0 else 0.0
 	var in_ren := aura.mode == AuraState.Mode.REN
 	pose.ren = clampf(aura.ren_power * 0.8, 0.0, 0.6) if in_ren else 0.0
 	pose.tremble = 0.0
@@ -2785,8 +3267,6 @@ func _overlay(p: ProceduralPose, _delta: float) -> void:
 	ReactionPoses.parried(p, _w.parried)
 	ReactionPoses.guard_broken(p, _w.broken)
 	ReactionPoses.held(p, _w.held, _time)
-	ReactionPoses.spin(p, _spin)
-	ReactionPoses.buckle(p, _buckle_side, _buckle)
 	OpponentPoses.spin_tell(p, _w.spin, _tell_u, _time)
 	OpponentPoses.cocoon_tell(p, _w.cocoon, _tell_u)
 	OpponentPoses.struggle(p, _struggle_w, _struggle_local, _time)

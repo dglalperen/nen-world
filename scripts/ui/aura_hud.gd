@@ -10,6 +10,12 @@ extends Control
 ## before learning it flashes a short "not learned" line. The keys live in
 ## the control hints at the top of the screen; while a story hides those, a
 ## short row of the learned Nen keys rides just above this panel instead.
+##
+## Ren reads as what it does: while it is held the status line is the live
+## effect, computed from the densities (NenController.ren_effect): how much
+## harder strikes land, how much tougher the body is, what it costs a
+## second, and when it starts to tire. A Ren flare flashes the panel and
+## shows "FLARE"; inside its cooldown the line says when the next one is ready.
 
 const KANJI := {
 	AuraState.Mode.LEAK: "漏",
@@ -48,6 +54,10 @@ var _dormant := 0.0
 var _keys: Array = []
 var _keys_alpha := 0.0
 var _keys_timer := 0.0
+## 1 on a Ren flare, easing to 0 (panel flash and "FLARE" in the title).
+var _flare := 0.0
+var _ren_line := ""
+var _ren_line_timer := 0.0
 
 
 func _ready() -> void:
@@ -69,6 +79,7 @@ func _process(delta: float) -> void:
 			return
 		_nen = player.nen
 		_nen.technique_refused.connect(_on_refused)
+		_nen.ren_flare.connect(func(_s: float, _n: int) -> void: _flare = 1.0)
 		_dormant = 1.0 if _nen.aura.mode == AuraState.Mode.DORMANT else 0.0
 	var aura := _nen.aura
 	_refused = maxf(0.0, _refused - delta * 1.1)
@@ -93,6 +104,13 @@ func _process(delta: float) -> void:
 		_last_mode = aura.mode
 		_mode_flash = 1.0
 	_mode_flash = maxf(0.0, _mode_flash - delta * 2.5)
+	_flare = maxf(0.0, _flare - delta * 1.2)
+	# The Ren readout changes every frame; refresh its text a few times a
+	# second so it reads, not flickers.
+	_ren_line_timer -= delta
+	if _ren_line_timer <= 0.0:
+		_ren_line_timer = 0.2
+		_ren_line = ren_line(_nen.ren_effect())
 	queue_redraw()
 
 
@@ -104,7 +122,7 @@ func _draw() -> void:
 	var panel := StyleBoxFlat.new()
 	panel.bg_color = COLOR_PANEL
 	panel.set_corner_radius_all(10)
-	panel.border_color = Color(COLOR_AURA, 0.12 + 0.5 * _mode_flash)
+	panel.border_color = Color(COLOR_AURA, 0.12 + 0.5 * maxf(_mode_flash, _flare))
 	panel.set_border_width_all(1)
 	draw_style_box(panel, Rect2(Vector2.ZERO, PANEL_SIZE))
 
@@ -114,13 +132,25 @@ func _draw() -> void:
 	if _dormant > 0.001:
 		kanji_color = Color(kanji_color, lerpf(1.0, 0.45 + 0.1 * sin(_time * 1.3), _dormant))
 	draw_string(_kanji_font, Vector2(16, 66), KANJI[aura.mode], HORIZONTAL_ALIGNMENT_LEFT, -1, 48, kanji_color)
-	draw_string(font, Vector2(80, 38), AuraState.MODE_NAMES[aura.mode].to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, COLOR_TEXT)
+	var title: String = AuraState.MODE_NAMES[aura.mode].to_upper()
+	draw_string(font, Vector2(80, 38), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, COLOR_TEXT)
+	if _flare > 0.01:
+		var x := 80.0 + font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x + 10.0
+		draw_string(font, Vector2(x, 38), "FLARE", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL,
+			Color(Color.WHITE, minf(1.0, _flare * 1.5)))
 	var status_color := accent if aura.is_exhausted else COLOR_DIM
 	if _refused > 0.0:
 		status_color = COLOR_DIM.lerp(COLOR_SEAL, minf(_refused * 1.5, 1.0))
-	var status := UiStyle.fit(font, _status_line(aura), UiStyle.SIZE_BODY, PANEL_SIZE.x - 96.0)
+	var line := _status_line(aura)
+	var status_size := UiStyle.SIZE_BODY
+	var room := PANEL_SIZE.x - 96.0
+	if font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, status_size).x > room:
+		status_size = maxi(UiStyle.SIZE_SMALL, UiStyle.MIN_SIZE) # The Ren readout: smaller rather than cut.
+	if aura.mode == AuraState.Mode.REN and not _nen.ken_active and _refused <= 0.0:
+		status_color = COLOR_TEXT # What Ren does, in plain sight.
+	var status := UiStyle.fit(font, line, status_size, room)
 	draw_string(font, Vector2(80 + sin(_refused * 30.0) * 2.0 * _refused, 60), status, HORIZONTAL_ALIGNMENT_LEFT, -1,
-		UiStyle.SIZE_BODY, status_color)
+		status_size, status_color)
 
 	# Reserve.
 	var bar := Rect2(18, 94, PANEL_SIZE.x - 36, 10)
@@ -222,13 +252,28 @@ func _status_line(aura: AuraState) -> String:
 	match aura.mode:
 		AuraState.Mode.TEN: return "Aura held around the body"
 		AuraState.Mode.ZETSU: return "Nodes closed · hidden · recovering fast"
-		AuraState.Mode.REN: return "Pushing aura out · %d%% power" % roundi(aura.ren_power * 100.0)
+		AuraState.Mode.REN: return _ren_line if _ren_line != "" else "Pushing aura out · %d%% power" % roundi(aura.ren_power * 100.0)
 		AuraState.Mode.LEAK:
 			if not _nen.knows(T.TEN):
 				return "Nodes open, aura pouring out · find Ten"
 			return "Nodes open, aura drifting away"
 		AuraState.Mode.DORMANT: return "Nodes closed · the aura seeps away, unfelt"
 	return ""
+
+
+## The live Ren readout (see the header), from NenController.ren_effect():
+## "strikes ×1.7 · body ×1.6 · −5 AP/s", "· tiring" once it sags, the
+## flare's cooldown while it rests. Empty when Ren isn't held.
+static func ren_line(effect: Dictionary) -> String:
+	if not effect.get("on", false):
+		return ""
+	var line := "strikes ×%.1f · body ×%.1f · −%d AP/s" % [float(effect.strikes), float(effect.body),
+		maxi(roundi(float(effect.ap)), 0)]
+	if float(effect.get("fatigue", 0.0)) > 0.3:
+		line += " · tiring"
+	elif float(effect.get("flare_in", 0.0)) > 0.0:
+		line += " · flare %ds" % ceili(float(effect.flare_in))
+	return line
 
 
 func _draw_bar_track(rect: Rect2) -> void:

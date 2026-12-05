@@ -12,6 +12,7 @@ var _checks := 0
 func _initialize() -> void:
 	_test_hit_round_trip()
 	_test_hit_frame()
+	_test_hit_round6_fields()
 	_test_hit_rejects_garbage()
 	_test_result_round_trip()
 	_test_effect_round_trip()
@@ -77,6 +78,26 @@ func _test_hit_frame() -> void:
 	_check(dir_seen.distance_to(dir_now) < 0.02, "direction relative to the facing kept (guard check)")
 
 
+## Format 2: what the attacker decided rides along (round 6 combat).
+func _test_hit_round6_fields() -> void:
+	var st := _strike()
+	st.guard_wear = Strike.GUARD_BREAK_WEAR
+	st.knockback = Vector3(0.0, 6.0, 2.0)
+	st.launch = true
+	st.counter_hit = true
+	st.counter = true
+	st.flying = true
+	st.juggle_count = 2
+	st.ren = 0.6
+	st.charge = 1.0
+	var frame := NetHit.frame_of(Vector3(1.0, 0.0, 2.0), 0.7)
+	var back := NetHit.decode(NetHit.from_strike(st, frame).encode()).to_strike(frame, null)
+	_check(absf(back.guard_wear - Strike.GUARD_BREAK_WEAR) < 0.03, "guard wear rides along (%.2f)" % back.guard_wear)
+	_check(back.knockback.distance_to(st.knockback) < 0.03, "knockback rides along in the body frame (%s)" % back.knockback)
+	_check(back.launch and back.counter_hit and back.counter and back.flying, "launch / counter / counter-hit / flying flags")
+	_check(back.juggle_count == 2 and absf(back.ren - 0.6) < 0.01 and absf(back.charge - 1.0) < 0.01, "juggle count, Ren, charge")
+
+
 func _test_hit_rejects_garbage() -> void:
 	_check(NetHit.decode(PackedByteArray()) == null, "empty hit rejected")
 	var bytes := NetHit.from_strike(_strike(), Transform3D.IDENTITY).encode()
@@ -97,6 +118,8 @@ func _test_hit_rejects_garbage() -> void:
 	for i in 3:
 		b.put_u8(0)
 	b.put_u8(0)
+	for i in 11: # Format 2: wear, knockback, flags, juggle, Ren, charge.
+		b.put_u8(0)
 	var odd := NetHit.decode(b.data_array)
 	_check(odd != null and is_finite(odd.base_damage) and odd.base_damage == 0.0, "NaN damage clamped to 0")
 	_check(odd != null and odd.attacker_density <= 100.0 and odd.impulse <= 5000.0, "huge values clamped")

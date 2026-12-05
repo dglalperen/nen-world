@@ -11,7 +11,9 @@ extends SkeletonModifier3D
 ##
 ## Offsets are eased so stepping between surfaces doesn't pop. `weight` (set
 ## by the player every frame) hands it back to the animation: in the air,
-## hanging, rolling, knocked down.
+## hanging, rolling, knocked down. Per foot it also asks the ProceduralPose
+## beside it (ProceduralPose.foot_release): a kicking leg or the tucked leg
+## of a leaping kick is let go while the standing foot stays fitted.
 
 const PREFIX := "mixamorig_"
 const SIDES := ["Left", "Right"]
@@ -38,6 +40,11 @@ var hip_drop := 0.0
 var _bones := {}
 var _w := 0.0
 var _normals: Array[Vector3] = [Vector3.UP, Vector3.UP]
+## The procedural pose on the same skeleton (found once), for per-foot release.
+var _pose: ProceduralPose
+var _pose_looked := false
+## Eased per-foot hold (1 = fitted, 0 = released to the pose).
+var _hold: Array[float] = [1.0, 1.0]
 
 
 func _validate_bone_names() -> void:
@@ -54,6 +61,14 @@ func _process_modification_with_delta(delta: float) -> void:
 	if weight_source.is_valid():
 		weight = weight_source.call()
 	_w = move_toward(_w, clampf(weight, 0.0, 1.0), delta * 6.0)
+	if not _pose_looked:
+		_pose_looked = true
+		for child in skeleton.get_children():
+			if child is ProceduralPose:
+				_pose = child
+	for side in 2:
+		var free := _pose.foot_release(side) if _pose else 0.0
+		_hold[side] = move_toward(_hold[side], 1.0 - free, delta * 8.0)
 	var hips: int = _bones.get("Hips", -1)
 	if hips < 0:
 		return
@@ -83,8 +98,8 @@ func _process_modification_with_delta(delta: float) -> void:
 				if normal.angle_to(Vector3.UP) > deg_to_rad(50.0):
 					target = 0.0 # A wall face: leave the foot be.
 					normal = Vector3.UP
-		want[side] = target
-		offsets[side] = lerpf(offsets[side], target * _w, blend)
+		want[side] = target * _hold[side]
+		offsets[side] = lerpf(offsets[side], target * _w * _hold[side], blend)
 		_normals[side] = _normals[side].lerp(normal, blend).normalized()
 	hip_drop = lerpf(hip_drop, minf(0.0, minf(want[0], want[1])) * _w, blend)
 	if _w <= 0.001 and absf(hip_drop) < 0.001 and absf(offsets[0]) < 0.001 and absf(offsets[1]) < 0.001:

@@ -48,6 +48,13 @@ static func create(player: Player) -> CombatTips:
 		combat.parried.connect(func(_a: Node3D) -> void: tips._pending["counter"] = true)
 		combat.guard_broken.connect(func() -> void: tips._pending["broken"] = true)
 		combat.struck.connect(tips._on_struck)
+		combat.ren_absorbed.connect(func(_s: Strike) -> void: tips._pending["ren_held"] = true)
+		combat.counter_hit_landed.connect(func(_t: Object) -> void: tips._pending["counter_hit"] = true)
+		combat.launched_target.connect(func(_t: Object) -> void: tips._pending["juggle"] = true)
+	if player.nen:
+		player.nen.ren_flare.connect(func(_s: float, shoved: int) -> void:
+			if shoved > 0:
+				tips._pending["ren_flare"] = true)
 	return tips
 
 
@@ -114,40 +121,78 @@ func has_seen(id: String) -> bool:
 
 
 func _pick() -> void:
+	# The first tip that applies and hasn't been seen yet: events first, then
+	# the situation, then the advanced techniques once the basics are seen.
+	for tip: Array in _candidates():
+		var id: String = tip[0]
+		_pending.erase(id)
+		if not _seen.has(id):
+			_show(id, tip[1], tip[2], tip[3])
+			return
+
+
+## Every tip that applies right now, in priority order: [id, title, items, actions].
+func _candidates() -> Array:
 	var combat := _player.combat
 	var moves := _player.moves
+	var nen := _player.nen
 	var kick := Settings.hint(&"kick")
-	var grab := Settings.hint(&"attack") + "+" + kick
-	if _pending.has("counter") and not _seen.has("counter"):
-		_pending.erase("counter")
-		_show("counter", "Parried: they're open", [[Settings.hint(&"attack") + " / " + kick, "strike now to counter (more damage, sure stagger)"]],
-			[&"attack", &"kick"])
-	elif _pending.has("broken") and not _seen.has("broken"):
-		_pending.erase("broken")
-		_show("broken", "Guard broken", [[_guard_hint(), "holding guard pulls Ryu into the forearms: it wears slower"],
-			[Settings.hint(&"dodge"), "or step out of heavy blows"]], [&"dodge"])
-	elif _pending.has("parry") and not _seen.has("parry"):
-		_pending.erase("parry")
-		_show("parry", "Blocked", [[_guard_hint(), "raise the guard just as a blow lands to parry it"]], [&"guard"])
-	elif _pending.has("turtle") and not _seen.has("turtle"):
-		_pending.erase("turtle")
-		_show("turtle", "They're guarding", [[grab, "grab: a guard can't stop it"], [_guard_hint() + "+" + kick, "axe kick breaks guards"]],
-			[&"grab", &"kick"])
-	elif moves and moves.is_down:
-		_show("down", "Knocked down", [[Settings.hint(&"jump"), "get up quickly"], [Settings.hint(&"dodge"), "or step away"]],
-			[&"jump", &"dodge"])
-	elif combat and combat.lock_target() != null:
-		_show("locked", "Locked on", [[Settings.hint(&"dodge"), "aura step around"], [_guard_hint(), "guard"],
-			[Settings.hint(&"lock_on"), "let go"]], [&"dodge", &"lock_on"])
-	elif _fight_nearby():
-		_show("fight", "Fighting", [[Settings.hint(&"attack"), "strike (string them)"],
-			[Settings.hint(&"heavy_attack") + " / " + _guard_hint() + "+" + Settings.hint(&"attack"), "heavy"],
-			[Settings.hint(&"lock_on"), "lock on"]], [&"lock_on", &"heavy_attack"])
-	elif _fight_nearby() and _seen.has("fight") and not _seen.has("kicks"):
-		_show("kicks", "Kicks and grabs", [[kick, "kick (after strikes: roundhouse)"], [_guard_hint() + "+" + kick, "axe kick"],
-			[grab, "grab and throw"]], [&"kick", &"grab"])
-	elif _airborne > 0.3 and _seen.has("fight"):
-		_show("air", "In the air", [[Settings.hint(&"dodge"), "air dash (aura, once a jump)"]], [&"dodge"])
+	var grab := Settings.hint(&"grab")
+	var heavy := Settings.hint(&"heavy_attack")
+	var strike := Settings.hint(&"attack")
+	# The step is a tap of the step / sprint key (holding it sprints).
+	var step := "tap " + Settings.hint(&"dodge")
+	var out: Array = []
+	if _pending.has("counter"):
+		out.append(["counter", "Parried: they're open", [[strike + " / " + kick, "strike now to counter (more damage, sure stagger)"]],
+			[&"attack", &"kick"]])
+	if _pending.has("broken"):
+		out.append(["broken", "Guard broken", [[_guard_hint(), "holding guard pulls Ryu into the forearms: it wears slower"],
+			[step, "or step out of heavy blows"]], [&"dodge"]])
+	if _pending.has("ren_flare"):
+		out.append(["ren_flare", "Ren flare", [[Settings.hint(&"ren"), "raising Ren close to a foe flares it: it shoves them back and breaks their windup"],
+			["", "the flare needs 6 s to come back"]], [&"ren"]])
+	if _pending.has("ren_held"):
+		out.append(["ren_held", "Fighting in Ren", [["hold " + Settings.hint(&"ren"), "hits harder and shrugs off light blows"],
+			["", "but it drains AP fast and tires you"]], [&"ren"]])
+	if _pending.has("counter_hit"):
+		out.append(["counter_hit", "Counter-hit", [[strike, "a blow into their windup lands harder and stuns"]], [&"attack"]])
+	if _pending.has("juggle"):
+		out.append(["juggle", "Launched", [[Settings.hint(&"jump"), "jump after them and strike in the air"],
+			["", "juggles weaken after three hits"]], [&"jump"]])
+	if _pending.has("parry"):
+		out.append(["parry", "Blocked", [[_guard_hint(), "raise the guard just as a blow lands to parry it"]], [&"guard"]])
+	if _pending.has("turtle"):
+		out.append(["turtle", "They're guarding", [[grab, "grab: a guard can't stop it"], [_guard_hint() + "+" + kick, "axe kick breaks guards"],
+			["hold " + heavy, "a full charge breaks guards too"]], [&"grab", &"kick", &"heavy_attack"]])
+	if moves and moves.is_down:
+		out.append(["down", "Knocked down", [[Settings.hint(&"jump"), "get up quickly"], [step, "or step away"]],
+			[&"jump", &"dodge"]])
+	if nen and nen.flow.ko_held and nen.knows(NenProgress.Technique.KO):
+		out.append(["ko_limb", "Ko", [[strike + " / " + kick + " / " + heavy, "release the gathered aura into that limb"],
+			["", "the better your Ryu, the more of it arrives; the rest of you is bare"]], [&"attack", &"kick", &"heavy_attack"]])
+	if combat and combat.lock_target() != null:
+		out.append(["locked", "Locked on", [[step, "aura step around"], [_guard_hint(), "guard"],
+			[Settings.hint(&"lock_on"), "let go"]], [&"dodge", &"lock_on"]])
+	if _airborne > 0.3 and _seen.has("fight"):
+		out.append(["air", "In the air", [[strike + " / " + kick, "air strike / stomp"], [Settings.hint(&"dodge"), "air dash (aura, once a jump)"]],
+			[&"dodge", &"attack", &"kick"]])
+	if _fight_nearby():
+		out.append(["fight", "Fighting", [[strike, "strike (string them)"], [heavy, "heavy (hold to charge)"],
+			[Settings.hint(&"lock_on"), "lock on"]], [&"lock_on", &"heavy_attack"]])
+		if _seen.has("fight"):
+			out.append(["kicks", "Kicks and grabs", [[kick, "kick (after strikes: roundhouse)"], [_guard_hint() + "+" + kick, "axe kick"],
+				[grab, "grab and throw"]], [&"kick", &"grab"]])
+		if _seen.has("kicks"):
+			out.append(["momentum", "Momentum", [["sprint + " + kick, "flying kick"], ["sprint + " + strike, "dash straight"],
+				[step + " then " + strike, "dash-in strike"]], [&"kick", &"attack"]])
+		if nen and nen.knows(NenProgress.Technique.REN) and _seen.has("kicks"):
+			out.append(["ren_battle", "Ren in a fight", [[Settings.hint(&"ren"), "raise it close to them: the flare shoves them off"],
+				["hold " + Settings.hint(&"ren"), "hits harder, light blows don't flinch you, costs AP fast"]], [&"ren"]])
+		if nen and nen.knows(NenProgress.Technique.KO) and _seen.has("kicks"):
+			out.append(["ko_any", "Ko into any limb", [["hold " + Settings.hint(&"ko"), "gather aura at your core"],
+				[strike + " / " + kick + " / " + heavy, "send it into that limb"]], [&"ko"]])
+	return out
 
 
 func _show(id: String, title: String, items: Array, actions: Array) -> void:

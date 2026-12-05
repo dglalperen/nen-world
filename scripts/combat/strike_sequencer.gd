@@ -16,12 +16,28 @@ extends RefCounted
 ##
 ## A move that misses everything gets extra recovery (`mark_whiff`), stretched
 ## over its own recovery so the pose slows instead of freezing (`pose_time`).
+##
+## Cancel rules (the readable, fighting-game kind):
+## - Every press is buffered for BUFFER_TIME (a press slightly early still
+##   comes out; one far too early is dropped, so mashing isn't rewarded).
+## - Hit-confirm: once the current move has touched something (`mark_landed`,
+##   a hit or a block), a buffered press that goes *up* the chain cuts in from
+##   the end of the move's active frames: light -> light, kick or heavy;
+##   kick -> kick (roundhouse into axe) or heavy. Heavies don't chain (an
+##   uppercut that landed can be jump-cancelled instead, PlayerCombat). A
+##   whiff, or a press down the chain, waits for CHAIN_AT of the recovery.
+## - Ko goes into whatever releases it: a strike press with Ko gathered is
+##   the Ko straight; a kick, heavy or air move keeps its own move and
+##   PlayerCombat sends the Ko into that limb (StrikeMove.region).
+## - Momentum: at a sprint a strike is the dash-in strike (it carries the
+##   run's speed) and a kick is the flying kick (the air strike, thrown off
+##   a hop; `flying` is set and the pose reads it).
 
 ## What a press asks for.
 enum Press { NONE, STRIKE, HEAVY, KICK, HEAVY_KICK, GRAB }
 
 ## A press is remembered this long while the current strike can't be chained yet.
-const BUFFER_TIME := 0.3
+const BUFFER_TIME := 0.15
 ## After a strike ends, a press within this window continues the string.
 const COMBO_WINDOW := 0.45
 ## Fraction of the recovery after which a buffered press cuts into the next strike.
@@ -54,6 +70,10 @@ var time := 0.0
 var combo := 0
 ## Extra recovery (s) the current move earned by missing (see mark_whiff).
 var whiff_extra := 0.0
+## The current move touched something (a hit or a block): hit-confirm chains.
+var landed := false
+## The current move is a sprint's flying kick (the air strike off a hop).
+var flying := false
 var _last: StrikeMove = null
 var _buffer := 0.0
 var _buffer_press := Press.NONE
@@ -121,27 +141,66 @@ var length: float:
 
 ## Advances time. Returns the strike that started this step, or null.
 ## `air`: airborne; `dash`: in or just out of an aura step; `forward`: the
-## stick pushes toward the target (a kick from neutral steps into a roundhouse).
-func step(delta: float, ko_charge: float, air := false, dash := false, forward := false) -> StrikeMove:
+## stick pushes toward the target (a kick from neutral steps into a roundhouse);
+## `sprint`: running flat out on the ground (the momentum strikes).
+func step(delta: float, ko_charge: float, air := false, dash := false, forward := false, sprint := false) -> StrikeMove:
 	if current:
 		time += delta
 		if time >= length:
 			current = null
 			whiff_extra = 0.0
+			landed = false
+			flying = false
 			_since_end = 0.0
 	else:
 		_since_end += delta
 	_buffer = maxf(0.0, _buffer - delta)
 	if _buffer > 0.0 and can_start():
 		_buffer = 0.0
-		return _start(ko_charge, air, dash, forward)
+		return _start(ko_charge, air, dash, forward, sprint)
 	return null
 
 
 func can_start() -> bool:
 	if current == null:
 		return true
+	if landed and _buffer > 0.0 and time >= current.active_end and chains_up(current, _buffer_press):
+		return true # Hit-confirm: up the chain, straight out of the contact.
 	return time >= current.recover_start + (current.recover + whiff_extra) * CHAIN_AT
+
+
+## The current move connected (hit or block): presses up the chain may cut in.
+func mark_landed() -> void:
+	landed = true
+
+
+## Rank in the chain: 0 light punches, 1 kicks, 2 heavies; -1 for what
+## doesn't chain at all (grabs, throws, air moves, the Ko straight).
+static func chain_rank(move: StrikeMove) -> int:
+	if move == null:
+		return -1
+	match move.kind:
+		StrikeMove.Kind.JAB, StrikeMove.Kind.CROSS, StrikeMove.Kind.HOOK, StrikeMove.Kind.DASH:
+			return 0
+		StrikeMove.Kind.LOW_KICK, StrikeMove.Kind.ROUNDHOUSE:
+			return 1
+		StrikeMove.Kind.HEAVY, StrikeMove.Kind.UPPERCUT, StrikeMove.Kind.AXE_KICK:
+			return 2
+	return -1
+
+
+## True if `press` from `move` goes up the chain (or across the lights), so
+## it may cut in on a hit: light -> light / kick / heavy, kick -> kick / heavy.
+static func chains_up(move: StrikeMove, press: Press) -> bool:
+	var from := chain_rank(move)
+	if from < 0 or from >= 2:
+		return false
+	var to := -1
+	match press:
+		Press.STRIKE: to = 0
+		Press.KICK: to = 1
+		Press.HEAVY, Press.HEAVY_KICK: to = 2
+	return to >= from and to >= 0
 
 
 ## The current move missed: its recovery grows by `extra` seconds.
@@ -169,6 +228,8 @@ func force(move: StrikeMove) -> void:
 	current = move
 	time = 0.0
 	whiff_extra = 0.0
+	landed = false
+	flying = false
 	_last = move
 	_buffer = 0.0
 	_buffer_press = Press.NONE
@@ -179,24 +240,34 @@ func cancel() -> void:
 		current = null
 		_since_end = 0.0
 	whiff_extra = 0.0
+	landed = false
+	flying = false
 	_buffer = 0.0
 	_buffer_press = Press.NONE
 
 
 ## A move picked from the press and the context (see the header).
-func _start(ko_charge: float, air: bool, dash: bool, forward: bool) -> StrikeMove:
+func _start(ko_charge: float, air: bool, dash: bool, forward: bool, sprint := false) -> StrikeMove:
 	var chaining := current != null or _since_end <= COMBO_WINDOW
 	var p := _buffer_press
 	var last_light := _last != null and not _last.heavy and _last != grab and _last != throw_move
 	var next: StrikeMove
+	var fly := false
 	if air:
 		next = air_strike if p == Press.STRIKE or p == Press.GRAB else air_stomp
 		combo = combo + 1 if chaining else 0
-	elif ko_charge >= KO_MIN_CHARGE and (p == Press.STRIKE or p == Press.HEAVY):
+	elif ko_charge >= KO_MIN_CHARGE and p == Press.STRIKE:
 		next = ko
 		combo = 0
 	elif dash and p != Press.GRAB:
 		next = dash_strike
+		combo = 0
+	elif sprint and p == Press.STRIKE:
+		next = dash_strike # The run carries into a lunging straight.
+		combo = 0
+	elif sprint and p == Press.KICK:
+		next = air_strike # Off a hop: the flying kick.
+		fly = true
 		combo = 0
 	elif p == Press.GRAB:
 		next = grab
@@ -231,4 +302,6 @@ func _start(ko_charge: float, air: bool, dash: bool, forward: bool) -> StrikeMov
 	current = next
 	time = 0.0
 	whiff_extra = 0.0
+	landed = false
+	flying = fly
 	return next

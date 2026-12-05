@@ -16,22 +16,29 @@ extends RefCounted
 ## direction, air dash, roll, knockdown fall and rise, sprint) and every
 ## strike kind, hook, heavy and uppercut included (format 3). The Ryu split
 ## (AuraFlow.bias, -1 defence .. +1 offence) as one signed byte at the end,
-## so other players' Gyo can read the lean (its own delta group). FORMAT is
-## bumped with the network version at integration.
+## so other players' Gyo can read the lean (its own delta group). Round 6:
+## the combat poses (COMBAT_KEYS: charged heavy, launch tumble, tech, wall
+## splat) as four 4-bit values in two bytes at the end (their own delta group; the pose smooths them, so 1/15 steps
+## don't show), and F_FLYING for a sprint's flying kick. FORMAT is bumped
+## with the network version at integration.
 ##
 ## Pure data (no scene types, so it tests headless): RemotePlayer.capture
 ## reads one from a Player, `encode` / `decode` pack it, `blend` blends two
 ## (SnapshotBuffer), and RemotePlayer writes one into a puppet.
 
 ## Bumped whenever the layout below changes (decode refuses other formats).
-const FORMAT := 4
-const SIZE := 93
+const FORMAT := 5
+const SIZE := 95
 const POSE_KEYS := ["ren", "tremble", "zetsu", "exhausted", "hang", "stationary",
 	"fight", "guard", "ko", "ko_charge", "en", "en_open", "gyo",
 	# ProceduralPose.NET_KEYS (the movement poses, all 0..1):
 	"land", "dodge", "dodge_dir", "air_dash", "roll", "fall", "rise", "sprint"]
 ## How many POSE_KEYS come before the movement poses (their own delta group).
 const BASE_POSE_KEYS := 13
+## ProceduralPose combat fields carried as 4-bit values (round 6). The
+## puppet derives `airborne` (a strike in the air), `flying` (the flag),
+## `strike_ko` (the Ko charge riding its strike) and `ren_flare` (the event).
+const COMBAT_KEYS := ["heavy_charge", "tumble", "tech", "wall_splat"]
 const REGIONS := 7
 
 const F_FLOOR := 1
@@ -45,6 +52,7 @@ const F_EN := 1 << 8
 const F_KO := 1 << 9
 const F_IN := 1 << 10
 const F_AVAILABLE := 1 << 11
+const F_FLYING := 1 << 12
 
 ## Strike kind on the wire: 0 = none, else StrikeMove.Kind + 1.
 const NO_STRIKE := -1
@@ -70,7 +78,7 @@ const ALWAYS_TO := 12
 ## facing + lean, model offset, flags + mode, aura scalars, Ryu shares,
 ## Gyo / En / Ko / In / health, strike, pose, movement poses, aim, Ryu split.
 const GROUPS := [[13, 18], [19, 22], [23, 28], [29, 31], [32, 39], [40, 53], [54, 60], [61, 64], [65, 77], [78, 85],
-	[86, 91], [92, 92]]
+	[86, 91], [92, 92], [93, 94]]
 
 var seq := 0
 ## Sender clock (Time.get_ticks_msec) when this was taken.
@@ -120,6 +128,9 @@ var strike_kind := NO_STRIKE
 var strike_time := 0.0
 var strike_aim := 4.0
 var pose := PackedFloat32Array()
+## COMBAT_KEYS values (0..1) and the flying kick.
+var combat_pose := PackedFloat32Array()
+var flying := false
 
 
 func _init() -> void:
@@ -127,6 +138,7 @@ func _init() -> void:
 	for region in REGIONS:
 		shares[region] = AuraFlow.BASE_SHARE[region]
 	pose.resize(POSE_KEYS.size())
+	combat_pose.resize(COMBAT_KEYS.size())
 
 
 func encode() -> PackedByteArray:
@@ -167,6 +179,8 @@ func encode() -> PackedByteArray:
 	for i in 3:
 		b.put_16(_q(aim[i] - position[i], 100.0))
 	b.put_8(clampi(roundi(bias * 127.0), -127, 127))
+	for i in range(0, COMBAT_KEYS.size(), 2):
+		b.put_u8(_nib(combat_pose[i]) | (_nib(combat_pose[i + 1]) << 4))
 	return b.data_array
 
 
@@ -210,6 +224,10 @@ static func decode(bytes: PackedByteArray) -> NetSnapshot:
 		s.pose[i] = b.get_u8() / 255.0
 	s.aim = s.position + Vector3(b.get_16(), b.get_16(), b.get_16()) / 100.0
 	s.bias = clampf(b.get_8() / 127.0, -1.0, 1.0)
+	for i in range(0, COMBAT_KEYS.size(), 2):
+		var byte := b.get_u8()
+		s.combat_pose[i] = (byte & 15) / 15.0
+		s.combat_pose[i + 1] = (byte >> 4) / 15.0
 	return s
 
 
@@ -316,6 +334,8 @@ static func blend(a: NetSnapshot, b: NetSnapshot, t: float) -> NetSnapshot:
 	var dir := POSE_KEYS.find("dodge_dir")
 	s.pose[dir] = fposmod(lerp_angle(a.pose[dir] * TAU, b.pose[dir] * TAU, t) / TAU, 1.0)
 	s.aim = a.aim.lerp(b.aim, t)
+	for i in COMBAT_KEYS.size():
+		s.combat_pose[i] = lerpf(a.combat_pose[i], b.combat_pose[i], t)
 	return s
 
 
@@ -359,6 +379,8 @@ func copy() -> NetSnapshot:
 	s.strike_aim = strike_aim
 	s.pose = pose.duplicate()
 	s.aim = aim
+	s.combat_pose = combat_pose.duplicate()
+	s.flying = flying
 	return s
 
 
@@ -385,6 +407,7 @@ func _flags() -> int:
 	f |= F_KO if ko_held else 0
 	f |= F_IN if in_held else 0
 	f |= F_AVAILABLE if available else 0
+	f |= F_FLYING if flying else 0
 	return f
 
 
@@ -400,10 +423,15 @@ func _set_flags(f: int) -> void:
 	ko_held = (f & F_KO) != 0
 	in_held = (f & F_IN) != 0
 	available = (f & F_AVAILABLE) != 0
+	flying = (f & F_FLYING) != 0
 
 
 static func _q(value: float, scale: float) -> int:
 	return clampi(roundi(value * scale), -32767, 32767)
+
+
+static func _nib(value: float) -> int:
+	return clampi(roundi(value * 15.0), 0, 15)
 
 
 static func _u8(value: float) -> int:

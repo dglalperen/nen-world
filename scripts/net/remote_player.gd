@@ -27,7 +27,12 @@ extends Node
 ## victim's machine staggers its player (PlayerCombat.on_parried).
 ## GRAB_BREAK: [grabber peer id]: the sender broke out of that player's grab;
 ## the grabber's machine drops its hold (PlayerCombat.on_grab_broken).
-enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD, SPOT, EMOTE, PARRIED, GRAB_BREAK }
+## REN_FLARE: [victim peer id, strength]: the sender's Ren flare reached that
+## player; the victim's machine shoves its own body (NetPvp.on_flare). Every
+## machine shows the burst on the sender's puppet (once per flare).
+## WALL_SPLAT: [x, y, z] (contact point relative to the body): the sender
+## was slammed into a wall; shown on their puppet.
+enum Event { REN_BURST, STRIKE, KO_SPENT, KEN_BROKE, HATSU, YIELD, SPOT, EMOTE, PARRIED, GRAB_BREAK, REN_FLARE, WALL_SPLAT }
 
 const PLAYER_SCENE := preload("res://scenes/player/player.tscn")
 const NAMEPLATE_HEIGHT := 2.12
@@ -77,6 +82,10 @@ var _spot_layer := Callable()
 ## extrapolating, the real path takes over smoothly instead of with a hop.
 var _correction := Vector3.ZERO
 var _expected := Vector3.INF
+## Last flare burst shown on this puppet (one per flare, whoever it hit).
+var _flare_shown_at_ms := 0
+## Seconds the puppet's Ren flare pose is still held.
+var _flare_pose := 0.0
 
 
 ## Builds a puppet for `peer_id` under `parent` and returns its driver.
@@ -134,6 +143,10 @@ static func capture(player: Player, seq_: int, time_ms_: float) -> NetSnapshot:
 	s.strike_aim = p.strike_aim
 	for i in NetSnapshot.POSE_KEYS.size():
 		s.pose[i] = p.get(NetSnapshot.POSE_KEYS[i])
+	for i in NetSnapshot.COMBAT_KEYS.size():
+		var key: String = NetSnapshot.COMBAT_KEYS[i]
+		s.combat_pose[i] = float(p.get(key)) if key in p else 0.0
+	s.flying = combat.striking and combat.seq.flying
 
 	var nen := player.nen
 	var aura := nen.aura
@@ -458,6 +471,22 @@ func _apply(s: NetSnapshot, delta: float) -> void:
 	pose.strike_move = move
 	pose.strike_time = s.strike_time if move else 0.0
 	pose.strike_aim = s.strike_aim
+	# Round 6 combat poses, where the pose has them (agent C's fields).
+	for i in NetSnapshot.COMBAT_KEYS.size():
+		var key: String = NetSnapshot.COMBAT_KEYS[i]
+		if key in pose:
+			pose.set(key, s.combat_pose[i])
+	combat.seq.flying = s.flying and move != null
+	if "flying" in pose:
+		pose.flying = combat.seq.flying
+	if "airborne" in pose:
+		pose.airborne = 1.0 if move != null and not s.on_floor else 0.0
+	if "strike_ko" in pose:
+		var ko_move := move != null and move.kind != StrikeMove.Kind.KO and move.limb != StrikeMove.Limb.HANDS
+		pose.strike_ko = s.ko_charge if ko_move and s.ko_charge >= StrikeSequencer.KO_MIN_CHARGE else 0.0
+	_flare_pose = maxf(0.0, _flare_pose - delta)
+	if "ren_flare" in pose:
+		pose.ren_flare = 1.0 if _flare_pose > 0.0 else 0.0
 
 	_apply_aura(s)
 	_landing_sounds(s)
@@ -619,6 +648,24 @@ func _fire(kind: int, data: Array) -> void:
 			nen.flow.ko_spent.emit(charge)
 		Event.KEN_BROKE:
 			nen.ken_broke.emit()
+		Event.REN_FLARE:
+			var victim := int(data[0]) if data.size() > 0 else 0
+			var strength := float(data[1]) if data.size() > 1 else 0.8
+			if _flare_shown_at_ms == 0 or Time.get_ticks_msec() - _flare_shown_at_ms > 500:
+				_flare_shown_at_ms = Time.get_ticks_msec()
+				_flare_pose = 0.35
+				FeelFx.ren_flare(player.get_tree().current_scene, player.global_position, strength, NenController.FLARE_RADIUS)
+				NenSfx.play(&"ren_flare", player, -2.0, 1.0)
+				nen.ren_flare.emit(strength, 1)
+			if victim == Net.my_id() and Net.pvp_link:
+				Net.pvp_link.on_flare(player, strength)
+		Event.WALL_SPLAT:
+			var rel := Vector3(float(data[0]), float(data[1]), float(data[2])) if data.size() > 2 else Vector3.UP
+			var point := player.global_position + rel
+			var normal := -rel
+			normal.y = 0.0
+			FeelFx.wall_splat(player.get_tree().current_scene, point, normal.normalized() if normal.length_squared() > 1e-4 else Vector3.BACK)
+			NenSfx.play(&"wall_splat", point)
 		Event.HATSU:
 			_fire_hatsu(data)
 		Event.SPOT:

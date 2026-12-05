@@ -29,12 +29,25 @@ extends RefCounted
 ## blow's id and launch, so a client sees the parry flash, the guard
 ## shattering, the spin of a roundhouse and the throw. Older peers read the
 ## first fields and ignore the rest (no wire-size change).
+##
+## Round 6 rides in the Ko slot (index 21, an s8) as bit flags (FLAG_*): Ko,
+## a charged heavy, launched (tumbling), the tech roll, a wall splat and a
+## Ren flare, so a client's puppet coils, tumbles, rolls up, splats and
+## flares with the host's. The puppet runs those clocks itself. The moves
+## LAUNCH and AIR travel as any move does.
 
 const STATE_SIZE := 24
 ## How each state value travels: f float32, a angle (u16), i small int (s8),
 ## h half float.
 const WIRE := "fffaiihhhhhihhihiihhiihi"
 const RESEND := 1.0
+## Bits of state[21] (see the header).
+const FLAG_KO := 1
+const FLAG_CHARGE := 2
+const FLAG_LAUNCHED := 4
+const FLAG_TECH := 8
+const FLAG_SPLAT := 16
+const FLAG_FLARE := 32
 ## Partner events (host -> clients, reliable): a blow taken, a blow landed
 ## on the host's player, a bout begun / ended.
 enum Kind { STRUCK, BLOW, BEGUN, ENDED }
@@ -139,7 +152,25 @@ static func state_of(p: SparringPartner) -> PackedFloat32Array:
 	return PackedFloat32Array([at.x, at.y, at.z, p.facing, p.phase, -1.0,
 		p._goal.post, p._goal.seiza, p._goal.fight, p._goal.guard, p._goal.bow,
 		p.aura.mode, p.aura.intensity, p.health / maxf(p.profile.max_health, 1.0), p.act, p._tell_u,
-		p._move, p._target, p._act_time, p._goal.ik, -1.0, 1.0 if p._ko else 0.0, p._tell, opponent])
+		p._move, p._target, p._act_time, p._goal.ik, -1.0, flags_of(p), p._tell, opponent])
+
+
+## The round-6 bit flags of a partner (state[21]).
+static func flags_of(p: SparringPartner) -> int:
+	var f := 0
+	if p._ko:
+		f |= FLAG_KO
+	if p._charge:
+		f |= FLAG_CHARGE
+	if p._launched or p._tumble_finish >= 0.0:
+		f |= FLAG_LAUNCHED
+	if p._tech_t >= 0.0:
+		f |= FLAG_TECH
+	if p._splat_t >= 0.0:
+		f |= FLAG_SPLAT
+	if p._flare_pose > 0.0:
+		f |= FLAG_FLARE
+	return f
 
 
 ## Takes a state that just arrived (the host's): far off, the puppet is
@@ -156,21 +187,54 @@ static func apply_state(p: SparringPartner, state: PackedFloat32Array) -> void:
 		return
 	var act := int(state[14])
 	var move := int(state[16])
+	var flags := int(state[21])
+	p._charge = flags & FLAG_CHARGE != 0
 	if act != p.act or move != p._move:
 		p.act = act as SparringPartner.Act
 		p._move = move
 		p._act_time = state[18]
 		match move if act == SparringPartner.Act.TELL or act == SparringPartner.Act.STRIKE else -1:
 			SparringPartner.Move.JAB: p._strike = p._jab_move()
-			SparringPartner.Move.HEAVY: p._strike = p._heavy_move(state[21] > 0.5)
+			SparringPartner.Move.HEAVY: p._strike = p._heavy_move(flags & FLAG_KO != 0, p._charge)
 			SparringPartner.Move.KICK, SparringPartner.Move.LOW_KICK, SparringPartner.Move.HIGH_KICK:
 				p._strike = p._kick_move(move)
+			SparringPartner.Move.LAUNCH: p._strike = p._launch_move()
+			SparringPartner.Move.AIR: p._strike = p._air_move()
 			_: p._strike = null
 	elif absf(p._act_time - state[18]) > 0.08:
 		p._act_time = state[18]
 	p._target = int(state[17])
-	p._ko = state[21] > 0.5
+	p._ko = flags & FLAG_KO != 0
 	p._tell = maxf(state[22], 0.05)
+	apply_flags(p, flags)
+
+
+## Starts and ends the puppet's own clocks for the round-6 reactions as the
+## host's flags turn on and off (the tumble's progress runs on a nominal
+## air time; it finishes onto the back when the flag clears).
+static func apply_flags(p: SparringPartner, flags: int) -> void:
+	var launched := flags & FLAG_LAUNCHED != 0
+	if launched and not p._launched and p._tumble_finish < 0.0:
+		p._launched = true
+		p._tumble_t = 0.0
+		p._tumble_t0 = 0.0
+		p._tumble_p0 = 0.0
+		p._tumble_len = 0.8
+	elif not launched and p._launched:
+		p._launched = false
+		p._tumble_finish = 0.0
+	var tech := flags & FLAG_TECH != 0
+	if tech and p._tech_t < 0.0:
+		p._tech_t = 0.0
+	elif not tech:
+		p._tech_t = -1.0
+	var splat := flags & FLAG_SPLAT != 0
+	if splat and p._splat_t < 0.0:
+		p._splat_t = 0.0
+	elif not splat:
+		p._splat_t = -1.0
+	if flags & FLAG_FLARE != 0 and p._flare_pose <= 0.0:
+		p._flare_pose = SparringPartner.FLARE_POSE_TIME
 
 
 ## One tick of a puppet partner (the host's state, eased).
@@ -201,6 +265,18 @@ static func drive(p: SparringPartner, delta: float) -> void:
 	else:
 		p.act = int(state[14]) as SparringPartner.Act
 		p._tell_u = state[15]
+	# The round-6 reaction clocks (started and ended by apply_flags).
+	if p._launched:
+		p._tumble_t += delta
+	if p._tumble_finish >= 0.0:
+		p._tumble_finish += delta
+		if p._tumble_finish >= 0.12:
+			p._tumble_finish = -1.0
+	if p._tech_t >= 0.0:
+		p._tech_t = minf(p._tech_t + delta, SparringPartner.TECH_TIME * 0.99)
+	if p._splat_t >= 0.0:
+		p._splat_t = minf(p._splat_t + delta, SparringPartner.SPLAT_TIME * 0.99)
+	p._flare_pose = maxf(0.0, p._flare_pose - delta)
 	p.aura.step(delta)
 	p.aura_view.intensity = p.aura.intensity
 	p.aura_view.gyo_reveal = p.gyo_seen
