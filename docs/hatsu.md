@@ -1,0 +1,244 @@
+# Hatsu
+
+A Hatsu is a Nen user's own ability. Nen World has two layers of it:
+- a **classic technique** per type, the first real Hatsu an apprentice learns
+- a **composed Hatsu**, assembled from parts in the builder: up to three moves, bound by vows, grown by mastery
+
+| Class | File | Test |
+|---|---|---|
+| `HatsuTechnique` (+ one per category) | `scripts/nen/hatsu/` | `tests/test_hatsu_body.gd` |
+| `HatsuDesign` | `scripts/hatsu/hatsu_design.gd` | `tests/test_hatsu_design.gd` |
+| `HatsuConditions`, `HatsuVows` | `scripts/hatsu/hatsu_conditions.gd`, `hatsu_vows.gd` | `tests/test_hatsu_design.gd` |
+| `HatsuParts`, `HatsuPresets` | `scripts/hatsu/compose/` | `tests/test_hatsu_compose.gd`, `test_hatsu_round3.gd` |
+| `ComposedHatsu` | `scripts/nen/hatsu/composed.gd` | `tests/test_hatsu_compose.gd` |
+| `HatsuCarrier` + `carriers/*` | `scripts/hatsu/compose/` | `tests/test_hatsu_compose.gd` |
+| `HatsuEffects`, `NenEffects` | `scripts/hatsu/compose/` | `tests/test_hatsu_effects.gd` |
+| `HatsuTint` | `scripts/hatsu/compose/hatsu_tint.gd` | `tests/test_hatsu_tint.gd` |
+| `HatsuDraft` (builder logic) | `scripts/hatsu/ui/hatsu_draft.gd` | `tests/test_builder_draft.gd` |
+| Duel simulator | `scripts/hatsu/sim/` | (it is the test) |
+
+## Classic techniques
+
+| Category | Technique | What it does |
+|---|---|---|
+| Enhancement | **Surge** | Pours aura into the body itself: stronger, faster, tougher while it lasts |
+| | **One Point** | All the aura pooled into the right fist |
+| Transmutation | **Cling** | Aura on the palms and soles turned tacky: climb and crawl walls with planted limbs |
+| | **Current** | Aura on the fists turned to electricity |
+| Emission | **Aura Shot** | A ball gathered between the palms and thrust out. Its damage falls off with distance |
+| Conjuration | **Condensed Slab** | Aura pressed into a real, solid object: cover, a step, a wall |
+| Manipulation | **Puppet Line** | A thread of aura into a loose object, then steered or thrown |
+| | **Sentinel** | An object soaked in aura that acts on its own |
+| Specialization | **Foresight** | A reflex state: the world slows around you |
+| | **Rewind** | The last seconds of the body's path kept, and returned to |
+
+Each category's techniques can also run as **carriers** inside a composed Hatsu.
+
+## Composed Hatsu
+
+A Hatsu has **1–3 moves**, like a fighter's three variations of one ability. Each move is made of:
+
+| Part | Meaning | Count |
+|---|---|---|
+| **Carrier** | How the aura reaches the world | 21 |
+| **Property** | What the aura is like (optional) | 8 |
+| **Effects** | What it does to whatever it reaches, each at Light, Firm or Deep | 1–3 per move, 15 to choose from |
+| **Trigger** | When it fires | 7 |
+
+Every part belongs to a Nen category. **Its strength is the user's affinity for that category**: an Emitter's shot is strong, the same Emitter's conjured chain weak.
+
+### Carriers
+
+| Category | Carriers |
+|---|---|
+| Enhancement | Whole Body (`body`), Laden Blows (`strike`), One Point |
+| Transmutation | Tacky Grip (`cling`), Current |
+| Emission | Aura Shot, Seeker Orb, Aura Mine, Ray (`beam`), Expanse (`field`), Relay Burst |
+| Conjuration | Condensed Slab, Bulwark, Rising Pillar, Tether, Conjured Arm (`weapon`) |
+| Manipulation | Puppet Line, Sentinel, Possession (`puppet`) |
+| Specialization | Foresight, Rewind (Specialists only) |
+
+### Properties
+Every property is Transmutation; `plain` is free.
+
+**Plain · Elastic · Adhesive · Edged · Electric · Heavy · Mist · Barbed**
+
+Each changes how the carrier behaves and looks. For example, an elastic tether stretches and snaps back, and a heavy shot drops and hits like wet stone.
+
+### Effects
+
+| Effect (id) | Category | |
+|---|---|---|
+| Impact (`impact`) | Enhancement | Damage through `DamageModel` |
+| Mending (`heal`) | Enhancement | Restores health |
+| Hardening (`shield`) | Conjuration | Raises defence for a while |
+| Repulsion (`knockback`) | Emission | Thrown away from the contact |
+| Reeling (`pull`) | Manipulation | Drawn toward the user |
+| Command (`compel`) | Manipulation | Forced to move as the user steers, briefly |
+| Brand (`mark`) | Manipulation | Tagged: found anywhere, and other moves home in on it |
+| Binding (`bind`) | Conjuration | Held fast |
+| Node Seal (`seal`) | Conjuration | Nodes forced shut (Zetsu) for a while |
+| Drag (`slow`) | Transmutation | Movement dragged down |
+| Jolt (`stun`) | Transmutation | Can't act for a moment |
+| Siphon (`drain`) | Specialization | Aura taken and given to the user |
+| Exchange (`swap`) | Specialization | User and target trade places |
+| Unveiling (`reveal`) | Specialization | In-hidden things shown as if by Gyo |
+| Covenant (`pact`) | Manipulation | A term pressed into the body: striking the user breaks it, and it strikes back |
+
+Lasting effects live on the target's `NenEffects` and each has its own look (`effects/*_visual.gd`) and a caption over the body ("BOUND · DRAINED").
+
+### Triggers
+
+| Trigger | Name | |
+|---|---|---|
+| `press` | On Press | Fires at once |
+| `charge` | Charged | Hold to gather, release to fire; stronger the longer the gather (×1.3) |
+| `after_strike` | Follow-through | Waits in the fist; fires when one of your blows lands |
+| `on_hit` | Riposte | Waits under the skin; answers the instant you are struck |
+| `proximity` | Lying in Wait | Set, it fires when someone comes close |
+| `delay` | Fuse | Set, it fires by itself after a fixed time |
+| `echo` | Echo | Fires, then a fainter copy follows a moment later |
+
+## Memory capacity
+
+A mind holds **100** capacity (`HatsuDesign.CAPACITY`). The cost of each part is:
+- its base cost
+- plus, for every tunable, `cost × scale × value`
+- all multiplied by its category's **distance from the user's type**: ×1.0 for your own type, then ×1.35, ×1.8 and ×2.4 for the opposite
+
+An effect's level scales its cost and strength. A home-type move of a carrier and two effects takes about 22–32, so **three moves fit only when they stay close to the user's nature**. A design that is too full can't be sealed.
+
+## Conditions and vows
+
+Limits make an ability stronger, by how much they restrict it (`HatsuConditions`). Each is something the game can see happen, never flavour text. A design can carry only a few.
+
+| Kind | Conditions |
+|---|---|
+| **Precondition**: the ability won't start unless it holds | Follow-through (a strike just landed), Rooted (standing still), Last Reserves (low aura), Answer Only (struck first), Spoken Name (chanted) |
+| **Cost**: paid on every use | Spent Nodes (forced Zetsu after), Blood Price (health), Counted Uses (a few per session) |
+| **Vow**: a promise kept while in use; breaking it is punished as sworn | Blind Oath (no Gyo), Quiet Oath (no Ren), Oath of Ground (don't move), Oath of Answer (only in answer to a blow) |
+
+A vow's level is the penalty sworn: *sealed for 3 minutes* (×1.4), *aura burnt out, 45 s of Zetsu* (×1.8), or *the ability is lost* (×2.4). `HatsuVows` enforces them in play, and `VowBreakEffect` shows the aura snapping shut.
+
+## Mastery
+
+Every move of your own Hatsu has its own **mastery** (0–1), grown by using it well (`NenProgress.hatsu_mastery`). The written values sit at mastery 0.5. Each aspect scales from its value at mastery 0 to its value at mastery 1:
+
+| Aspect | At mastery 0 → 1 |
+|---|---|
+| potency (effect strength) | 0.82 → 1.15 |
+| steady (carrier holds, flight) | 0.80 → 1.12 |
+| duration | 0.80 → 1.20 |
+| cost (AP) | 1.25 → 0.78 |
+| form (charge, forming speed) | 0.75 → 1.30 |
+| tempo (a carrier's windup) | 0.80 → 1.35 |
+
+- **Milestones** at 25 / 50 / 75 / 95% show a progress slip. At *skilled* and *mastered*, the carrier's signature tunable is refined, e.g. "your tether reels faster now".
+- **Balance:** a clumsy move does about 70% of its written damage per AP, a mastered one about 150%. You feel the difference, but it never decides a fight alone; a type match is worth more.
+
+## Colour
+
+The plain aura is always white smoke. **What a Hatsu makes takes its own colour** (`HatsuTint`):
+
+| Rule | |
+|---|---|
+| Order | A move's own tint → the design's chosen colour → a story character's signature → derived |
+| Derived from the property | elastic violet-pink, adhesive gum pink, electric pale blue, heavy deep amber, mist grey-teal, barbed crimson, edged steel white-cyan |
+| Leaned 20% toward the type | Enhancement warm white, Transmutation pearl lilac, Emission bright, Conjuration blue-white, Manipulation cool, Specialization opal (slow shimmer) |
+| Always luminous | Saturation ≤ 0.62 and value ≥ 0.86, so colours read as coloured smoke (never neon) and show at night |
+
+- **Where you choose it:** in the builder's Name step: Auto, one of 12 smoke colours, or fine-tuned by hue and brightness. It's saved in the design (`"color": "#rrggbb"`); old saves derive one.
+- **Where it shows:**
+  - Every carrier, effect, cast flash (`HatsuFlash`) and impact accent.
+  - The caster's own aura flame, but only while a move is charging or out. It drains back to pure white afterwards.
+- **Who has one:** Tsumugi, Oboro and every wanderer (deterministic from their design and name). Other players' colours travel with their design.
+
+## Using a Hatsu in a fight
+
+- **The controls:**
+  - **V** (d-pad left) uses the selected move.
+  - **1 / 2 / 3** select a move. A double tap of Hatsu, or guard + Hatsu, steps through them.
+  - Charged triggers are held; set triggers (proximity, delay) are placed.
+- **What a cast costs:** AP. A held cast also costs upkeep, and a charge costs extra (`ComposedHatsu.CHARGE_COST`).
+- **Hiding a cast:** carriers support being cloaked (`HatsuCarrier.set_cloak(amount)`), so a cast under In can be seen only through Gyo.
+
+## The builder
+
+Open it from the journal's Hatsu page (Tab), or in the story through Oboro's Hatsu trial. The `HatsuBuilder` is a washi sheet in sumi ink over the paused game, with a dark capacity panel beside it. It has five steps:
+
+1. **一 Begin:** a blank sheet or a preset. Each preset says what it is, who it suits, how well it fits your type, and what it would take of your memory.
+2. **二 Moves:** add, reorder and rename moves, then pick each part:
+   - carriers are grouped by category with your affinity for each
+   - properties have a living swatch
+   - effects come at three levels
+   - tunables are brushed sliders
+
+   Clashes are marked and explained, never silently refused. The move reads back as one plain sentence (`HatsuParts.describe`).
+3. **三 Limits & Vows**
+4. **四 Name** and **colour**
+5. **五 Seal:** hold an ensō to seal. A calligraphy scroll ceremony and an aura pulse follow.
+
+**Modes:**
+- **Create** a new ability, **review** a sealed one, or **rewrite** it.
+- In free training, rewriting is free. In the story only Oboro opens a rewrite, and forgetting the old ability scars part of your memory capacity for good.
+- **Try it** (free training): the draft is applied, you're set on the dojo mat facing the dummies, and going back restores your design.
+
+**Presets** (`HatsuPresets`), all original:
+
+| Type | Presets |
+|---|---|
+| Enhancement | Mending Knuckle, Anvil Fall, Second Thunder |
+| Transmutation | Rubber Snare, Hook and Thorn, Tar Step |
+| Emission | Lamplighter, Grey Tide, Lantern Volley |
+| Conjuration | Tally Blade, Iron Vine, Stone Bell |
+| Manipulation | Hollow Crown, Kite Warden, Handshake, Oathkeeper |
+| Specialization | Changeling Step, Debt Collector, Sleepwalker |
+
+## Balance: the duel simulator
+
+```sh
+godot --headless --path . -s scripts/hatsu/sim/duel_sim.gd -- --random=40 --seeds=2
+```
+
+**What it runs:** every preset, plus N random valid designs per type, fought against scripted opponents.
+
+**What it reports:**
+
+| Metric | Meaning |
+|---|---|
+| win | Share of duels won |
+| ttw | Time to win |
+| power | 1–1.5 for a win (by speed), or partial credit for a loss |
+| edge | Power over bare fists |
+| d/AP | Hatsu damage per AP spent |
+| held | Share of the fight the opponent could not act |
+| seal | Share of the fight the opponent's nodes were sealed |
+| sus | Self-sustain: health mended plus AP drained |
+| c.eff | Capacity efficiency |
+
+**Aggregates:** power by type and by distance from type, with and without conditions, each part's lift, and the worst chain-lock seen.
+
+**Options:**
+
+| Option | Effect |
+|---|---|
+| `--only=<preset>` | Run one preset |
+| `--as=<type>` | With `--only`, put the preset in another type's hands |
+| `--mastery=X` | Perform every move at mastery X |
+| `--experiments` | Distance-penalty and vow-gain tests |
+| `--csv=<path>` | One row per design |
+| `--no-dr` | Diminishing returns off |
+| `--seed=N` | Fix the seed |
+
+**Targets:**
+- every preset at power ≥ 0.85
+- type averages within about 0.1 of each other
+- no chain-lock that keeps an opponent helpless for long
+
+## Adding a part
+
+Follow the `hatsu-part` skill (`.claude/skills/hatsu-part/SKILL.md`):
+1. Declare the id in `HatsuParts` with its category.
+2. Write the carrier script (`carriers/<id>.gd`, with `part_params()` for its tunables) or the effect in `HatsuEffects` (`effect_params(id)`).
+3. Give it a look that uses `HatsuTint`, a Low path and a sound (`scripts/audio/hatsu/`, `tools/audio/gen_hatsu.py`).
+4. Add unit tests, then check it in the duel sim.

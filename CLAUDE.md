@@ -8,7 +8,7 @@ An original 3D action game in Godot 4.7.2 (GDScript, Jolt physics, Forward+ on M
 - **Nen realism first.** Mechanics follow the logic of the system: Ten/Zetsu/Ren/Hatsu, Gyo/In/En/Shu/Ko/Ken/Ryu, the six types and their distance penalties, vows and limits strengthening a Hatsu, AP as a finite pool with fatigue. When unsure, pick the behaviour a Nen user in the story would recognise.
 - **Visual quality ships with every mechanic.** A feature is not done until it looks and sounds right: animation, aura response, particles, sound, HUD feedback. The aura is white smoke, and it must move smoothly like the anime, never as particle confetti.
 - **The player experience is the test.** Controls responsive, physics believable, text readable on a Retina MacBook.
-- **No summary/report markdown files** after a task. Report in chat. Docs live in code comments and this file.
+- **No summary/report markdown files** after a task. Report in chat. Project docs live in `README.md` and `docs/` (architecture, nen-system, combat, hatsu, story-and-world, multiplayer, controls, development) and in code comments: when a round changes a system, controls or credits, update the matching doc in the same commit.
 
 ## Layout
 
