@@ -22,8 +22,17 @@ extends HatsuTechnique
 ##   struck body is in the carrier's meta "trigger_target".
 ## - on_hit: a press arms it; the next blow you take sets it off (the
 ##   nearest body in front of you is "trigger_target").
-## - proximity: a press sets the carrier out (begin(1), release()); the
-##   carrier waits for someone to come close itself (it reads move.trigger).
+## - proximity: on a carrier that waits by itself (the body-side ones,
+##   BtCarrier; a mine, armed by nature) a press sets the carrier out
+##   (begin(1), release()) and it waits for someone to come close. On the
+##   Emission and Conjuration shapes that don't (HatsuParts.SET_TRAPS: a
+##   pillar, slab, field, cord, rampart) a press SETS the move instead: a
+##   faint mark of aura (HatsuSetTrap) left lying at the aim, or round the
+##   user for a shape anchored on the body. When someone other than the user
+##   comes within its radius the carrier gets begin(1), release() with the
+##   aim held on them (or on the mark: see _aim_trap). One per move; a
+##   second press stands it down; it thins away after SET_TRAP_LIFE, or
+##   comes undone if the user wanders out of its reach.
 ## - delay: a press lights a fuse (HatsuParts.delay_seconds); when it burns
 ##   down the carrier gets begin(1), release().
 ## Pressing again while armed / while a fuse burns stands it down.
@@ -137,6 +146,22 @@ var _armed: Array[bool] = []
 var _fuse: Array[float] = []
 ## Per move: it went off later than its press and still owes Spent Nodes.
 var _cost_owed: Array[bool] = []
+## Per move: the set trap lying in wait for it (HatsuSetTrap), or null.
+var _set: Array = []
+## A set trap going off holds the aim on its mark (or on whoever stepped in)
+## for this long, so a shape that reads the aim a moment after begin() (a
+## cord thrown after its wind) still goes there; then the aim the user had
+## before (their own, a net puppet's, an AI's) comes back.
+const TRAP_AIM_HOLD := 0.6
+var _trap_aim := Callable(self, "_aim_at_trap")
+var _trap_aim_prev := Callable()
+var _trap_aim_point := Vector3.ZERO
+var _trap_aim_body: Node3D
+var _trap_aim_feet := false
+var _trap_aim_left := 0.0
+## A puppet's set trap the owner never lifted (a lost word) goes after this
+## much longer than its life.
+const REMOTE_SET_GRACE := 3.0
 ## The move the current press started (until its release).
 var _pressed_move := -1
 ## The press went straight to a carrier (press trigger): which move.
@@ -267,6 +292,16 @@ func fuse_left(index: int) -> float:
 	return _fuse[index] if index < _fuse.size() else -1.0
 
 
+## Whether move `index` is set, lying in wait (see the header: proximity).
+func is_set(index: int) -> bool:
+	return index >= 0 and index < _set.size() and is_instance_valid(_set[index])
+
+
+## Move `index`'s set trap (null if it isn't set), for the HUD and tests.
+func set_trap_of(index: int) -> HatsuSetTrap:
+	return _set[index] if is_set(index) else null
+
+
 ## The move gathering a charge (-1 if none), for the HUD.
 func charging_move() -> int:
 	return _charge_move if _charging else -1
@@ -325,6 +360,8 @@ func _move_state_text(index: int, only_busy := false) -> String:
 		return "Armed · land a blow" if trigger == &"after_strike" else "Waiting for a blow"
 	if fuse_left(index) >= 0.0:
 		return "Fuse %.1f s" % _fuse[index]
+	if is_set(index):
+		return set_trap_of(index).status_text()
 	var c := carrier_of_move(index)
 	if c:
 		var own := c.status_text()
@@ -338,7 +375,7 @@ func _move_state_text(index: int, only_busy := false) -> String:
 		&"charge": return "Hold to gather"
 		&"after_strike": return "Press to arm, then land a blow"
 		&"on_hit": return "Press to arm, then take a blow"
-		&"proximity": return "Press to set it waiting"
+		&"proximity": return "Press to set it where you aim" if HatsuParts.is_set_trap(move) and not HatsuParts.set_trap_on_user(move) else "Press to set it waiting"
 		&"delay": return "Press to light the fuse"
 		&"echo": return "Press: it answers twice"
 	return "Ready"
@@ -356,6 +393,7 @@ func on_design_changed() -> void:
 	_armed.clear()
 	_fuse.clear()
 	_cost_owed.clear()
+	_set.clear()
 	last_cost.clear()
 	contacts_made = 0
 	var count := move_count()
@@ -365,6 +403,7 @@ func on_design_changed() -> void:
 		_armed.append(false)
 		_fuse.append(-1.0)
 		_cost_owed.append(false)
+		_set.append(null)
 		last_cost.append(-1.0)
 	# A new design starts on its first move; the same one handed back keeps its place.
 	if design != _design_seen:
@@ -635,7 +674,7 @@ func release() -> void:
 	_release()
 	if vows == null:
 		return
-	if pressed >= 0 and pressed < _cost_owed.size() and (is_armed(pressed) or fuse_left(pressed) >= 0.0):
+	if pressed >= 0 and pressed < _cost_owed.size() and (is_armed(pressed) or fuse_left(pressed) >= 0.0 or is_set(pressed)):
 		_cost_owed[pressed] = true
 		vows.defer_after_use()
 	else:
@@ -688,7 +727,7 @@ func _gate(index: int) -> int:
 	if player == null or player.remote or index < 0 or index >= move_count():
 		return Gate.OPEN
 	var trigger := HatsuParts.trigger_of(moves()[index])
-	if trigger == &"after_strike" or trigger == &"on_hit" or is_armed(index) or fuse_left(index) >= 0.0:
+	if trigger == &"after_strike" or trigger == &"on_hit" or is_armed(index) or fuse_left(index) >= 0.0 or is_set(index):
 		return Gate.OPEN
 	var c := carrier_of_move(index)
 	var fx := NenEffects.find(player)
@@ -768,7 +807,15 @@ func _press() -> void:
 				_tell(i, 0.7)
 				HatsuSfx.play(&"armed_set", player)
 		&"proximity":
-			_go(i, 1.0, null, true)
+			if not HatsuParts.is_set_trap(move):
+				_go(i, 1.0, null, true)
+			elif is_set(i):
+				_clear_set(i)
+				_say("Stood down")
+			else:
+				_lay_trap(i)
+				_tell(i, 0.7)
+				HatsuSfx.play(&"armed_set", player)
 		&"echo":
 			_go(i, 1.0, null, true)
 			_echo_wait.append({"index": i, "left": HatsuParts.echo_lag(move)})
@@ -1020,6 +1067,175 @@ func _note_miss(c: HatsuCarrier, index: int) -> void:
 	_say(why)
 
 
+# --- Lying in Wait: set traps (see the header: proximity) ---------------------------
+
+## Sets move `index` lying in wait: its mark laid at the aim (or round the
+## user), thin like every trap.
+func _lay_trap(index: int) -> void:
+	if player == null or not is_inside_tree():
+		return
+	_clear_set(index)
+	var move: Dictionary = moves()[index]
+	var trap := HatsuSetTrap.new()
+	trap.player = player
+	trap.nen = nen
+	trap.move = move
+	trap.property = HatsuParts.property_of(move)
+	trap.on_user = HatsuParts.set_trap_on_user(move)
+	trap.radius = HatsuParts.set_trap_radius(move)
+	trap.point = player.global_position if trap.on_user else _set_point(move)
+	trap.concealment = _cloak_for(index)
+	trap.name = "Set%d" % (index + 1)
+	add_child(trap)
+	trap.on_concealment_changed()
+	_set[index] = trap
+
+
+## Lifts move `index`'s set trap without it going off (stood down, a design
+## change, its time up). Quiet: the caller says why, if anyone should hear.
+func _clear_set(index: int) -> void:
+	if not is_set(index):
+		return
+	(_set[index] as HatsuSetTrap).lift()
+	_set[index] = null
+
+
+## Lifts a set trap by itself (its time up, the user too far): said on the
+## status line, and told to the puppets (a press with a negative amount).
+func _lift_set(index: int, why: String) -> void:
+	_clear_set(index)
+	_say(why)
+	net_used.emit(&"press", index, -1.0, null) # Multiplayer (see remote_drive).
+
+
+## Each tick: the marks breathe; on the owner's machine they thin away, come
+## undone out of reach, or go off when someone steps in. A puppet's marks
+## only wait for the owner's word ("go", or a press lifting them).
+func _step_sets(delta: float) -> void:
+	for i in _set.size():
+		if not is_set(i):
+			continue
+		var trap := _set[i] as HatsuSetTrap
+		trap.step(delta)
+		if player == null or player.remote:
+			if trap.age > trap.life + REMOTE_SET_GRACE:
+				_clear_set(i)
+			continue
+		var label := HatsuParts.move_name(moves()[i])
+		if trap.expired():
+			_lift_set(i, "%s thinned away" % label)
+			continue
+		var reach := HatsuParts.set_trap_reach(moves()[i])
+		if not trap.on_user and reach > 0.0 and player.global_position.distance_to(trap.point) > reach + 1.0:
+			_lift_set(i, "%s came undone: you went too far from it" % label)
+			continue
+		var c := carrier_of_move(i)
+		if c and c.is_active():
+			continue # The last one still stands: it goes off once that is gone.
+		var who := trap.intruder()
+		if who:
+			_spring(i, who)
+
+
+## Someone stepped into move `index`'s set trap: the carrier goes off there.
+func _spring(index: int, intruder: Node3D) -> void:
+	var at := (_set[index] as HatsuSetTrap).point
+	_clear_set(index)
+	if not nen.techniques_available:
+		_say("The aura gave out")
+		net_used.emit(&"press", index, -1.0, null)
+		return
+	_aim_trap(index, at, intruder)
+	_go(index, 1.0, intruder)
+
+
+## Holds the user's aim on what a set trap of move `index` goes off at
+## (HatsuParts.SET_TRAPS "aim": the ground under whoever stepped in, their
+## body, or the mark itself) for
+## TRAP_AIM_HOLD, through the aim override every carrier already honours,
+## so the shape forms there and not where the user happens to look now.
+func _aim_trap(index: int, point: Vector3, intruder: Node3D) -> void:
+	if player == null:
+		return
+	var aim_mode: StringName = HatsuParts.SET_TRAPS.get(HatsuParts.carrier_of(moves()[index]), {}).get("aim", &"point")
+	var current := HatsuCarrier.aim_override(player)
+	if current != _trap_aim:
+		_trap_aim_prev = current
+	_trap_aim_point = point
+	_trap_aim_body = intruder if aim_mode != &"point" and is_instance_valid(intruder) else null
+	_trap_aim_feet = aim_mode == &"feet"
+	_trap_aim_left = TRAP_AIM_HOLD
+	HatsuCarrier.set_aim_override(player, _trap_aim)
+
+
+## The aim override while a set trap goes off (see _aim_trap).
+func _aim_at_trap(from: Vector3) -> Vector3:
+	var at := _trap_aim_point
+	if is_instance_valid(_trap_aim_body):
+		# At the ground under them (the ray finds their feet or the floor
+		# there), or at their body.
+		at = _trap_aim_body.global_position + Vector3.UP * 0.05 if _trap_aim_feet else EcCarrier.aim_point_of(_trap_aim_body)
+	var to := at - from
+	return to.normalized() if to.length_squared() > 0.0001 else Vector3.ZERO
+
+
+## Gives the aim back to what it was before a set trap went off.
+func _end_trap_aim() -> void:
+	_trap_aim_left = 0.0
+	_trap_aim_body = null
+	if player and is_instance_valid(player) and HatsuCarrier.aim_override(player) == _trap_aim:
+		HatsuCarrier.set_aim_override(player, _trap_aim_prev)
+	_trap_aim_prev = Callable()
+
+
+## Where a set trap of `move` is laid: the ground where the aim falls (under
+## whoever the aim is on), no farther from the user than its reach.
+func _set_point(move: Dictionary) -> Vector3:
+	var reach := maxf(HatsuParts.set_trap_reach(move), 1.5)
+	var ray := _aim_ray_now()
+	var origin: Vector3 = ray.origin
+	var normal: Vector3 = ray.normal
+	var home := player.global_position
+	var length := origin.distance_to(home) + reach + 2.0
+	var space := player.get_world_3d().direct_space_state
+	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(origin, origin + normal * length, 0xFFFFFFFF, [player.get_rid()]))
+	var at: Vector3 = hit.position if not hit.is_empty() else origin + normal * length
+	var flat := Vector3(at.x - home.x, 0.0, at.z - home.z)
+	var most := maxf(reach - 0.5, 1.0)
+	if flat.length() > most:
+		at = Vector3(home.x, at.y, home.z) + flat.normalized() * most
+	# The ground below that point, looking through bodies and loose things.
+	var exclude: Array[RID] = [player.get_rid()]
+	var from := at + Vector3.UP * 1.5
+	for i in 6:
+		var down := space.intersect_ray(PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 8.0, 0xFFFFFFFF, exclude))
+		if down.is_empty():
+			break
+		if EcCarrier.strike_target_of(down.collider) != null or down.collider is RigidBody3D:
+			exclude.append(down.rid)
+			continue
+		return down.position
+	return Vector3(at.x, home.y, at.z)
+
+
+## The user's aim now as {origin, normal}: their aim override (lock-on,
+## aim assist, a net puppet's, an AI's), a partner's own aim, else the
+## camera through the screen centre, else the body's facing.
+func _aim_ray_now() -> Dictionary:
+	var eyes := player.global_position + Vector3.UP * 1.55
+	var own := HatsuCarrier.user_aim(player, eyes)
+	if own != Vector3.ZERO:
+		return {"origin": eyes, "normal": own}
+	if player.has_method(&"hatsu_aim_ray"):
+		return player.call(&"hatsu_aim_ray")
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if camera:
+		var centre := get_viewport().get_visible_rect().size * 0.5
+		return {"origin": camera.project_ray_origin(centre), "normal": camera.project_ray_normal(centre)}
+	var body: Variant = player.get(&"visual")
+	return {"origin": eyes, "normal": (body as Node3D).global_basis.z if body is Node3D else player.global_basis.z}
+
+
 # --- Every frame -------------------------------------------------------------------
 
 func tick(delta: float) -> void:
@@ -1037,6 +1253,11 @@ func tick(delta: float) -> void:
 		if _fuse[i] <= 0.0:
 			_fuse[i] = -1.0
 			_go(i, 1.0, null)
+	_step_sets(delta)
+	if _trap_aim_left > 0.0:
+		_trap_aim_left -= delta
+		if _trap_aim_left <= 0.0:
+			_end_trap_aim()
 	_since_hurt += delta
 	_refine_glow = maxf(0.0, _refine_glow - delta * 0.6)
 	_step_echoes(delta)
@@ -1060,6 +1281,9 @@ func cancel() -> void:
 	_swallow = false
 	_buffer = {}
 	_tell_left = 0.0
+	for i in _set.size():
+		_clear_set(i)
+	_end_trap_aim()
 	_uninstall_aim()
 	for i in _armed.size():
 		_armed[i] = false
@@ -1087,7 +1311,7 @@ func is_active() -> bool:
 	if _charging or _input_move >= 0:
 		return true
 	for i in _armed.size():
-		if _armed[i] or _fuse[i] >= 0.0:
+		if _armed[i] or _fuse[i] >= 0.0 or is_set(i):
 			return true
 	for c: Variant in _carriers:
 		if is_instance_valid(c) and (c as HatsuCarrier).is_active():
@@ -1277,6 +1501,7 @@ func _bind_combat() -> void:
 
 func _exit_tree() -> void:
 	_set_overlay(false)
+	_end_trap_aim()
 	_uninstall_aim()
 	if _combat_bound and player and player.combat:
 		player.combat.strike_started.disconnect(_on_strike_started)
@@ -1366,6 +1591,16 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 				&"after_strike", &"on_hit":
 					_armed[index] = not _armed[index]
 					_puff_left = 0.3
+				&"proximity":
+					# A set trap mirrors its owner's: laid where the owner
+					# aims now, lifted by a second press, or by a press
+					# with a negative amount (thinned away, undone).
+					if HatsuParts.is_set_trap(moves()[index]):
+						if is_set(index) or amount < 0.0:
+							_clear_set(index)
+						else:
+							_lay_trap(index)
+							_tell(index, 0.7)
 		&"release":
 			if _input_move == index:
 				_input_move = -1
@@ -1389,6 +1624,12 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 			var c := _carrier(index)
 			if c == null:
 				return
+			if HatsuParts.is_set_trap(moves()[index]):
+				# The owner's set trap went off: at its mark here, or at
+				# whoever the owner says stepped in.
+				var at := set_trap_of(index).point if is_set(index) else (target.global_position if is_instance_valid(target) else player.global_position)
+				_clear_set(index)
+				_aim_trap(index, at, target)
 			c.potency = _potencies(index).get(&"carrier", 1.0) * lerpf(0.6, 1.0, amount)
 			if target and is_instance_valid(target):
 				c.set_meta(&"trigger_target", target)
@@ -1415,6 +1656,9 @@ func on_concealment_changed() -> void:
 			else:
 				carrier.concealment = _cloak_for(i)
 				carrier.on_concealment_changed()
+	for i in _set.size():
+		if is_set(i):
+			(_set[i] as HatsuSetTrap).set_cloak(_cloak_for(i))
 
 
 ## Only the gather on the hands is this node's own to fade; every carrier

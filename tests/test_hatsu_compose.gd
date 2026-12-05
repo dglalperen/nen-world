@@ -259,6 +259,52 @@ func _test_describe() -> void:
 		var line := P.describe(P.make_move("", carrier, effects.slice(0, 2)))
 		all_fine = all_fine and line.length() > 20 and line.ends_with(".") and line.substr(0, 1) == line.substr(0, 1).to_upper()
 	_check(all_fine, "every carrier describes itself")
+	var bell := P.describe(P.make_move("", &"pillar", [&"impact", &"stun"], &"plain", &"proximity"))
+	_check(bell.begins_with("Set where you aim, once someone steps near it"), "a set pillar says it is set and waits: \"%s\"" % bell)
+	var tar := P.describe(P.make_move("", &"field", [&"slow"], &"adhesive", &"proximity"))
+	_check(tar.begins_with("Set round you, once someone comes close"), "a close field set round you says so: \"%s\"" % tar)
+	# Every carrier that can lie in wait really waits: by itself (the body-side
+	# ones, BtCarrier; the mine, armed by nature) or set (HatsuParts.SET_TRAPS).
+	var unhandled: Array[String] = []
+	for carrier in P.ids(P.KIND_CARRIER):
+		if not &"proximity" in P.triggers_for(carrier) or P.SET_TRAPS.has(carrier) or carrier == &"mine":
+			continue
+		if _base_of(P.carrier_script_path(carrier)) != "BtCarrier":
+			unhandled.append(String(carrier))
+	_check(unhandled.is_empty(), "every carrier that can lie in wait waits (unhandled: %s)" % ", ".join(unhandled))
+	_check(not P.is_set_trap(P.make_move("", &"mine", [&"impact"], &"plain", &"proximity"))
+		and P.is_set_trap(P.make_move("", &"bulwark", [&"knockback"], &"plain", &"proximity"))
+		and P.set_trap_on_user(P.make_move("", &"bulwark", [&"knockback"], &"plain", &"proximity"))
+		and not P.set_trap_on_user(P.make_move("", &"field", [&"slow"], &"plain", &"proximity", {&"carrier": {&"anchor": 0.8}})),
+		"a rampart is set round you, a thrown field where you aim; a mine is not set")
+
+
+## The class a carrier script finally extends (following path extends).
+func _base_of(path: String) -> String:
+	for i in 6:
+		var source := FileAccess.get_file_as_string(path)
+		var found := ""
+		for line in source.split("\n"):
+			if line.begins_with("extends "):
+				found = line.substr(8).strip_edges()
+				break
+		if found.begins_with("\""):
+			path = found.trim_prefix("\"").trim_suffix("\"")
+			continue
+		var named := _class_path(found)
+		if named.is_empty() or found == "BtCarrier":
+			return found
+		path = named
+	return ""
+
+
+## The carrier-folder script that declares `class_name name` ("" if none).
+func _class_path(name: String) -> String:
+	var dir := "res://scripts/hatsu/compose/carriers/"
+	for file in DirAccess.get_files_at(dir):
+		if file.ends_with(".gd") and FileAccess.get_file_as_string(dir + file).begins_with("class_name %s\n" % name):
+			return dir + file
+	return ""
 
 
 func _test_presets() -> void:

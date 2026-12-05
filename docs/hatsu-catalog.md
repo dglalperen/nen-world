@@ -29,7 +29,7 @@ Tapping again while a move is armed, set or burning stands it down.
 
 **Try them:** in free training, press **F3**, pick the preset (its *How it plays* sheet explains it in the game) and choose *Go to the range*.
 
-> **Known gap:** on most carriers, *Lying in Wait* doesn't wait yet. A field, pillar, slab, bulwark or tether set this way goes off as soon as you tap. Only the mine and the sentinel really wait. Stone Bell and Tar Step are affected; a fix is in progress.
+**Lying in Wait on a field, pillar, slab, bulwark or tether** leaves a faint ring of aura where you aim (round your feet for a close field or a bulwark). It goes off when someone else comes near it. It thins away after about 30 s, comes undone if you wander out of its reach, and only one can be set per move. Like every trap, it's partly hidden: Gyo shows it, En feels it, and In hides it fully.
 
 ---
 

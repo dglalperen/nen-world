@@ -87,7 +87,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"tar_step", "name": "Tar Step", "type": T.TRANSMUTER,
 			"idea": "A pool of sticky aura that drags at every step taken in it, and hands that brand whatever they grip.",
-			"play": "Tap Tar Pool and a sticky pool spreads round you, moving with you: whoever steps in is dragged and briefly held. Then hold Gecko Brand and grab or strike them: every touch brands and stings.",
+			"play": "Tap Tar Pool to set it round you: a faint ring at your feet that moves with you. When someone comes within a few metres a sticky pool blooms round you, dragging and briefly holding whoever is in it. Then hold Gecko Brand and grab or strike them: every touch brands and stings.",
 			"moves": [
 				P.make_move("Tar Pool", &"field", [&"slow", {"id": &"bind", "level": 0}], &"adhesive", &"proximity"),
 				# Round 3: the grip strikes as it brands (it held, but never hurt).
@@ -156,7 +156,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"stone_bell", "name": "Stone Bell", "type": T.CONJURER,
 			"idea": "A pillar set like a trap: it waits under the ground and rises into whoever steps over it.",
-			"play": "Aim at someone's feet and tap Bell Tower: a pillar bursts up under them, strikes and jolts them. Hold Step Stone and let go to set a slab where you aim: a wall to hide behind or a step, and it shoves whoever it forms against.",
+			"play": "Aim at the ground where they will come and tap Bell Tower to set it: a faint ring lies there, and the first to step over it gets a pillar bursting up under them that strikes and jolts. Stay within about 9 m of it. Hold Step Stone and let go to set a slab where you aim: a wall to hide behind or a step, and it shoves whoever it forms against.",
 			"moves": [
 				P.make_move("Bell Tower", &"pillar", [&"impact", &"stun"], &"plain", &"proximity"),
 				P.make_move("Step Stone", &"slab", [&"knockback"]),

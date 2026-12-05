@@ -132,6 +132,7 @@ const CARRIER_HOWTO := {
 		"short": "spread a zone of aura", "aim": "", "input": &"tap",
 		"press": "Tap: the aura spreads into a zone {where} ({radius} m across the middle). Whoever stands inside is steeped in it for about {duration} s; use the move again to close it early.",
 		"fired": "a zone of aura spreads {where} ({radius} m) and stands for about {duration} s.",
+		"sprung": "a zone of aura ({radius} m) {sprung_where} and stands for about {duration} s.",
 		"needs": ["People inside it. It reaches everyone there, more strongly toward the middle."],
 		"cost": "A lump to open it (bigger is dearer), then an upkeep each second it stands.",
 		"watch": ["Anyone can step out of it.", "It costs every second it stands, empty or not."],
@@ -148,6 +149,7 @@ const CARRIER_HOWTO := {
 		"short": "set a slab where you aim", "aim": "aim at the ground or a wall", "input": &"hold_release",
 		"press": "Hold: a ghost of the slab shows where your aim falls (a step on the ground, a shelf on a wall, a wall in the air). Let go and it condenses there, solid. Whoever touches it or is shoved as it forms is reached.",
 		"fired": "a slab condenses where your aim falls at once.",
+		"sprung": "a slab condenses on the spot at once, shoving whoever stands there.",
 		"needs": ["Someone against it, on it, or where it forms."],
 		"cost": "A lump to shape it.",
 		"watch": ["It reaches only who touches it: it is cover and footing first."],
@@ -156,6 +158,7 @@ const CARRIER_HOWTO := {
 		"short": "raise a rampart round you", "aim": "face the threat", "input": &"hold_release",
 		"press": "Hold and let go: a curved rampart rises round you, facing your aim. It stops what is thrown, and whoever presses against it is reached.",
 		"fired": "a curved rampart rises round you at once, facing your aim.",
+		"sprung": "a curved rampart rises round you at once, facing them.",
 		"needs": ["Someone pressing against it or striking into it."],
 		"cost": "A lump to raise it.",
 		"watch": ["It faces one way: the open side stays open."],
@@ -164,14 +167,17 @@ const CARRIER_HOWTO := {
 		"short": "a pillar under them", "aim": "aim at their feet", "input": &"hold_release",
 		"press": "Hold and let go: a column bursts up from the ground where your aim falls and throws up whoever stands there.",
 		"fired": "a column bursts up at once from the ground where your aim falls.",
+		"sprung": "a column bursts up under them and throws them.",
 		"needs": ["Someone standing where you aim, when it rises."],
 		"cost": "A lump to raise it.",
 		"watch": ["It rises where you aim, not where they will be: a moving target steps off the spot."],
+		"watch_set": ["It rises under whoever comes near first, and only within its reach of you."],
 	},
 	&"tether": {
 		"short": "throw a chain and hold", "aim": "aim at them", "input": &"hold",
 		"press": "Hold: a chain flies out along your aim (up to {reach} m) and latches onto the first body or surface it strikes. Keep holding to keep hold; it reels them in if it can. Let go and it dissolves; press again while it holds for one hard yank. A tap holds only a moment.",
 		"fired": "a chain flies out along your aim and holds what it latches onto for about 1.6 s.",
+		"sprung": "a chain flies from your hand at them and holds them for about 1.6 s.",
 		"needs": ["A body or wall in your aim within {reach} m."],
 		"cost": "7 AP to throw it, then about 1.5 to 4 AP a second while it holds.",
 		"watch": ["Strained too far (they run, or are thrown off) it snaps.", "A miss leaves you open while it flies out."],
@@ -322,13 +328,16 @@ static func strip_text(move: Dictionary) -> String:
 	var how: Dictionary = CARRIER_HOWTO.get(carrier, {})
 	var trigger := P.trigger_of(move)
 	var verb: String = INPUT_VERB.get(how.get("input", &"tap"), "tap") if trigger == &"press" else TRIGGER_VERB.get(trigger, "tap")
-	if trigger == &"proximity" and (carrier == &"sentinel" or not carrier in BODY_SIDE):
-		verb = "tap" # It goes out at once (see _trigger_lines).
+	if trigger == &"proximity" and (carrier == &"sentinel" or carrier == &"mine"):
+		verb = "tap" # It goes out at once and does its own waiting (see _cast_lines).
 	if trigger == &"delay":
 		verb = "tap, fuse %s s" % _n(P.delay_seconds(move))
 	var text := "%s: %s" % [verb, String(how.get("short", P.part_name(P.KIND_CARRIER, carrier)).to_lower())]
 	# Set off by a blow, it goes at whoever the blow was: no aiming to say.
 	var aim := String(how.get("aim", "")) if not trigger in [&"after_strike", &"on_hit"] else ""
+	if P.is_set_trap(move):
+		# Set, it goes off at whoever steps near: aim where they will come.
+		aim = "" if P.set_trap_on_user(move) else "aim where they will come"
 	return text + (" (%s)" % aim if not aim.is_empty() else "")
 
 
@@ -474,6 +483,7 @@ static func _numbers(move: Dictionary, potency: float) -> Dictionary:
 			n["radius"] = _n(lerpf(2.0, 6.5, v.call(&"radius")) * clampf(0.6 + 0.4 * potency, 0.5, 1.3))
 			n["duration"] = _n(lerpf(3.0, 10.0, v.call(&"duration")) * clampf(potency, 0.5, 1.4))
 			n["where"] = "where you aim (up to 11 m off)" if v.call(&"anchor") >= 0.5 else "round you, moving with you"
+			n["sprung_where"] = "is thrown down on them" if v.call(&"anchor") >= 0.5 else "spreads round you (moving with you)"
 		&"relay":
 			var strength := clampf(potency, 0.0, 1.5)
 			n["reach"] = _n(lerpf(10.0, 40.0, v.call(&"range")) * clampf(0.75 + 0.25 * strength, 0.6, 1.2))
@@ -553,8 +563,19 @@ static func _cast_lines(design: HatsuDesign, move: Dictionary, index: int, nen_t
 			elif carrier in BODY_SIDE:
 				out.append("Tap %s to set it waiting. When anyone comes within %s m of you it goes off by itself: %s" % [glyph, _n(WAIT_RADIUS), fired])
 				out.append("Tap again to stand it down.")
+			elif P.is_set_trap(move):
+				var sprung := _how(move, "sprung", potency)
+				if P.set_trap_on_user(move):
+					out.append("Tap %s to set it round you: a faint ring of aura at your feet that moves with you. When anyone comes within %s m of you it goes off by itself: %s" % [
+						glyph, _n(P.set_trap_radius(move)), sprung])
+					out.append("Tap again to stand it down. It lies about %s s." % _n(P.SET_TRAP_LIFE))
+				else:
+					out.append("Tap %s to set it where you aim (up to %s m off): a faint ring of aura lies on the ground there. When anyone steps within %s m of it, it goes off by itself: %s" % [
+						glyph, _n(P.set_trap_reach(move) - 0.5), _n(P.set_trap_radius(move)), sprung])
+					out.append("Tap again to stand it down. It lies about %s s, and comes undone if you go more than %s m from it." % [
+						_n(P.SET_TRAP_LIFE), _n(P.set_trap_reach(move) + 1.0)])
 			else:
-				out.append("Tap %s (it does not wait for anyone): %s" % [glyph, fired])
+				out.append("Tap %s: %s" % [glyph, fired])
 		&"delay":
 			out.append("Tap %s to light the fuse; %s s later it goes off by itself: %s" % [glyph, _n(P.delay_seconds(move)), fired])
 			out.append("Tap again to put the fuse out.")
@@ -582,6 +603,9 @@ static func _charge_seconds(move: Dictionary, potency: float) -> float:
 static func _needs_lines(design: HatsuDesign, move: Dictionary, nen_type: int) -> Array[String]:
 	var potency := _carrier_potency(design, move, nen_type)
 	var out := _how_list(move, "needs", potency)
+	if P.is_set_trap(move):
+		# Set, it needs no aim when it goes off: only someone coming near.
+		out.assign(["Someone coming within %s m of %s." % [_n(P.set_trap_radius(move)), "you" if P.set_trap_on_user(move) else "where it lies"]])
 	var carrier := P.carrier_of(move)
 	if carrier == &"relay" or (carrier == &"puppet" and P.trigger_of(move) == &"press"):
 		var markers := _markers(design, move)
@@ -591,7 +615,7 @@ static func _needs_lines(design: HatsuDesign, move: Dictionary, nen_type: int) -
 			out.append("Your marking move%s: %s." % ["" if markers.size() == 1 else "s", P._join(markers)])
 	match P.reach(carrier):
 		P.Reach.RANGED, P.Reach.TRAP:
-			if not carrier in [&"relay", &"puppet_line"]:
+			if not carrier in [&"relay", &"puppet_line"] and not P.is_set_trap(move):
 				out.append("Lands where you aim: lock on ({lock}) to aim at someone without the crosshair.".format({"lock": _hint(&"lock_on", "lock-on")}))
 	return out
 
@@ -666,13 +690,16 @@ static func _strength_lines(design: HatsuDesign, move: Dictionary, nen_type: int
 
 static func _watch_lines(design: HatsuDesign, move: Dictionary, nen_type: int) -> Array[String]:
 	var potency := _carrier_potency(design, move, nen_type)
-	var out := _how_list(move, "watch", potency)
+	var set_trap := P.is_set_trap(move)
+	var out := _how_list(move, "watch_set" if set_trap and CARRIER_HOWTO.get(P.carrier_of(move), {}).has("watch_set") else "watch", potency)
 	var carrier := P.carrier_of(move)
 	var trigger := P.trigger_of(move)
 	if (carrier == &"relay" or (carrier == &"puppet" and trigger == &"press")) and not out.has("A mark must land first."):
 		out.push_front("A mark must land first.")
-	if P.is_trap(move) and carrier != &"mine" and (carrier in BODY_SIDE or carrier == &"sentinel"):
+	if P.is_trap(move) and carrier != &"mine" and (carrier in BODY_SIDE or carrier == &"sentinel" or set_trap):
 		out.append("Gyo reveals it lying in wait, and En senses it.")
+	if set_trap:
+		out.append("One set at a time: while the last one it made still stands, it waits for that to go.")
 	if trigger == &"on_hit":
 		out.append("It only answers a blow that lands on you: a careful opponent who never hits you never sets it off.")
 	elif trigger == &"after_strike":

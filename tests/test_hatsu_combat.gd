@@ -42,6 +42,7 @@ func _initialize() -> void:
 	Lock = load("res://scripts/combat/lock_on.gd")
 	_test_numbers()
 	await _test_on_body()
+	await _test_set_traps()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -366,6 +367,187 @@ func _test_on_body() -> void:
 	nen.apply_design(null, false)
 	world.queue_free()
 	await create_timer(1.0).timeout
+
+
+# --- Lying in Wait on a shape that doesn't wait by itself ----------------------------
+
+## A proximity pillar / field / slab is SET by a tap (HatsuSetTrap), waits
+## until a body comes close, stands down on a second tap, and lies hidden
+## from plain sight (Gyo shows it, In hides it fully, En feels it).
+func _test_set_traps() -> void:
+	var world := Node3D.new()
+	world.name = "SetWorld"
+	root.add_child(world)
+	current_scene = world
+	var floor_body := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(80, 1, 80)
+	shape.shape = box
+	floor_body.add_child(shape)
+	floor_body.position = Vector3(0, -0.5, 0)
+	world.add_child(floor_body)
+	var player = (load("res://scenes/player/player.tscn") as PackedScene).instantiate()
+	world.add_child(player)
+	for i in 10:
+		await physics_frame
+	var nen = player.nen
+	nen.aura.set_mode(AuraState.Mode.TEN)
+	nen.apply_design(HatsuDesign.composed("Haru's Snare", [
+		P.make_move("Bell", &"pillar", [&"impact"], &"plain", &"proximity"),
+		P.make_move("Pool", &"field", [&"slow"], &"plain", &"proximity"),
+		P.make_move("Step", &"slab", [&"knockback"], &"plain", &"proximity"),
+	]), false)
+	await _frames(3)
+	var h = nen.hatsu
+	var sent: Array = []
+	h.connect(&"net_used", func(k: StringName, i: int, a: float, _t: Node3D) -> void: sent.append([k, i, a]))
+	var dummy: Node3D = Dummy.new()
+	world.add_child(dummy)
+	var away: Vector3 = player.global_position + Vector3(-25.0, 0.0, -25.0)
+	dummy.global_position = away
+	_check(P.is_set_trap(P.make_move("x", &"pillar", [&"impact"], &"plain", &"proximity"))
+		and not P.is_set_trap(P.make_move("x", &"mine", [&"impact"], &"plain", &"proximity"))
+		and not P.is_set_trap(P.make_move("x", &"body", [&"heal"], &"plain", &"proximity")),
+		"pillars are set; mines and the body wait by themselves")
+
+	# --- The pillar: set where the aim falls, waits, goes off under whoever steps over it.
+	nen.hatsu_cast(0)
+	nen.hatsu_cast_release(0)
+	await _frames(2)
+	var trap = h.call(&"set_trap_of", 0)
+	var pillar = h.call(&"carrier_of_move", 0)
+	var flat := Vector2.ZERO
+	if trap:
+		flat = Vector2(trap.point.x - player.global_position.x, trap.point.z - player.global_position.z)
+	_check(trap != null and not trap.on_user and flat.length() > 1.0 and flat.length() <= P.set_trap_reach(P.make_move("x", &"pillar", [&"impact"])),
+		"a tap sets the pillar where the aim falls (%.1f m off)" % flat.length())
+	_check(sent.has([&"press", 0, 0.0]), "the set press reaches the net, as a mine's does")
+	await _frames(40)
+	_check(bool(h.call(&"is_set", 0)) and pillar != null and not pillar.is_active() and int(h.get(&"contacts_made")) == 0,
+		"with nobody near, the pillar waits (it does not rise on the tap)")
+	_check(String(h.call(&"_move_state_text", 0)).begins_with("Lying in wait"), "its status says it lies in wait [%s]" % h.call(&"_move_state_text", 0))
+	if trap:
+		_check(trap.is_in_group(Carrier.TRAP_GROUP) and trap.is_in_group(&"in_hidden") and trap.visibility() <= 1.0 - P.TRAP_CONCEALMENT + 0.01,
+			"the set mark is hidden from plain sight (seen %.2f) and is a trap for En" % trap.visibility())
+		trap.set_gyo_reveal(1.0)
+		_check(trap.visibility() > 0.95, "Gyo shows it plainly (%.2f)" % trap.visibility())
+		trap.set_gyo_reveal(0.0)
+		h.concealment = 1.0
+		h.call(&"on_concealment_changed")
+		_check(trap.visibility() < 0.02, "under In it is hidden fully (%.2f)" % trap.visibility())
+		h.concealment = 0.0
+		h.call(&"on_concealment_changed")
+		var points: PackedVector3Array = trap.trap_points()
+		_check(points.size() == 1 and points[0].distance_to(trap.point) < 0.2, "En reads where it lies")
+		# It walks up to the mark, as a body does (not a teleport: the
+		# physics would only see it there a step later).
+		await _walk(dummy, trap.point + Vector3(4.0, 0.0, 0.0), trap.point + Vector3(0.5, 0.0, 0.0))
+	var fired := false
+	for i in 90:
+		await physics_frame
+		if int(h.get(&"contacts_made")) > 0:
+			fired = true
+			break
+	_check(fired and not bool(h.call(&"is_set", 0)), "a body stepping over it sets it off: the pillar rises under them (%d contacts)" % int(h.get(&"contacts_made")))
+	_check(sent.any(func(e: Array) -> bool: return e[0] == &"go" and e[1] == 0), "and the going off reaches the net")
+	dummy.global_position = away
+	await _frames(20)
+
+	# --- The field round you: set, then stood down by a second tap.
+	nen.hatsu_cast(1)
+	nen.hatsu_cast_release(1)
+	await _frames(2)
+	var pool = h.call(&"set_trap_of", 1)
+	_check(pool != null and pool.on_user and pool.point.distance_to(player.global_position) < 0.5,
+		"a close field is set round you, at your feet")
+	await _frames(30)
+	var field = h.call(&"carrier_of_move", 1)
+	_check(bool(h.call(&"is_set", 1)) and field != null and not field.is_active(), "with nobody near, the field waits too")
+	nen.hatsu_cast(1)
+	nen.hatsu_cast_release(1)
+	await _frames(3)
+	_check(not bool(h.call(&"is_set", 1)) and not field.is_active(), "a second tap stands it down: nothing blooms")
+	await _frames(20)
+	_check(not field.is_active(), "and nothing goes off later either")
+
+	# --- The slab: waits, then forms when someone comes close; one set at a time.
+	nen.hatsu_cast(2)
+	nen.hatsu_cast_release(2)
+	await _frames(30)
+	var slab = h.call(&"carrier_of_move", 2)
+	var step = h.call(&"set_trap_of", 2)
+	_check(step != null and slab != null and not slab.is_active(), "a set slab waits")
+	if step:
+		await _walk(dummy, step.point + Vector3(4.0, 0.0, 0.0), step.point + Vector3(1.2, 0.0, 0.0))
+	var formed := false
+	for i in 60:
+		await physics_frame
+		if slab.is_active():
+			formed = true
+			break
+	_check(formed and not bool(h.call(&"is_set", 2)), "and forms when a body comes close")
+	dummy.global_position = away
+	await _frames(10)
+
+	# --- Its time runs out; wander off and it comes undone.
+	nen.hatsu_cast(1)
+	nen.hatsu_cast_release(1)
+	await _frames(2)
+	sent.clear()
+	pool = h.call(&"set_trap_of", 1)
+	if pool:
+		pool.age = pool.life
+	await _frames(2)
+	_check(not bool(h.call(&"is_set", 1)) and sent.has([&"press", 1, -1.0]), "it thins away after its time, and the puppets are told")
+	await _frames(70)
+	nen.hatsu_cast(0)
+	nen.hatsu_cast_release(0)
+	await _frames(2)
+	_check(bool(h.call(&"is_set", 0)), "the pillar can be set again")
+	player.global_position += Vector3(30.0, 0.0, 0.0)
+	await _frames(3)
+	_check(not bool(h.call(&"is_set", 0)), "and comes undone when you go far from it")
+	player.global_position -= Vector3(30.0, 0.0, 0.0)
+	await _frames(3)
+	nen.hatsu_cast(0)
+	nen.hatsu_cast_release(0)
+	await _frames(2)
+	var was_set := bool(h.call(&"is_set", 0))
+	h.call(&"on_design_changed")
+	await _frames(2)
+	_check(was_set and not bool(h.call(&"is_set", 0)), "a design change lifts what lay set")
+	nen.apply_design(null, false)
+	await _frames(2)
+
+	# --- A puppet mirrors it: laid by the owner's press, lifted by a negative one.
+	nen.apply_design(HatsuDesign.composed("Haru's Snare", [
+		P.make_move("Bell", &"pillar", [&"impact"], &"plain", &"proximity"),
+	]), false)
+	await _frames(3)
+	h = nen.hatsu
+	player.remote = true
+	h.call(&"remote_drive", &"press", 0, 0.0, null)
+	await _frames(2)
+	_check(bool(h.call(&"is_set", 0)), "a puppet lays the owner's set trap on its press")
+	h.call(&"remote_drive", &"press", 0, -1.0, null)
+	await _frames(2)
+	_check(not bool(h.call(&"is_set", 0)), "and lifts it when told it thinned away")
+	player.remote = false
+	dummy.queue_free()
+	nen.apply_design(null, false)
+	world.queue_free()
+	await create_timer(1.0).timeout
+
+
+## Walks `body` from `from` to `to` over a few dozen physics steps, or until
+## it is somewhere it has set something off.
+func _walk(body: Node3D, from: Vector3, to: Vector3) -> void:
+	body.global_position = from
+	await _frames(3)
+	for k in 30:
+		body.global_position = from.lerp(to, float(k + 1) / 30.0)
+		await physics_frame
 
 
 func _joy(button: JoyButton, pressed: bool) -> void:

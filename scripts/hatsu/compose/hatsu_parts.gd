@@ -927,6 +927,60 @@ static func is_trap(move: Dictionary) -> bool:
 	return reach(carrier_of(move)) == Reach.TRAP or trigger_of(move) == &"proximity"
 
 
+## Lying in Wait on a shape that does not wait by itself (the Emission and
+## Conjuration shapes below; body-side carriers wait in BtCarrier, a mine
+## lies armed by nature). A tap SETS the move: a small, faint mark of aura
+## left lying at the aim (or round the user, for a shape anchored on the
+## body), thin to the eye like any trap. When someone other than the user
+## comes within `radius` m of it, the move goes off there by itself
+## (ComposedHatsu, HatsuSetTrap). `reach`: the farthest from the user it can
+## be set, and how far the user may wander from it before it comes undone
+## (it is their aura out there, and the shape still forms from their hands).
+## `aim`: where the shape is cast as it goes off: &"feet" at the ground
+## under whoever set it off (a pillar under them, a field thrown on them),
+## &"body" at them (a cord, a rampart facing them), &"point" at the spot it
+## was set (a slab rising there).
+const SET_TRAPS := {
+	&"pillar": {"radius": 1.8, "reach": 9.0, "aim": &"feet"},
+	&"slab": {"radius": 1.8, "reach": 6.0, "aim": &"point"},
+	&"field": {"radius": 2.4, "reach": 11.0, "aim": &"feet"},
+	&"tether": {"radius": 2.4, "reach": 9.0, "aim": &"body"},
+	&"bulwark": {"radius": 3.5, "reach": 0.0, "aim": &"body"},
+}
+## Someone this close to the user sets off a set trap that lies round them
+## (as BtCarrier.WAIT_RADIUS for the body-side carriers).
+const SET_WAIT_RADIUS := 3.5
+## Seconds a set trap lies before the aura in it thins away.
+const SET_TRAP_LIFE := 30.0
+
+
+## Whether a tap of `move` sets it lying in wait (see SET_TRAPS).
+static func is_set_trap(move: Dictionary) -> bool:
+	return trigger_of(move) == &"proximity" and SET_TRAPS.has(carrier_of(move))
+
+
+## Whether a set trap of `move` lies round the user and moves with them
+## (a field anchored on the body, a rampart round it) rather than at the aim.
+static func set_trap_on_user(move: Dictionary) -> bool:
+	match carrier_of(move):
+		&"bulwark": return true
+		&"field": return param_value(move, KIND_CARRIER, &"anchor") < 0.5
+	return false
+
+
+## Metres from a set trap of `move` (from the user, if it lies round them)
+## that set it off.
+static func set_trap_radius(move: Dictionary) -> float:
+	if set_trap_on_user(move):
+		return SET_WAIT_RADIUS
+	return float(SET_TRAPS.get(carrier_of(move), {}).get("radius", 2.0))
+
+
+## Farthest (m) from the user a set trap of `move` is laid, and holds.
+static func set_trap_reach(move: Dictionary) -> float:
+	return float(SET_TRAPS.get(carrier_of(move), {}).get("reach", 0.0))
+
+
 ## Aim assist cone (degrees) and pull (0..1) at `mastery`.
 static func aim_assist(mastery: float) -> Vector2:
 	var m := clampf(mastery, 0.0, 1.0)
@@ -1091,6 +1145,9 @@ static func describe(move: Dictionary) -> String:
 	var lead: String = TRIGGER_INFO[trigger].lead if TRIGGER_INFO.has(trigger) else ""
 	if trigger == &"delay":
 		lead = "%s after it is set, " % _seconds(delay_seconds(move))
+	elif is_set_trap(move):
+		lead = "Set round you, once someone comes close, " if set_trap_on_user(move) \
+			else "Set where you aim, once someone steps near it, "
 	var adjective: String = PROPERTY_INFO.get(property_of(move), {}).get("adjective", "")
 	var noun: String = info.noun
 	var subject: String
