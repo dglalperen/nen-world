@@ -20,7 +20,10 @@ extends RefCounted
 ## were 0.3..0.6 with no way to hurt anyone; see each entry).
 ##
 ## Each entry: {"id", "name", "type" (NenType.Type it is written for), "idea"
-## (one line), "moves": [HatsuParts.make_move(...)], "conditions"}.
+## (one line), "play" (how to play it: its game plan in one or two plain
+## sentences, for HatsuGuide and the builder's preset cards; written from the
+## carriers' real behaviour, so check it when a carrier changes), "moves":
+## [HatsuParts.make_move(...)], "conditions"}.
 
 const T := NenType.Type
 const P = preload("res://scripts/hatsu/compose/hatsu_parts.gd")
@@ -32,6 +35,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"mending_knuckle", "name": "Mending Knuckle", "type": T.ENHANCER,
 			"idea": "Every blow that lands knits your own wounds; struck back, the skin turns to plate.",
+			"play": "Tap Knit and fight: your next three blows that land each hurt and mend you. Arm Plate before you trade blows, and the next hit you take hardens your skin.",
 			"moves": [
 				P.make_move("Knit", &"strike", [&"impact", &"heal"]),
 				P.make_move("Plate", &"body", [&"shield"], &"plain", &"on_hit"),
@@ -40,6 +44,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"anvil_fall", "name": "Anvil Fall", "type": T.ENHANCER,
 			"idea": "All the aura sunk into one fist and made as heavy as wet stone, gathered slowly and brought down.",
+			"play": "Hold to gather out of reach (you can walk slowly meanwhile), let go, then close in: the next punch your right fist lands within six seconds carries all of it and throws them back. One blow, so make it land.",
 			"moves": [
 				P.make_move("Anvil", &"one_point", [{"id": &"impact", "level": 2}, &"knockback"], &"heavy", &"charge"),
 			],
@@ -49,6 +54,7 @@ static func all() -> Array[Dictionary]:
 			# twice per press (in the duel sim the brawler eats both halves).
 			"id": &"second_thunder", "name": "Second Thunder", "type": T.ENHANCER,
 			"idea": "A heavy shot thrown from the shoulder, and a breath later its echo, thinner and harder to see, along the same line.",
+			"play": "Tap Thunderclap at someone standing their ground: a heavy ball, then under a second later its fainter echo down the same line, so a body that doesn't move takes both. Step back and hold Afterglow, then let go to mend.",
 			"moves": [
 				P.make_move("Thunderclap", &"shot", [{"id": &"impact", "level": 2}, &"knockback"], &"heavy", &"echo",
 					{&"trigger": {&"lag": 0.25, &"fidelity": 0.5}}),
@@ -59,6 +65,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"rubber_snare", "name": "Rubber Snare", "type": T.TRANSMUTER,
 			"idea": "An elastic line that reels its catch in and holds it; fists that answer a blow with a jolt.",
+			"play": "Throw Snap Back and keep holding: the elastic line reels them in and holds them fast while you hit them. Arm Live Wire before closing in: the next blow you take charges your fists, and your next punch jolts.",
 			"moves": [
 				P.make_move("Snap Back", &"tether", [&"pull", &"bind"], &"elastic"),
 				# Round 3: a light Impact added. With a stun alone the snare held
@@ -71,6 +78,7 @@ static func all() -> Array[Dictionary]:
 			# and every slow it lays lasts longer, so a runner is worn down.
 			"id": &"hook_and_thorn", "name": "Hook and Thorn", "type": T.TRANSMUTER,
 			"idea": "A lash of burr-hooked aura that drags its catch in and leaves thorns in it, and knuckles grown thorns of their own.",
+			"play": "Lash a runner with Thorn Lash and hold: they are dragged in and slowed, thorns left in them. Then tap Burr Knuckles and punch: three barbed blows that sting and jolt.",
 			"moves": [
 				P.make_move("Thorn Lash", &"tether", [&"pull", &"slow"], &"barbed"),
 				P.make_move("Burr Knuckles", &"strike", [&"impact", {"id": &"stun", "level": 0}], &"barbed"),
@@ -79,6 +87,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"tar_step", "name": "Tar Step", "type": T.TRANSMUTER,
 			"idea": "A pool of sticky aura that drags at every step taken in it, and hands that brand whatever they grip.",
+			"play": "Tap Tar Pool and a sticky pool spreads round you, moving with you: whoever steps in is dragged and briefly held. Then hold Gecko Brand and grab or strike them: every touch brands and stings.",
 			"moves": [
 				P.make_move("Tar Pool", &"field", [&"slow", {"id": &"bind", "level": 0}], &"adhesive", &"proximity"),
 				# Round 3: the grip strikes as it brands (it held, but never hurt).
@@ -91,6 +100,7 @@ static func all() -> Array[Dictionary]:
 			# brand two bodies, then hit both from behind cover.
 			"id": &"lamplighter", "name": "Lamplighter", "type": T.EMITTER,
 			"idea": "Quick sparks that leave a wick of aura on whatever they touch; then every wick is lit at once, wherever it stands.",
+			"play": "Throw Wick at everyone in sight (a short hold is enough): each spark that lands leaves a wick. Then tap Kindle and a spark runs to every wick within 25 m, up to three, bursting on them even behind cover.",
 			"moves": [
 				P.make_move("Wick", &"shot", [&"mark", {"id": &"impact", "level": 0}], &"plain", &"press",
 					{&"carrier": {&"reach": 0.6}}),
@@ -104,6 +114,7 @@ static func all() -> Array[Dictionary]:
 			# thrown at once: a slowed body can't step out of a slow orb's way.
 			"id": &"grey_tide", "name": "Grey Tide", "type": T.EMITTER,
 			"idea": "A bank of stinging mist that drags at everyone caught in it, then a slow orb that a dragging body can't outrun.",
+			"play": "Tap Fog Bank to spread a stinging fog round you: everyone inside is dragged. Then throw Tide Lamp, a slow orb that turns after the nearest body ahead, too slow for a free body but not for one stuck in fog.",
 			"moves": [
 				P.make_move("Fog Bank", &"field", [&"slow", {"id": &"impact", "level": 0}], &"mist"),
 				P.make_move("Tide Lamp", &"seeker", [&"impact"]),
@@ -112,6 +123,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"lantern_volley", "name": "Lantern Volley", "type": T.EMITTER,
 			"idea": "Three ways to send aura away: a ray that scorches and shoves, a ball gathered to bursting, a charge left lying on the ground.",
+			"play": "Keep them at range: lob Sleeping Spark where they will come in, hold Pressing Ray on them to scorch and shove them back, and hold Full Lantern to a full ball for the heavy hit.",
 			"moves": [
 				# Balance pass: the ray and the mine carry a bite too. With only
 				# shoves in them two of three moves did no harm (0 wins).
@@ -126,6 +138,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"tally_blade", "name": "Tally Blade", "type": T.CONJURER,
 			"idea": "A conjured blade that notches whatever it cuts; the debt is collected later by an orb that knows where every notch is.",
+			"play": "Tap Notch for a blade in your hand and cut with your strike: every cut notches (marks) them. Throw Collection, a slow orb that curls onto the nearest body ahead, to keep chipping while you close in.",
 			"moves": [
 				P.make_move("Notch", &"weapon", [{"id": &"impact", "level": 0}, &"mark"], &"edged"),
 				P.make_move("Collection", &"seeker", [{"id": &"impact", "level": 0}]),
@@ -134,6 +147,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"iron_vine", "name": "Iron Vine", "type": T.CONJURER,
 			"idea": "A heavy chain that pins its catch and shuts its nodes; a crackling rampart that throws back whoever strikes at you.",
+			"play": "Throw Vine and hold: whoever it catches is held fast with their nodes shut, soft to your blows for a few seconds. Arm Thorn Wall when they rush you: the next hit you take raises a crackling rampart that throws them back.",
 			"moves": [
 				P.make_move("Vine", &"tether", [&"bind", &"seal"], &"heavy"),
 				P.make_move("Thorn Wall", &"bulwark", [&"knockback"], &"electric", &"on_hit"),
@@ -142,6 +156,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"stone_bell", "name": "Stone Bell", "type": T.CONJURER,
 			"idea": "A pillar set like a trap: it waits under the ground and rises into whoever steps over it.",
+			"play": "Aim at someone's feet and tap Bell Tower: a pillar bursts up under them, strikes and jolts them. Hold Step Stone and let go to set a slab where you aim: a wall to hide behind or a step, and it shoves whoever it forms against.",
 			"moves": [
 				P.make_move("Bell Tower", &"pillar", [&"impact", &"stun"], &"plain", &"proximity"),
 				P.make_move("Step Stone", &"slab", [&"knockback"]),
@@ -151,6 +166,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"hollow_crown", "name": "Hollow Crown", "type": T.MANIPULATOR,
 			"idea": "A shot that brands its target; then the branded body is taken over, its nodes shut while it obeys.",
+			"play": "Hit them with Brand first (hold a moment, let go): the mark lasts most of a minute. Then look at them and hold Crown within about 11 m: you steer their body with your movement keys, nodes shut, for up to six seconds.",
 			"moves": [
 				P.make_move("Brand", &"shot", [&"mark"]),
 				P.make_move("Crown", &"puppet", [&"seal"]),
@@ -159,6 +175,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"kite_warden", "name": "Kite Warden", "type": T.MANIPULATOR,
 			"idea": "A loose stone given an order to guard you and ram whatever comes close; a thread to hurl it yourself.",
+			"play": "Aim at a loose crate, stave or stone within 10 m and tap Warden: it hovers at your shoulder and rams anyone who comes within about 8 m, for around 16 s. Then aim at another loose object, hold Kite String until it lifts and let go to hurl it: whoever it hits is struck and made to walk toward you.",
 			"moves": [
 				P.make_move("Warden", &"sentinel", [&"impact", &"knockback"], &"plain", &"proximity"),
 				P.make_move("Kite String", &"puppet_line", [&"impact", &"compel"]),
@@ -167,6 +184,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"handshake", "name": "Handshake", "type": T.MANIPULATOR,
 			"idea": "Whoever you strike is yours for a moment: the touch is the medium.",
+			"play": "Tap to arm it, then land a punch: the body you hit is yours at once, walking slowly where you steer it with your movement keys for up to six seconds. Your fist is the way in.",
 			"moves": [
 				P.make_move("Handshake", &"puppet", [&"slow"], &"plain", &"after_strike"),
 			],
@@ -176,6 +194,7 @@ static func all() -> Array[Dictionary]:
 			# keeps hitting you pays for the first blow of each exchange.
 			"id": &"oathkeeper", "name": "Oathkeeper", "type": T.MANIPULATOR,
 			"idea": "A summons thrown like a writ: whoever it reaches is bound not to strike you, and the knot snaps shut on whoever does.",
+			"play": "Throw Summons at someone (hold a moment, let go): for about ten seconds they are bound not to strike you, and a blow that breaks it comes back on them and holds them still. Arm Clause too: the next hit you take lights your fists for three blows that hurt and slow.",
 			"moves": [
 				P.make_move("Summons", &"shot", [&"pact", &"mark"]),
 				P.make_move("Clause", &"strike", [&"impact", &"slow"], &"plain", &"on_hit"),
@@ -185,6 +204,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"changeling_step", "name": "Changeling Step", "type": T.SPECIALIST,
 			"idea": "Leave your mark on something far off; when a blow lands on you, you are already standing where it was, and the striker reels at empty air.",
+			"play": "Throw Pin to mark someone, or something, far off. Then arm Changeling: the next blow that lands on you trades your place with the mark, and the one who struck you is left reeling at empty air.",
 			# Balance pass: the pin stings as it marks and the exchange leaves
 			# the striker reeling a full second (Exchange daze, now up to 1 s).
 			# It had no way to hurt anyone and the sim did not enact the swap
@@ -197,6 +217,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"debt_collector", "name": "Debt Collector", "type": T.SPECIALIST,
 			"idea": "A chain that drinks the aura of what it holds and shows what it hid; when it goes wrong, the body winds back.",
+			"play": "Throw Collecting Chain and hold: while it holds, it drinks their aura into you and lays bare what they hide with In. If the fight turns, hold Ledger Rewind to see your path and let go to snap back along it, the harm since undone and mended.",
 			"moves": [
 				P.make_move("Collecting Chain", &"tether", [&"drain", &"reveal"]),
 				P.make_move("Ledger Rewind", &"rewind", [&"heal"]),
@@ -205,6 +226,7 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"sleepwalker", "name": "Sleepwalker", "type": T.SPECIALIST,
 			"idea": "A haze laid down that strips the hidden bare a few breaths after it is set and drinks the aura of whoever dozes in it, and a waking state that sees the next guard.",
+			"play": "Tap Night Haze to light its fuse: about 1.5 s later a haze opens round you that drags at everyone inside, drinks their aura and strips In bare. Hold Waking Dream to slow the world and see the next guard coming.",
 			# Balance pass: the haze siphons (Specialization's own effect). It
 			# only revealed and slowed, which wins nothing (0 wins); the drain
 			# feeds the user and leaves the sleeper's aura thin.

@@ -34,6 +34,11 @@ func _cancel() -> void:
 	_dress.clear()
 
 
+## No loose object in the aim when it reached out (ComposedHatsu says so).
+func cast_miss() -> String:
+	return String(technique.call(&"take_miss")) if technique else ""
+
+
 func _concealable() -> Array[Node]:
 	var detail := _dress.detail()
 	return [detail] if detail else []

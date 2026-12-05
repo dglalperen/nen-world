@@ -1002,6 +1002,24 @@ func _say(text: String) -> void:
 	_flash_left = FLASH_TIME
 
 
+## A cast that found nothing to work on (no loose object in reach for a
+## puppet line or a sentinel, no mark for a relay or a possession) says so
+## on the status line instead of silently doing nothing: carriers that can
+## miss offer cast_miss(), a one-shot reason ("" when nothing missed). It
+## is polled each tick, so a miss on a later trigger (a fuse, a blow) shows
+## too. The move missing is selected, so its status line is the one shown.
+func _note_miss(c: HatsuCarrier, index: int) -> void:
+	if not c.has_method(&"cast_miss"):
+		return
+	var why := String(c.call(&"cast_miss"))
+	if why.is_empty():
+		return
+	if index != move_index and index < move_count():
+		move_index = index
+		move_changed.emit(index, current_move())
+	_say(why)
+
+
 # --- Every frame -------------------------------------------------------------------
 
 func tick(delta: float) -> void:
@@ -1026,6 +1044,7 @@ func tick(delta: float) -> void:
 		var c: Variant = _carriers[i]
 		if is_instance_valid(c):
 			_metered(i, (c as HatsuCarrier).tick.bind(delta))
+			_note_miss(c as HatsuCarrier, i)
 	if _charging:
 		_face_aim()
 	_step_look(delta)

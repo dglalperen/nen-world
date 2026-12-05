@@ -41,6 +41,8 @@ var _mesh := ImmediateMesh.new()
 var _material: ShaderMaterial
 var _view: MeshInstance3D
 var _heads: Array[MeshInstance3D] = []
+## Why the last send went nowhere ("" if it reached a mark), until cast_miss().
+var _miss := ""
 
 
 static func part_params() -> Array[Dictionary]:
@@ -103,6 +105,13 @@ func marked_in_reach() -> Array[Node3D]:
 	return out
 
 
+## No mark in reach when the spark was sent, once ("" otherwise).
+func cast_miss() -> String:
+	var why := _miss
+	_miss = ""
+	return why
+
+
 func begin(_charge: float) -> void:
 	if _cooldown > 0.0:
 		return
@@ -129,6 +138,7 @@ func _send() -> void:
 		seen_puff(scene_root(), from, 0.12, 6, 0.6, 0.4, 0.3, HatsuTint.haze(aura_tint()))
 		HatsuSfx.carrier(self, &"fizzle")
 		nen.aura.spend(minf(SEND_COST * 0.25, nen.aura.reserve))
+		_miss = "No mark in reach to follow"
 		return
 	targets = targets.slice(0, MAX_SPARKS)
 	nen.aura.spend(minf(SEND_COST + SPARK_COST * targets.size(), nen.aura.reserve))

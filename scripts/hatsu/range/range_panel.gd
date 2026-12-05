@@ -16,6 +16,14 @@ extends CanvasLayer
 ## Applying keeps the sheet open, so designs can be compared one after
 ## another; it fades in and out. Scales like the HUD (Settings.hud_scale),
 ## shrunk to fit the window.
+##
+## Beside it, a second sheet reads the design under the cursor (or the one
+## worn) as a guide (HatsuGuide, drawn by HatsuGuidePage): how to play it,
+## each move's input and trigger, what it needs, what it does, its strength
+## and cost, its weaknesses and every rule on it. Moving through the list
+## turns its page; the mouse wheel over it, PgUp / PgDn / Home / End and a
+## pad's right stick read on. A random design is read once it is worn (it
+## is rolled when worn).
 
 const BASE := Vector2(620, 456)
 const MARGIN := 24.0
@@ -28,6 +36,15 @@ const MINE_Y := 316.0
 const OPTIONS_Y := 348.0
 const ACTIONS_Y := 386.0
 const FOOT_Y := 440.0
+## The guide sheet: its width, the gap to the list, its text window inset.
+const GUIDE_W := 430.0
+const GUIDE_GAP := 12.0
+const GUIDE_TOP := 50.0
+const GUIDE_FOOT := 30.0
+const GUIDE_PAD := 20.0
+## Pixels a second the right stick reads at full tilt, and one page key.
+const STICK_SPEED := 900.0
+const PAGE_STEP := 300.0
 
 var owner_range: HatsuRange
 var ink := HatsuInk.new()
@@ -43,6 +60,10 @@ var _cursor := 0
 var _flash := 0.0
 var _last_view := Vector2.ZERO
 var _last_scale := -1.0
+var _guide_sheet: Control
+var _guide := HatsuGuidePage.new()
+## What the guide page reads now: {"key", "guide", "note", "label"}.
+var _subject := {}
 
 
 func _ready() -> void:
@@ -55,6 +76,14 @@ func _ready() -> void:
 	_sheet.draw.connect(_draw_sheet)
 	_sheet.gui_input.connect(_on_sheet_input)
 	add_child(_sheet)
+	_guide_sheet = Control.new()
+	_guide_sheet.name = "GuideSheet"
+	_guide_sheet.size = Vector2(GUIDE_W, BASE.y)
+	_guide_sheet.mouse_filter = Control.MOUSE_FILTER_STOP
+	_guide_sheet.draw.connect(_draw_guide)
+	_guide_sheet.gui_input.connect(_on_guide_input)
+	add_child(_guide_sheet)
+	_guide.use_fonts(ink)
 	visible = false
 
 
@@ -169,6 +198,8 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed(&"hatsu_range_reset", false):
 		owner_range.reset_stats()
 		UiSounds.press()
+	elif _page_key(event):
+		pass
 	elif event.is_action_pressed(&"ui_accept", true) and not event.is_echo():
 		_activate(_cursor)
 	elif _pressed(event, [&"ui_up", &"move_forward"]):
@@ -191,6 +222,33 @@ func _input(event: InputEvent) -> void:
 		handled = false
 	if handled:
 		get_viewport().set_input_as_handled()
+
+
+## PgUp / PgDn / Home / End read the guide page on (true if it was one).
+func _page_key(event: InputEvent) -> bool:
+	var key := event as InputEventKey
+	if key == null or not key.pressed:
+		return false
+	var view := _guide_view_h()
+	match key.keycode:
+		KEY_PAGEDOWN: _guide.scroll_by(PAGE_STEP, view)
+		KEY_PAGEUP: _guide.scroll_by(-PAGE_STEP, view)
+		KEY_END: _guide.scroll_by(1e9, view)
+		KEY_HOME: _guide.to_top()
+		_: return false
+	return true
+
+
+func _on_guide_input(event: InputEvent) -> void:
+	var click := event as InputEventMouseButton
+	if not _open or click == null or not click.pressed:
+		return
+	if click.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		_guide.scroll_by(HatsuGuidePage.WHEEL_STEP * maxf(click.factor, 1.0), _guide_view_h())
+		_guide_sheet.accept_event()
+	elif click.button_index == MOUSE_BUTTON_WHEEL_UP:
+		_guide.scroll_by(-HatsuGuidePage.WHEEL_STEP * maxf(click.factor, 1.0), _guide_view_h())
+		_guide_sheet.accept_event()
 
 
 func _pressed(event: InputEvent, actions: Array) -> bool:
@@ -340,12 +398,22 @@ func _process(delta: float) -> void:
 	if view != _last_view or not is_equal_approx(Settings.hud_scale, _last_scale):
 		_last_view = view
 		_last_scale = Settings.hud_scale
-		var s := minf(Settings.hud_scale, minf((view.x - 2.0 * MARGIN) / BASE.x, (view.y - 2.0 * MARGIN) / BASE.y))
+		var s := minf(Settings.hud_scale, minf((view.x - 2.0 * MARGIN - GUIDE_GAP) / (BASE.x + GUIDE_W), (view.y - 2.0 * MARGIN) / BASE.y))
 		_sheet.scale = Vector2.ONE * maxf(s, 0.5)
+		_guide_sheet.scale = _sheet.scale
 	var slide := (1.0 - UiStyle.smooth(_alpha)) * 14.0
 	_sheet.position = Vector2(MARGIN - slide, (view.y - BASE.y * _sheet.scale.y) * 0.5)
 	_sheet.modulate.a = UiStyle.smooth(_alpha)
 	_sheet.queue_redraw()
+	_guide_sheet.position = _sheet.position + Vector2((BASE.x + GUIDE_GAP) * _sheet.scale.x + slide * 0.5, 0.0)
+	_guide_sheet.modulate.a = UiStyle.smooth(_alpha)
+	if _open:
+		_refresh_subject()
+		var stick := _right_stick()
+		if absf(stick) > 0.2:
+			_guide.scroll_by(stick * STICK_SPEED * delta, _guide_view_h())
+	_guide.step(delta, _guide_view_h())
+	_guide_sheet.queue_redraw()
 
 
 # --- Drawing ---------------------------------------------------------------------------
@@ -527,6 +595,114 @@ func _draw_foot(c: Control) -> void:
 	parts.append("the range keeps nothing")
 	c.draw_string(ink.italic, Vector2(14, FOOT_Y), "  ·  ".join(parts), HORIZONTAL_ALIGNMENT_CENTER, BASE.x - 28, 12,
 		HatsuInk.INK_SOFT)
+
+
+# --- The guide page ------------------------------------------------------------------------
+
+func _guide_rect() -> Rect2:
+	return Rect2(GUIDE_PAD, GUIDE_TOP, GUIDE_W - 2.0 * GUIDE_PAD - 6.0, BASE.y - GUIDE_TOP - GUIDE_FOOT)
+
+
+func _guide_view_h() -> float:
+	return _guide_rect().size.y
+
+
+## The first pad's right stick, up and down (positive: read on).
+func _right_stick() -> float:
+	var pads := Input.get_connected_joypads()
+	return Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_Y) if not pads.is_empty() else 0.0
+
+
+## What the guide reads: the design under the cursor, else the one worn.
+## Rebuilt only when that (or the type, mastery or device it is read for)
+## changes; the page keeps its place for the same design.
+func _refresh_subject() -> void:
+	var r := owner_range
+	if r == null:
+		return
+	var source: Variant = null
+	var nen_type := _user_type()
+	var label := ""
+	var note := ""
+	var key := ""
+	var item: Dictionary = _items[_cursor] if _cursor >= 0 and _cursor < _items.size() else {}
+	if item.get("kind", &"") == &"entry" and int(item.index) < r.entries.size():
+		var e: Dictionary = r.entries[int(item.index)]
+		var worn := r.active and int(item.index) == r.entry_index and r.design != null
+		match int(e.kind):
+			HatsuRangeCatalog.Kind.PRESET:
+				source = r.design if worn else HatsuPresets.entry(e.id)
+				nen_type = _user_type() if worn else (_own_type() if r.keep_type else int(e.type))
+			HatsuRangeCatalog.Kind.MINE:
+				source = r.design if worn else (r._saved_design if r.active else (_nen().design if _nen() else null))
+				nen_type = _user_type() if worn else _own_type()
+			HatsuRangeCatalog.Kind.RANDOM:
+				if worn:
+					source = r.design
+				else:
+					var how := _glyph(JOY_BUTTON_A, "A") if Settings.active_device == Settings.Device.CONTROLLER else "Enter or a click"
+					note = "A random %s design is rolled when you wear it. Wear it (%s) to read how it plays." % [
+						NenType.CATEGORY_NAMES.get(int(e.type), ""), how]
+		key = "e%d|%s" % [int(item.index), "w" if worn else ""]
+		label = "worn now" if worn else "under the cursor"
+	elif r.active and r.design:
+		source = r.design
+		key = "worn"
+		label = "worn now"
+	else:
+		note = "Point at a design to read how it plays: what each move needs, how to cast it, and the rules on it."
+	var mastery := HatsuRangeCatalog.mastery_at(r.mastery_stop)
+	var options := {"device": int(Settings.active_device)}
+	if mastery >= 0.0:
+		options["mastery"] = mastery
+	elif _nen():
+		options["progress"] = _nen().progress
+	key += "|%d|%d|%d|%d" % [nen_type, r.mastery_stop, int(Settings.active_device), source.get_instance_id() if source is Object else 0]
+	if key == String(_subject.get("key", "")):
+		return
+	var guide := HatsuGuide.build(source, nen_type, options) if source != null else {}
+	if not guide.is_empty():
+		_guide.layout(guide, _guide_rect().size.x)
+	_subject = {"key": key, "guide": guide, "note": note,
+		"label": "%s  ·  as %s" % [label, NenType.USER_NAMES.get(nen_type, "?")] if not label.is_empty() else ""}
+
+
+func _draw_guide() -> void:
+	var c := _guide_sheet
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(HatsuInk.PAPER, 0.97)
+	box.set_corner_radius_all(6)
+	box.border_color = Color(HatsuInk.INK, 0.35)
+	box.set_border_width_all(1)
+	box.shadow_color = Color(0, 0, 0, 0.38)
+	box.shadow_size = 12
+	box.shadow_offset = Vector2(0, 5)
+	c.draw_style_box(box, Rect2(Vector2.ZERO, Vector2(GUIDE_W, BASE.y)))
+	ink.stamp(c, Vector2(14, 12), 28.0, "読", 0.9)
+	ink.spaced(c, ink.bold, "HOW IT PLAYS", Vector2(50, 24), 11, 2.5, HatsuInk.RUST)
+	var label := String(_subject.get("label", ""))
+	if not label.is_empty():
+		c.draw_string(ink.italic, Vector2(50, 40), UiStyle.fit(ink.italic, label, 12, GUIDE_W - 70), HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
+			HatsuInk.INK_SOFT)
+	var rect := _guide_rect()
+	if (_subject.get("guide", {}) as Dictionary).is_empty():
+		var y := rect.position.y + 30.0
+		for line in ink.wrap_lines(ink.italic, String(_subject.get("note", "")), rect.size.x, 14):
+			c.draw_string(ink.italic, Vector2(rect.position.x, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, HatsuInk.INK_SOFT)
+			y += 20.0
+	else:
+		_guide.draw(c, rect)
+	var pad := Settings.active_device == Settings.Device.CONTROLLER
+	var foot := ("right stick  read on" if pad else "wheel  ·  PgUp / PgDn  read on") if _guide.scrolls(rect.size.y) else ""
+	if not foot.is_empty():
+		c.draw_string(ink.italic, Vector2(GUIDE_PAD, BASE.y - 12), foot, HORIZONTAL_ALIGNMENT_CENTER, GUIDE_W - 2.0 * GUIDE_PAD, 12,
+			HatsuInk.INK_SOFT)
+
+
+## The guide sheet's current text (tests).
+func guide_text() -> String:
+	var guide: Dictionary = _subject.get("guide", {})
+	return HatsuGuide.to_text(guide) if not guide.is_empty() else String(_subject.get("note", ""))
 
 
 func _glyph(button: JoyButton, fallback: String) -> String:

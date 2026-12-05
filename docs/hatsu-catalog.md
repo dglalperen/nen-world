@@ -27,7 +27,9 @@ Tapping again while a move is armed, set or burning stands it down.
 
 **Effect levels** are Light, Firm (the default) and Deep. Each preset is listed under the type it was written for. As another type it's weaker and takes more memory capacity (see [hatsu.md](hatsu.md#memory-capacity)).
 
-**Try them:** in free training, press **F3**, pick the preset and choose *Go to the range*.
+**Try them:** in free training, press **F3**, pick the preset (its *How it plays* sheet explains it in the game) and choose *Go to the range*.
+
+> **Known gap:** on most carriers, *Lying in Wait* doesn't wait yet. A field, pillar, slab, bulwark or tether set this way goes off as soon as you tap. Only the mine and the sentinel really wait. Stone Bell and Tar Step are affected; a fix is in progress.
 
 ---
 

@@ -56,6 +56,8 @@ var _strain := 0.0
 var _hold_ratio := 1.0
 var _snapped := false
 var _message := ""
+## Why the last use took no one ("" if it did), until cast_miss() reads it.
+var _miss := ""
 var _threads: Array[PuppetLineView] = []
 var _shroud_view: PuppetLineView
 var _detail: Node3D
@@ -101,6 +103,7 @@ func _begin(_charge: float) -> void:
 	if _target == null:
 		_phase = Phase.FIZZLE
 		_message = "Nothing of yours in reach: mark it or strike it first"
+		_miss = "No mark to follow: mark or strike them first"
 		return
 	_prop = _target as RigidBody3D if not _target.is_in_group(&"strike_target") else null
 	_will = potency * lerpf(0.6, 1.5, param(&"force"))
@@ -269,6 +272,13 @@ func _status_text() -> String:
 		Phase.LET_GO:
 			return _message if not _message.is_empty() else "Letting go"
 	return "Press to take over a body you have marked or just struck" if _message.is_empty() else _message
+
+
+## No marked or freshly struck body in reach when it was used, once ("" otherwise).
+func cast_miss() -> String:
+	var why := _miss
+	_miss = ""
+	return why
 
 
 ## The body under control (null if none), for tests.

@@ -113,6 +113,8 @@ var _lunge := -1.0
 var _lunge_wait := 0.0
 var _lunge_target: Node3D
 var _watching_contacts := false
+## Why the last press took nothing ("" if it did), until take_miss() reads it.
+var _miss := ""
 
 ## Sentinel: where it hovers relative to the body (right, up, back; m), its
 ## ramming speed (m/s at potency 1) and how long one lunge is watched (s).
@@ -190,6 +192,7 @@ func _press() -> void:
 	if body == null:
 		_state = State.REACHING
 		_reach = 0.0
+		_miss = "Nothing loose in reach: aim at a crate, stave or stone"
 		return
 	_take(body)
 
@@ -261,6 +264,15 @@ func drain_per_second() -> float:
 	if (_state == State.CHARGING or _state == State.CONTROLLING or _state == State.SENTINEL) and is_instance_valid(_body):
 		return drain_base + drain_load * clampf(_body.mass / _lift_limit(), 0.0, 1.5)
 	return 0.0
+
+
+## Why the last press took hold of nothing, once ("" otherwise): the line
+## reached into empty air (no loose body in the aim within reach). A
+## composed move's carrier hands it to ComposedHatsu's status line.
+func take_miss() -> String:
+	var why := _miss
+	_miss = ""
+	return why
 
 
 ## The object on the line (null if none), for tests and other systems.

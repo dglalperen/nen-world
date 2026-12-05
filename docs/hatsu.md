@@ -228,6 +228,26 @@ Open it from the journal's Hatsu page (Tab), or in the story through Oboro's Hat
 | Manipulation | Hollow Crown, Kite Warden, Handshake, Oathkeeper |
 | Specialization | Changeling Step, Debt Collector, Sleepwalker |
 
+## The in-game guide
+
+Every Hatsu explains itself in the game (`HatsuGuide`, `scripts/hatsu/guide/`, `tests/test_hatsu_guide.gd`). The guide covers:
+- **Overview:** the idea, a "how to play it" line, your fit and capacity.
+- **Per move:**
+  - how to cast it, with your live keys
+  - what it needs (a loose object, a mark, a target in aim…)
+  - what each effect does and how long it holds
+  - its strength and cost for your type
+  - its mastery and next milestone
+  - an honest "watch out" list
+- **Rules:** every condition and vow, with what breaks it and the sworn penalty, plus the general rules (type distance, capacity, mastery, being read).
+
+**Where to read it:**
+- the F3 range panel's *How it plays* sheet, beside the list
+- a *How to cast* strip on the range readout
+- the journal's *How it plays* spread for your own Hatsu, right after the Hatsu spread
+
+When a cast finds nothing to work on, the status line says so (e.g. "Nothing loose in reach: aim at a crate, stave or stone").
+
 ## The Hatsu test range (free training)
 
 A place to try every Hatsu quickly and see the numbers (`scripts/hatsu/range/`, `tests/test_hatsu_range.gd`).

@@ -85,6 +85,11 @@ var _encounter_pick := 0
 ## The Hatsu spread is showing (round 3: JournalHatsuPage, move mastery).
 ## ← → turn training -> Hatsu (if there is a composed one) -> encountered.
 var _hatsu_spread := false
+## The Hatsu guide spread (読, JournalHatsuPage.draw_guide): after the Hatsu
+## spread, how the ability plays; its two pages and what they were laid out for.
+var _guide_spread := false
+var _guide_pages: Array = []
+var _guide_key := ""
 ## The Graduation spread is showing (round 4: GraduationJournalPage), once
 ## the capstone chapter has begun; it comes after Encountered.
 var _graduation_spread := false
@@ -137,6 +142,13 @@ func _input(event: InputEvent) -> void:
 	elif _open and _encounters and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
 		_encounter_pick = maxi(0, _encounter_pick + (1 if event.is_action_pressed("ui_down") else -1))
 		get_viewport().set_input_as_handled()
+	elif _open and _guide_spread and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
+		JournalHatsuPage.scroll_guide(self, JournalHatsuPage.GUIDE_STEP * (1.0 if event.is_action_pressed("ui_down") else -1.0))
+		get_viewport().set_input_as_handled()
+	elif _open and _guide_spread and event is InputEventKey and event.is_pressed() \
+			and (event as InputEventKey).keycode in [KEY_PAGEDOWN, KEY_PAGEUP]:
+		JournalHatsuPage.scroll_guide(self, JournalHatsuPage.GUIDE_STEP * 3.0 * (1.0 if (event as InputEventKey).keycode == KEY_PAGEDOWN else -1.0))
+		get_viewport().set_input_as_handled()
 	elif _open and _dossier_spread and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
 		_dossier_pick = maxi(0, _dossier_pick + (1 if event.is_action_pressed("ui_down") else -1))
 		get_viewport().set_input_as_handled()
@@ -145,6 +157,7 @@ func _input(event: InputEvent) -> void:
 ## Turns to the Encountered spread (or back to the training journal).
 func show_encounters(on: bool) -> void:
 	_encounters = on
+	_guide_spread = false
 	_dossier_spread = false
 	_graduation_spread = false
 	_hatsu_spread = false
@@ -158,6 +171,17 @@ func show_hatsu(on: bool) -> void:
 	_dossier_spread = false
 	_graduation_spread = false
 	_hatsu_spread = on and JournalHatsuPage.available(_nen())
+	_guide_spread = false
+	_ink_in = 0.0
+
+
+## Turns to the Hatsu guide spread (読), or back.
+func show_guide(on: bool) -> void:
+	_encounters = false
+	_dossier_spread = false
+	_graduation_spread = false
+	_hatsu_spread = false
+	_guide_spread = on and JournalHatsuPage.available(_nen())
 	_ink_in = 0.0
 
 
@@ -167,6 +191,7 @@ func show_graduation(on: bool) -> void:
 	_dossier_spread = false
 	_hatsu_spread = false
 	_graduation_spread = on and GraduationJournalPage.available(self)
+	_guide_spread = false
 	_ink_in = 0.0
 
 
@@ -176,15 +201,17 @@ func show_dossier(on: bool) -> void:
 	_hatsu_spread = false
 	_graduation_spread = false
 	_dossier_spread = on
+	_guide_spread = false
 	_dossier_pick = 0
 	_ink_in = 0.0
 
 
-## ← →: training, Hatsu (when there is a composed one), encountered, dossier, round.
+## ← →: training, Hatsu and its guide (when there is a composed one), encountered, dossier, round.
 func _turn_spread(step: int) -> void:
 	var spreads: Array[StringName] = [&"training"]
 	if JournalHatsuPage.available(_nen()):
 		spreads.append(&"hatsu")
+		spreads.append(&"guide")
 	spreads.append(&"encountered")
 	spreads.append(&"dossier")
 	if GraduationJournalPage.available(self):
@@ -194,6 +221,8 @@ func _turn_spread(step: int) -> void:
 		now = &"dossier"
 	if _graduation_spread:
 		now = &"graduation"
+	if _guide_spread:
+		now = &"guide"
 	var next := spreads[posmod(spreads.find(now) + step, spreads.size())]
 	if next == &"dossier":
 		show_dossier(true)
@@ -203,6 +232,8 @@ func _turn_spread(step: int) -> void:
 		show_encounters(true)
 	elif next == &"hatsu":
 		show_hatsu(true)
+	elif next == &"guide":
+		show_guide(true)
 	else:
 		show_encounters(false)
 
@@ -221,6 +252,8 @@ func _process(delta: float) -> void:
 	if not _open and _fade <= 0.0 and visible:
 		_set_visible(false)
 	if visible:
+		if _guide_spread:
+			JournalHatsuPage.step_guide(self, delta)
 		_page.queue_redraw()
 
 
@@ -333,6 +366,12 @@ func _draw_pages() -> void:
 		_encounter_pick = mini(_encounter_pick, maxi(0, WandererLog.shared().entries.size() - 1))
 		WandererJournalPage.draw(self, _encounter_pick)
 		_page.draw_string(_serif_italic, Vector2(0, BOOK_SIZE.y - 18), "%s  close" % Settings.hint(&"journal", "Tab"),
+			HORIZONTAL_ALIGNMENT_RIGHT, BOOK_SIZE.x - 36, 13, Color(INK_FAINT, 0.9))
+		return
+	if _guide_spread and JournalHatsuPage.available(nen):
+		JournalHatsuPage.draw_guide(self, nen)
+		var more := "↑ ↓  read on   ·   " if JournalHatsuPage.guide_scrolls(self) else ""
+		_page.draw_string(_serif_italic, Vector2(0, BOOK_SIZE.y - 18), "%s← →  turn   ·   %s  close" % [more, Settings.hint(&"journal", "Tab")],
 			HORIZONTAL_ALIGNMENT_RIGHT, BOOK_SIZE.x - 36, 13, Color(INK_FAINT, 0.9))
 		return
 	if _hatsu_spread and JournalHatsuPage.available(nen):
@@ -687,6 +726,12 @@ func _hatsu_builder_open() -> bool:
 
 
 func _on_backdrop_input(event: InputEvent) -> void:
+	var wheel := event as InputEventMouseButton
+	if _open and _guide_spread and wheel and wheel.pressed \
+			and wheel.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		JournalHatsuPage.scroll_guide(self, HatsuGuidePage.WHEEL_STEP * maxf(wheel.factor, 1.0) \
+			* (1.0 if wheel.button_index == MOUSE_BUTTON_WHEEL_DOWN else -1.0))
+		return
 	var click := event as InputEventMouseButton
 	if not _open or click == null or not click.pressed or click.button_index != MOUSE_BUTTON_LEFT:
 		return

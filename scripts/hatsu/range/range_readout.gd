@@ -7,6 +7,10 @@ extends CanvasLayer
 ##   head      the design's colour chip (HatsuTint.of_design), its name and
 ##             category, the type it is used as with its fit, the mastery
 ##             in use and whether the aura is endless
+##   HOW TO CAST one line per move (HatsuGuide.cast_strip): its live input
+##             and what to do ("1  tap: a loose object guards you (aim at a
+##             crate, stave or stone)"), so the plan is still on screen
+##             once the panel and its guide are closed
 ##   LAST CAST the move, its trigger, the AP it took (lump + gathering +
 ##             upkeep), the time to its first contact, hidden (In) or seen
 ##   CONTACT   who it reached, damage dealt, how far it was knocked (a
@@ -107,6 +111,14 @@ func _draw_panel() -> void:
 	y += 10.0
 	_rule(y)
 	y += 16.0
+	# --- How to cast
+	if d and d.is_composed():
+		_label("HOW TO CAST", y)
+		y += 17.0
+		y = _draw_strip(d, y)
+		y += 2.0
+		_rule(y)
+		y += 16.0
 	# --- Last cast
 	_label("LAST CAST", y)
 	y += 17.0
@@ -210,6 +222,22 @@ func _draw_panel() -> void:
 		_panel.draw_string(_font, Vector2(x + w + 4, y), k[1], HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, UiStyle.COLOR_DIM)
 		x += w + 10 + _font.get_string_size(k[1], HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL).x
 	_height = y + PAD
+
+
+## The worn design's cast strip: a key cap per move and what to do, wrapped
+## to two lines. Returns the y below it.
+func _draw_strip(d: HatsuDesign, y: float) -> float:
+	for entry: Dictionary in HatsuGuide.cast_strip(d):
+		var glyph := String(entry.glyph)
+		var w := UiStyle.draw_key_cap(_panel, _font, Vector2(PAD, y), glyph, UiStyle.SIZE_LABEL, 0.9)
+		var x := PAD + maxf(w, 22.0) + 6.0
+		var lines := UiStyle.wrap(_font, String(entry.text), UiStyle.SIZE_SMALL, WIDTH - PAD - x, 2)
+		for i in lines.size():
+			_panel.draw_string(_font, Vector2(x, y), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL,
+				UiStyle.COLOR_TEXT if i == 0 else UiStyle.COLOR_DIM)
+			y += 15.0
+		y += 4.0
+	return y
 
 
 func _user_type() -> int:

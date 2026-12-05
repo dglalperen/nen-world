@@ -13,6 +13,20 @@ static func part_params() -> Array[Dictionary]:
 	return HatsuForms.params(&"sentinel")
 
 
+## Lying in Wait: a sentinel's order already is the waiting (once soaked it
+## watches and rams whoever comes near, on its own). Set waiting like the
+## other body-side carriers, it reached for a loose object only when someone
+## came within BtCarrier.WAIT_RADIUS, when the aim was on them and not on a
+## crate, so it almost never took anything. Now the tap soaks the object in
+## the crosshair at once (as the duel sim and the presets' text assume); a
+## second tap calls the order off.
+func begin(charge: float) -> void:
+	if trigger() == &"proximity":
+		_begin(charge)
+		return
+	super(charge)
+
+
 func _technique_path() -> String:
 	return "res://scripts/nen/hatsu/manipulation.gd"
 
@@ -42,6 +56,11 @@ func _tick(delta: float) -> void:
 func _cancel() -> void:
 	super()
 	_dress.clear()
+
+
+## No loose object in the aim when it reached out (ComposedHatsu says so).
+func cast_miss() -> String:
+	return String(technique.call(&"take_miss")) if technique else ""
 
 
 func _concealable() -> Array[Node]:
