@@ -82,6 +82,20 @@ func _initialize() -> void:
 	_check(settings.hint(&"grab") == "X+Y" and settings.hint(&"throw") == "LT+X", "pad: grab X+Y, throw LT+X")
 	settings.active_device = KB
 
+	# --- Direct Hatsu casting -----------------------------------------------------
+	# Keys 1-3 cast a composed Hatsu's moves; on a pad, hatsu held + the
+	# strike / kick / step buttons (no new actions, so nothing can clash).
+	var bar = load("res://scripts/ui/hatsu_bar.gd")
+	_check(bar.cast_hint(0, KB) == "1" and bar.cast_hint(1, KB) == "2" and bar.cast_hint(2, KB) == "3",
+		"keyboard: 1 / 2 / 3 cast moves 1-3")
+	_check(bar.cast_hint(0, PAD) == "D-pad ←+X" and bar.cast_hint(1, PAD) == "D-pad ←+Y" and bar.cast_hint(2, PAD) == "D-pad ←+B",
+		"pad: d-pad left held + X / Y / B cast moves 1-3 [%s, %s, %s]" % [bar.cast_hint(0, PAD), bar.cast_hint(1, PAD), bar.cast_hint(2, PAD)])
+	var nc = load("res://scripts/nen/nen_controller.gd")
+	_check(nc.PAD_CAST_ACTIONS == [&"attack", &"kick", &"dodge"], "the pad chord rides on strike, kick and step")
+	var overview = load("res://scripts/ui/controls_overview.gd")
+	_check(overview.NAMES["hatsu_select_1"] == "Hatsu 1" and overview.NAMES["hatsu_select_4"] == "Type 4",
+		"the Layout page names 1-3 as Hatsu moves, 4-6 as types")
+
 	# --- Migration --------------------------------------------------------------
 	# 1. A layout-1 file: jump rebound to G (Gyo lost G then), the rest default.
 	settings.reset_all_bindings()

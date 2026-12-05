@@ -58,6 +58,11 @@ uniform float burst = 0.0;
 // World-space drift of the flames (wind of motion, m), added to "up".
 uniform vec3 drift = vec3(0.0);
 uniform vec3 aura_color : source_color = vec3(0.92, 0.96, 1.0);
+// A Hatsu being gathered or out (HatsuTint.activity): its colour flows up
+// through the outer smoke in rising bands, the core at the skin stays light.
+// 0 = the plain white aura (the branch below is skipped).
+uniform vec3 hatsu_color : source_color = vec3(0.92, 0.96, 1.0);
+uniform float hatsu_mix = 0.0;
 uniform float energy = 1.7;
 uniform float noise_scale = 1.15;
 uniform float focus_full = 11.0;
@@ -285,6 +290,16 @@ void fragment() {
 	// a bright sky.
 	float core = smoothstep(0.3, 0.95, hug);
 	vec3 tint = mix(aura_color * vec3(0.78, 0.88, 1.0), vec3(1.0), core);
+	if (hatsu_mix > 0.002) {
+		// Coloured smoke, not a recolour: rising noise bands carry the colour
+		// up the tongues (more of it where the flame thins), a soft remainder
+		// everywhere; the dense core keeps most of its white.
+		float hb = texture(noise_tex, vec3(q.x * noise_scale * 0.9 + 2.3, (q.y - t * 0.8) * noise_scale * 0.55, 0.61 + t * 0.03)).r;
+		float bands = mix(0.5, 1.0, smoothstep(0.3, 0.72, hb));
+		float thin = mix(1.0, 0.4, core);
+		vec3 hot = mix(hatsu_color, vec3(1.0), core * 0.55);
+		tint = mix(tint, hot, clamp(hatsu_mix * bands * thin, 0.0, 1.0));
+	}
 	ALBEDO = tint * energy * (mix(0.88, 1.3, core) + 0.5 * ren * core + 1.6 * glow);
 	ALPHA *= clamp(alpha, 0.0, 1.0);
 }

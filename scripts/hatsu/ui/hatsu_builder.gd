@@ -22,7 +22,12 @@ extends CanvasLayer
 ##                    move reads as one plain sentence (HatsuParts.describe)
 ##                    brushed in afresh with every change.
 ##   三 Limits & Vows conditions and vows (HatsuConditions)
-##   四 Name          typed, or picked from a few (for a controller)
+##   四 Name          typed, or picked from a few (for a controller), and
+##                    its colour: Auto (derived from its property and type,
+##                    following every change), one of a dozen smoke colours
+##                    (HatsuTint.PALETTE), fine-tuned by hue and brightness.
+##                    The plain aura stays white; only what the ability
+##                    makes takes the colour (HatsuTint, HatsuDesign.color).
 ##   五 Seal          a summary, and an ensō held down to seal it; then the
 ##                    ceremony (HatsuSealScroll) and an aura pulse
 ##
@@ -106,6 +111,27 @@ const TUNE_HEAD := 30.0
 const BIND_TOP := 150.0
 const BIND_ROW := 50.0
 const BIND_VISIBLE := 11
+## Rows of the Name step, top to bottom (`_name_cursor`): the name line, the
+## name ideas (a row), the colour chips (a row), hue, brightness, continue.
+const NAME_ROW_FIELD := -1
+const NAME_ROW_IDEAS := 0
+const NAME_ROW_CHIPS := 1
+const NAME_ROW_HUE := 2
+const NAME_ROW_BRIGHT := 3
+const NAME_ROW_GO := 4
+## Name step layout (sheet units).
+const IDEA_Y := 348.0
+const IDEA_SIZE := Vector2(280, 42)
+const COLOR_HEAD_Y := 436.0
+const CHIP_Y := 500.0
+const CHIP_R := 24.0
+const CHIP_STEP := 66.0
+const COLOR_TRACK_X := 300.0
+const COLOR_TRACK_W := 460.0
+const HUE_Y := 568.0
+const BRIGHT_Y := 608.0
+const COLOR_ROW_H := 36.0
+const NAME_GO_Y := 654.0
 
 const KIND_KANJI := {HatsuConditions.Kind.PRECONDITION: "条", HatsuConditions.Kind.COST: "代", HatsuConditions.Kind.VOW: "誓"}
 const KIND_LINES := {
@@ -151,6 +177,9 @@ uniform vec2 centre = vec2(800.0, 450.0);
 uniform float radius = 0.0;
 uniform float strength = 0.0;
 uniform float time_s = 0.0;
+// The sealed ability's colour (HatsuTint): the ring's hue, its torn thick
+// parts whitening toward a hot core.
+uniform vec3 tint = vec3(0.86, 0.93, 1.0);
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
 	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -167,7 +196,7 @@ void fragment() {
 	float ring = exp(-pow((dist - radius - (torn - 0.5) * width) / width, 2.0)) * (0.45 + 0.75 * torn);
 	float glow = exp(-dist / max(radius * 0.5, 1.0)) * 0.35;
 	float a = (ring * 0.7 + glow) * strength;
-	COLOR = vec4(vec3(0.86, 0.93, 1.0) * a, 1.0);
+	COLOR = vec4(mix(tint, vec3(1.0), clamp(ring * 0.35, 0.0, 0.5)) * a, 1.0);
 }
 """
 
@@ -230,6 +259,18 @@ var _sentence_t := 0.0
 var _bind_cursor := 0
 var _bind_scroll := 0
 var _name_cursor := 0
+## Column within the Name step's row (an idea, a colour chip).
+var _name_col := 0
+## The colour choice being written (HatsuDraft.color_state), for `_color_for`.
+var _color_index := HatsuDraft.COLOR_AUTO
+var _color_hue := 0.0
+var _color_bright := 0.0
+var _color_own := HatsuTint.AUTO
+var _color_for: HatsuDesign
+## A colour slider held by the mouse (NAME_ROW_HUE / _BRIGHT, -1 none).
+var _drag_color := -1
+## The design's colour as drawn, eased toward the choice (nothing snaps).
+var _shown_color := HatsuInk.AURA
 # Trying
 var _trying := false
 var _try_previous: HatsuDesign
@@ -462,8 +503,8 @@ func _build() -> void:
 	_desk.add_child(_sheet)
 
 	_name_edit = _line_edit(52)
-	_name_edit.position = Vector2(90, 214)
-	_name_edit.size = Vector2(880, 92)
+	_name_edit.position = Vector2(90, 194)
+	_name_edit.size = Vector2(880, 82)
 	_name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_name_edit.text_changed.connect(_on_name_changed)
 	_name_edit.text_submitted.connect(func(_text: String) -> void:
@@ -575,6 +616,8 @@ func _process(delta: float) -> void:
 			_sentence = sentence
 			_sentence_t = 0.0
 	_name_edit.visible = _step == Step.NAME and mode != Mode.REVIEW
+	if _design:
+		_shown_color = _shown_color.lerp(HatsuTint.of_design(_design), 1.0 - exp(-10.0 * delta))
 	if _move_edit.visible and (_step != Step.MOVES or not _open):
 		_move_edit.release_focus()
 		_move_edit.visible = false
@@ -592,6 +635,9 @@ func _update_pulse(delta: float, view: Vector2) -> void:
 	_pulse_material.set_shader_parameter("radius", HatsuInk.ease_out(k) * view.length() * 0.62)
 	_pulse_material.set_shader_parameter("strength", (1.0 - smoothstep(0.35, 1.0, k)) * 1.2)
 	_pulse_material.set_shader_parameter("time_s", _time)
+	if _design:
+		var c := HatsuTint.of_design(_design)
+		_pulse_material.set_shader_parameter("tint", Vector3(c.r, c.g, c.b))
 	if k >= 1.0:
 		_pulse_t = -1.0
 
@@ -616,6 +662,7 @@ func _update_panel() -> void:
 	_panel.scar_pending = _pending_scar
 	_panel.capacity_total = HatsuDesign.CAPACITY - scar - _pending_scar
 	_panel.capacity_used = _design.capacity_used(nen_type)
+	_panel.aura_color = HatsuTint.of_design(_design)
 	var multiplier := _design.condition_multiplier()
 	var totals: Array = []
 	if _design.is_composed():
@@ -687,6 +734,7 @@ func _update_panel_preview(nen_type: int) -> void:
 	var entry := _card_entry(_card)
 	var preview: HatsuDesign = HatsuPresets.design(entry.id) if not entry.is_empty() else null
 	_panel.capacity_used = preview.capacity_used(nen_type) if preview else 0.0
+	_panel.aura_color = HatsuTint.of_design(preview) if preview else HatsuInk.AURA
 	var totals: Array = []
 	var rows: Array = []
 	if preview:
@@ -758,7 +806,8 @@ func _input(event: InputEvent) -> void:
 		# Typing: the line takes the keys. Down (or a controller) leaves it.
 		if pressed and event.is_action("ui_down") and not pad:
 			_name_edit.release_focus()
-			_name_cursor = 0
+			_name_cursor = NAME_ROW_IDEAS
+			_name_col = 0
 			UiSounds.hover()
 			get_viewport().set_input_as_handled()
 		elif pad:
@@ -797,7 +846,8 @@ func _poll_directions(delta: float) -> void:
 		return
 	_repeat_left -= delta
 	if _repeat_left <= 0.0:
-		var sliding := dir.x != 0 and _step == Step.MOVES and _zone == Zone.PICK and _slot_kind() == &"tuning"
+		var sliding := dir.x != 0 and ((_step == Step.MOVES and _zone == Zone.PICK and _slot_kind() == &"tuning")
+			or (_step == Step.NAME and (_name_cursor == NAME_ROW_HUE or _name_cursor == NAME_ROW_BRIGHT)))
 		_repeat_left = 0.06 if sliding else 0.1
 		_direction(dir)
 
@@ -830,13 +880,7 @@ func _direction(dir: Vector2i) -> void:
 				if _bind_cursor < catalog.size():
 					_set_level(_bind_cursor, _design.condition_level(catalog[_bind_cursor].id) + dir.x)
 		Step.NAME:
-			if dir.y != 0:
-				var count := _name_ideas().size() + 1
-				_name_cursor = clampi(_name_cursor + dir.y, -1, count - 1)
-				if _name_cursor == -1:
-					_name_edit.grab_focus()
-				_cursor_time = 0.0
-				UiSounds.hover()
+			_name_direction(dir)
 
 
 func _moves_direction(dir: Vector2i) -> void:
@@ -903,6 +947,9 @@ func _on_sheet_input(event: InputEvent) -> void:
 		if _drag_tune >= 0:
 			_drag_tune_to(at)
 			return
+		if _drag_color >= 0:
+			_drag_color_to(at)
+			return
 		var hit := _hit_at(at)
 		if not hit.is_empty():
 			_hover(hit)
@@ -924,6 +971,7 @@ func _on_sheet_input(event: InputEvent) -> void:
 						_move_edit.release_focus()
 			else:
 				_drag_tune = -1
+				_drag_color = -1
 				_mouse_hold = false
 		_sheet.accept_event()
 
@@ -967,8 +1015,19 @@ func _hover(hit: Array) -> void:
 			changed = _bind_cursor != index
 			_bind_cursor = index
 		"idea":
+			changed = _name_cursor != NAME_ROW_IDEAS or _name_col != index
+			_name_cursor = NAME_ROW_IDEAS
+			_name_col = index
+		"chip":
+			changed = _name_cursor != NAME_ROW_CHIPS or _name_col != index
+			_name_cursor = NAME_ROW_CHIPS
+			_name_col = index
+		"color_track":
 			changed = _name_cursor != index
 			_name_cursor = index
+		"name_go":
+			changed = _name_cursor != NAME_ROW_GO
+			_name_cursor = NAME_ROW_GO
 	if changed:
 		_cursor_time = 0.0
 		UiSounds.hover()
@@ -1023,7 +1082,19 @@ func _click(hit: Array, at: Vector2) -> void:
 			_bind_cursor = index
 			_activate()
 		"idea":
+			_name_cursor = NAME_ROW_IDEAS
+			_name_col = index
+			_activate()
+		"chip":
+			_name_cursor = NAME_ROW_CHIPS
+			_name_col = index
+			_choose_chip(index)
+		"color_track":
 			_name_cursor = index
+			_drag_color = index
+			_drag_color_to(at)
+		"name_go":
+			_name_cursor = NAME_ROW_GO
 			_activate()
 		"seal":
 			_mouse_hold = true
@@ -1034,6 +1105,11 @@ func _click(hit: Array, at: Vector2) -> void:
 
 func _wheel(dir: int) -> void:
 	match _step:
+		Step.NAME:
+			if _name_cursor == NAME_ROW_HUE:
+				_set_color_tune(_color_hue - dir * HatsuDraft.HUE_STEP, _color_bright)
+			elif _name_cursor == NAME_ROW_BRIGHT:
+				_set_color_tune(_color_hue, _color_bright - dir * HatsuDraft.BRIGHT_STEP)
 		Step.BINDS:
 			var rows := HatsuConditions.catalog().size()
 			_bind_scroll = clampi(_bind_scroll + dir, 0, maxi(0, rows - BIND_VISIBLE))
@@ -1061,6 +1137,7 @@ func _go(step: int, quiet := false) -> void:
 	_hold = 0.0
 	_hold_armed = false
 	_drag_tune = -1
+	_drag_color = -1
 	_confirm_left = 0.0
 	match step:
 		Step.BEGIN:
@@ -1080,7 +1157,9 @@ func _go(step: int, quiet := false) -> void:
 			_bind_cursor = 0
 			_bind_scroll = 0
 		Step.NAME:
-			_name_cursor = 0
+			_name_cursor = NAME_ROW_IDEAS
+			_name_col = 0
+			_load_color()
 			if Settings.active_device == Settings.Device.KEYBOARD_MOUSE and not quiet:
 				_name_edit.grab_focus.call_deferred()
 				_name_edit.caret_column = _name_edit.text.length()
@@ -1143,15 +1222,25 @@ func _activate() -> void:
 			_set_level(_bind_cursor, -1 if taken else 0)
 		Step.NAME:
 			var ideas := _name_ideas()
-			if _name_cursor < 0:
-				_name_edit.grab_focus()
-			elif _name_cursor < ideas.size():
-				UiSounds.press()
-				_name_edit.text = ideas[_name_cursor]
-				_on_name_changed(ideas[_name_cursor])
-			else:
-				UiSounds.press()
-				_go(Step.SEAL)
+			match _name_cursor:
+				NAME_ROW_FIELD:
+					_name_edit.grab_focus()
+				NAME_ROW_IDEAS:
+					if _name_col < ideas.size():
+						UiSounds.press()
+						_name_edit.text = ideas[_name_col]
+						_on_name_changed(ideas[_name_col])
+				NAME_ROW_CHIPS:
+					_choose_chip(_name_col)
+				NAME_ROW_HUE:
+					UiSounds.press()
+					_set_color_tune(0.0, _color_bright)
+				NAME_ROW_BRIGHT:
+					UiSounds.press()
+					_set_color_tune(_color_hue, 0.0)
+				_:
+					UiSounds.press()
+					_go(Step.SEAL)
 		Step.SEAL:
 			_arm_hold()
 
@@ -1620,6 +1709,121 @@ func _name_ideas() -> Array:
 	return NAME_IDEAS.get(_design.category, [])
 
 
+## Up/down walks the Name step's rows, left/right walks a row (ideas, the
+## colour chips: these choose as they go, like a quick change) or moves a
+## fine-tune slider.
+func _name_direction(dir: Vector2i) -> void:
+	if dir.y != 0:
+		var row := clampi(_name_cursor + dir.y, NAME_ROW_FIELD, NAME_ROW_GO)
+		if row == NAME_ROW_IDEAS and _name_ideas().is_empty():
+			row = clampi(row + dir.y, NAME_ROW_FIELD, NAME_ROW_GO)
+		if row == _name_cursor:
+			return
+		_name_cursor = row
+		match row:
+			NAME_ROW_FIELD:
+				_name_edit.grab_focus()
+			NAME_ROW_IDEAS:
+				_name_col = clampi(_name_col, 0, maxi(0, _name_ideas().size() - 1))
+			NAME_ROW_CHIPS:
+				_name_col = maxi(0, _chip_of_choice())
+		_cursor_time = 0.0
+		UiSounds.hover()
+		return
+	match _name_cursor:
+		NAME_ROW_IDEAS:
+			var next := clampi(_name_col + dir.x, 0, maxi(0, _name_ideas().size() - 1))
+			if next != _name_col:
+				_name_col = next
+				_cursor_time = 0.0
+				UiSounds.hover()
+		NAME_ROW_CHIPS:
+			var next := clampi(_name_col + dir.x, 0, HatsuTint.PALETTE.size())
+			if next != _name_col:
+				_name_col = next
+				_cursor_time = 0.0
+				_choose_chip(next, true)
+		NAME_ROW_HUE:
+			_set_color_tune(_color_hue + dir.x * HatsuDraft.HUE_STEP, _color_bright)
+		NAME_ROW_BRIGHT:
+			_set_color_tune(_color_hue, _color_bright + dir.x * HatsuDraft.BRIGHT_STEP)
+
+
+## Reads the design's colour into the choice (once per draft: a new draft,
+## a preset taken, a rewrite opened).
+func _load_color() -> void:
+	if _design == null or _color_for == _design:
+		return
+	_color_for = _design
+	var state := HatsuDraft.color_state(_design)
+	_color_index = int(state.index)
+	_color_hue = float(state.hue)
+	_color_bright = float(state.bright)
+	_color_own = state.own
+	_shown_color = HatsuTint.of_design(_design)
+
+
+## The chip of the current choice (0 Auto, 1.. the swatches, -1 a colour of
+## one's own that matches none).
+func _chip_of_choice() -> int:
+	if _color_index >= 0:
+		return _color_index + 1
+	return 0 if _color_index == HatsuDraft.COLOR_AUTO else -1
+
+
+## Chooses colour chip `chip` (0 Auto): the fine-tune starts again from it.
+func _choose_chip(chip: int, quiet := false) -> void:
+	if mode == Mode.REVIEW or _design == null:
+		return
+	_load_color()
+	_color_index = HatsuDraft.COLOR_AUTO if chip <= 0 else chip - 1
+	_color_hue = 0.0
+	_color_bright = 0.0
+	_color_own = HatsuTint.AUTO
+	HatsuDraft.apply_color(_design, _color_index, 0.0, 0.0)
+	if quiet:
+		UiSounds.tick(float(chip) / float(HatsuTint.PALETTE.size()))
+	else:
+		UiSounds.press()
+
+
+## The fine-tune of the chosen colour (hue in turns, brightness -1..1).
+func _set_color_tune(hue: float, bright: float) -> void:
+	if mode == Mode.REVIEW or _design == null:
+		return
+	_load_color()
+	hue = clampf(snappedf(hue, HatsuDraft.HUE_STEP * 0.5), -HatsuDraft.HUE_RANGE, HatsuDraft.HUE_RANGE)
+	bright = clampf(snappedf(bright, HatsuDraft.BRIGHT_STEP * 0.5), -1.0, 1.0)
+	if is_equal_approx(hue, _color_hue) and is_equal_approx(bright, _color_bright):
+		return
+	_color_hue = hue
+	_color_bright = bright
+	HatsuDraft.apply_color(_design, _color_index, hue, bright, _color_own)
+	UiSounds.tick(0.5 + 0.5 * (hue / HatsuDraft.HUE_RANGE if _name_cursor == NAME_ROW_HUE else bright))
+
+
+func _drag_color_to(at: Vector2) -> void:
+	var track := _color_track(_drag_color)
+	var u := clampf((at.x - track.position.x) / track.size.x, 0.0, 1.0)
+	if _drag_color == NAME_ROW_HUE:
+		_set_color_tune(snappedf((u * 2.0 - 1.0) * HatsuDraft.HUE_RANGE, HatsuDraft.HUE_STEP), _color_bright)
+	else:
+		_set_color_tune(_color_hue, snappedf(u * 2.0 - 1.0, HatsuDraft.BRIGHT_STEP))
+
+
+## The wisp colour of a property swatch: the chosen colour, or (Auto) what
+## that property would give in the current move's category, so the builder
+## shows each property as it will look.
+func _swatch_color(property: StringName) -> Color:
+	if _design == null:
+		return HatsuInk.AURA
+	if _design.color.a > 0.0:
+		return HatsuTint.luminous(_design.color)
+	var move := _move()
+	var category: int = HatsuParts.CARRIERS.get(HatsuParts.carrier_of(move), _design.category) if not move.is_empty() else _design.category
+	return HatsuTint.default_for(category, property)
+
+
 ## The name it will be sealed with: the one written, else the first move's.
 func _effective_name() -> String:
 	return HatsuDraft.effective_name(_design)
@@ -1932,8 +2136,21 @@ func _hint_line() -> String:
 			parts.append("Left/Right  severity")
 			parts.append("%s  take or drop it" % accept)
 		Step.NAME:
-			parts.append("Type a name" if not pad else "%s  choose" % arrows)
-			parts.append("%s  continue" % accept)
+			match _name_cursor:
+				NAME_ROW_FIELD:
+					parts.append("Type a name" if not pad else "%s  choose" % arrows)
+					parts.append("Down  ideas and colour")
+				NAME_ROW_IDEAS:
+					parts.append("Left/Right  idea")
+					parts.append("%s  take it" % accept)
+				NAME_ROW_CHIPS:
+					parts.append("Left/Right  colour")
+					parts.append("Down  fine-tune")
+				NAME_ROW_HUE, NAME_ROW_BRIGHT:
+					parts.append("Left/Right  adjust")
+					parts.append("%s  reset" % accept)
+				_:
+					parts.append("%s  continue" % accept)
 		Step.SEAL:
 			parts.append("Hold %s  to seal" % accept)
 	if not story and _step != Step.BEGIN:
@@ -2199,7 +2416,7 @@ func _draw_slots(move: Dictionary) -> void:
 				else:
 					text = HatsuParts.part_name(HatsuParts.KIND_CARRIER, value)
 			&"property":
-				HatsuSwatch.draw(s, Vector2(vx + 11, rect.get_center().y), 11.0, value, _time, i)
+				HatsuSwatch.draw(s, Vector2(vx + 11, rect.get_center().y), 11.0, value, _time, i, _swatch_color(value))
 				vx += 28
 				value_w -= 28
 				text = HatsuParts.part_name(HatsuParts.KIND_PROPERTY, value)
@@ -2344,7 +2561,7 @@ func _draw_options() -> void:
 				s.draw_string(_ink.bold if chosen else _ink.serif, rect.position + Vector2(9, 23), name, HORIZONTAL_ALIGNMENT_LEFT, rect.size.x - 12, size,
 					Color(HatsuInk.INK, alpha))
 			HatsuParts.KIND_PROPERTY:
-				HatsuSwatch.draw(s, rect.position + Vector2(38, rect.size.y * 0.5), 27.0, id, _time, i * 0.7)
+				HatsuSwatch.draw(s, rect.position + Vector2(38, rect.size.y * 0.5), 27.0, id, _time, i * 0.7, _swatch_color(id))
 				s.draw_string(_ink.bold, rect.position + Vector2(76, 30), name, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(HatsuInk.INK, alpha))
 				var cost := float(HatsuParts.PROPERTY_INFO[id].cost)
 				s.draw_string(_ink.serif, rect.position + Vector2(0, 30), "free" if cost <= 0.0 else "+%d" % roundi(cost),
@@ -2703,34 +2920,145 @@ func _draw_bind_detail(entry: Dictionary) -> void:
 
 func _draw_name() -> void:
 	var s := _sheet
-	s.draw_string(_ink.brush, Vector2(0, 184), "名", HORIZONTAL_ALIGNMENT_CENTER, SHEET.x, 44, HatsuInk.INK)
-	s.draw_string(_ink.italic, Vector2(0, 208), "Name it. A name is the handle you reach for when there is no time to think.",
+	_load_color()
+	s.draw_string(_ink.brush, Vector2(0, 162), "名", HORIZONTAL_ALIGNMENT_CENTER, SHEET.x, 40, HatsuInk.INK)
+	s.draw_string(_ink.italic, Vector2(0, 186), "Name it. A name is the handle you reach for when there is no time to think.",
 		HORIZONTAL_ALIGNMENT_CENTER, SHEET.x, 16, HatsuInk.INK_SOFT)
 	var fallback := HatsuDraft.effective_name(HatsuDesign.from_dict(_design.to_dict()) if _design.ability_name.is_empty() else _blank_named())
 	_name_edit.placeholder_text = fallback
 	var editing := _name_edit.has_focus()
-	var line_y := 312.0
+	var line_y := _name_edit.position.y + _name_edit.size.y
 	_ink.brush_rule(s, Vector2(130, line_y), SHEET.x - 260, 0.9 if editing else 0.55, HatsuInk.SEAL_RED if editing else HatsuInk.INK, 3.0)
 	_hits.append([Rect2(_name_edit.position, _name_edit.size), "name_field", -1, 0])
 	var count := "%d / %d" % [_name_edit.text.length(), HatsuDesign.MAX_NAME_LENGTH]
-	s.draw_string(_ink.italic, Vector2(130, line_y + 26), count, HORIZONTAL_ALIGNMENT_RIGHT, SHEET.x - 260, 14, HatsuInk.INK_FAINT)
+	s.draw_string(_ink.italic, Vector2(130, line_y + 24), count, HORIZONTAL_ALIGNMENT_RIGHT, SHEET.x - 260, 14, HatsuInk.INK_FAINT)
 	if _design.ability_name.strip_edges().is_empty():
-		s.draw_string(_ink.italic, Vector2(130, line_y + 26), "Left blank, it will simply be called \"%s\"." % fallback,
+		s.draw_string(_ink.italic, Vector2(130, line_y + 24), "Left blank, it will simply be called \"%s\"." % fallback,
 			HORIZONTAL_ALIGNMENT_LEFT, SHEET.x - 380, 15, HatsuInk.RUST)
 	elif preset_used != &"" and _design.ability_name == String(HatsuPresets.entry(preset_used).get("name", "")):
-		s.draw_string(_ink.italic, Vector2(130, line_y + 26), "The name it came with. A name of your own holds better.",
+		s.draw_string(_ink.italic, Vector2(130, line_y + 24), "The name it came with. A name of your own holds better.",
 			HORIZONTAL_ALIGNMENT_LEFT, SHEET.x - 380, 15, HatsuInk.RUST)
-	var cursor := _name_cursor
-	s.draw_string(_ink.bold, Vector2(0, 392), "OR TAKE ONE", HORIZONTAL_ALIGNMENT_CENTER, SHEET.x, 14, HatsuInk.INK_SOFT)
+	# The name ideas, as one row (for a controller, and for anyone stuck).
 	var ideas := _name_ideas()
+	s.draw_string(_ink.bold, Vector2(0, IDEA_Y - 10), "OR TAKE ONE", HORIZONTAL_ALIGNMENT_CENTER, SHEET.x, 14, HatsuInk.INK_SOFT)
+	var gap := 12.0
+	var ideas_w := ideas.size() * IDEA_SIZE.x + maxf(0.0, ideas.size() - 1) * gap
 	for i in ideas.size():
-		var rect := Rect2(SHEET.x * 0.5 - 220, 404 + i * 52, 440, 46)
-		if i == cursor and not editing:
+		var rect := Rect2(Vector2((SHEET.x - ideas_w) * 0.5 + i * (IDEA_SIZE.x + gap), IDEA_Y), IDEA_SIZE)
+		var on := _name_cursor == NAME_ROW_IDEAS and _name_col == i and not editing
+		if on:
 			_ink.wash(s, rect, HatsuInk.INK, 0.1, i * 11 + 4)
-		s.draw_string(_ink.serif, Vector2(rect.position.x, rect.position.y + 31), ideas[i], HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, 22,
-			HatsuInk.INK if i == cursor and not editing else HatsuInk.INK_SOFT)
+		var text := String(ideas[i])
+		var size := 20
+		while size > 15 and _ink.width(_ink.serif, text, size) > rect.size.x - 16:
+			size -= 1
+		s.draw_string(_ink.serif, Vector2(rect.position.x, rect.position.y + 28), text, HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, size,
+			HatsuInk.INK if on else HatsuInk.INK_SOFT)
 		_hits.append([rect, "idea", i, 0])
-	_draw_continue(ideas.size(), cursor == ideas.size() and not editing, 404 + ideas.size() * 52 + 14, "idea")
+	_draw_color_section(editing)
+	_draw_continue(0, _name_cursor == NAME_ROW_GO and not editing, NAME_GO_Y, "name_go")
+
+
+## The colour row: what the ability manifests in. Chips are small inkstone
+## windows with a living wisp of the colour in them (HatsuSwatch), so a pale
+## smoke colour reads on the washi as it will at night.
+func _draw_color_section(editing: bool) -> void:
+	var s := _sheet
+	var x := 130.0
+	s.draw_string(_ink.kanji, Vector2(x, COLOR_HEAD_Y + 10), "色", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, HatsuInk.INK)
+	s.draw_string(_ink.bold, Vector2(x + 44, COLOR_HEAD_Y - 6), "ITS COLOUR", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, HatsuInk.INK)
+	s.draw_string(_ink.italic, Vector2(x + 44, COLOR_HEAD_Y + 14),
+		"Your aura stays white. What the ability makes takes this colour.",
+		HORIZONTAL_ALIGNMENT_LEFT, SHEET.x - x - 44 - 150, 15, HatsuInk.INK_SOFT)
+	# The first move's property, alive in the chosen colour.
+	var property := HatsuParts.property_of(_design.moves[0]) if _design.is_composed() else &"plain"
+	HatsuSwatch.draw(s, Vector2(SHEET.x - 150, COLOR_HEAD_Y + 2), 30.0, property, _time, 0.0, _shown_color)
+	var chips := HatsuTint.PALETTE.size() + 1
+	var x0 := (SHEET.x - chips * CHIP_STEP) * 0.5 + CHIP_STEP * 0.5
+	var chosen := _chip_of_choice()
+	var row_on := _name_cursor == NAME_ROW_CHIPS and not editing
+	for i in chips:
+		var centre := Vector2(x0 + i * CHIP_STEP, CHIP_Y)
+		var focused := row_on and _name_col == i
+		var r := CHIP_R * (1.0 + (0.1 * HatsuInk.ease_out(_cursor_time * 6.0) if focused else 0.0))
+		var color := HatsuTint.default_for_design(_design) if i == 0 else HatsuTint.luminous(HatsuTint.PALETTE[i - 1].color)
+		HatsuSwatch.draw(s, centre, r, &"plain", _time * 0.8, i * 0.9, color)
+		if i == 0:
+			# Auto: marked with 自 ("of itself"), faint over the smoke.
+			s.draw_string(_ink.kanji, centre + Vector2(-r, 7), "自", HORIZONTAL_ALIGNMENT_CENTER, r * 2.0, 18, Color(HatsuInk.PAPER, 0.75))
+		if i == chosen:
+			_ink.enso(s, centre, r + 6.0, 1.0, Color(HatsuInk.SEAL_RED, 0.9), 3.0, i * 0.37)
+		elif focused:
+			s.draw_arc(centre, r + 6.0, 0.0, TAU, 40, Color(HatsuInk.INK, 0.55), 1.6, true)
+		_hits.append([Rect2(centre - Vector2.ONE * (CHIP_STEP * 0.5), Vector2.ONE * CHIP_STEP), "chip", i, 0])
+	# The name of the chip in hand (focused, else chosen) and what Auto means.
+	var shown := _name_col if row_on else chosen
+	var label := ""
+	if shown == 0 or (shown < 0 and _color_index == HatsuDraft.COLOR_AUTO):
+		label = "Auto  ·  from what its aura is like"
+		if _design.is_composed():
+			var p := HatsuParts.property_of(_design.moves[0])
+			for m in _design.moves:
+				if HatsuParts.property_of(m) != &"plain":
+					p = HatsuParts.property_of(m)
+					break
+			label += ": %s, %s" % [HatsuParts.part_name(HatsuParts.KIND_PROPERTY, p).to_lower(),
+				(NenType.CATEGORY_NAMES.get(_design.category, "") as String)]
+	elif shown > 0:
+		label = HatsuDraft.color_name(shown - 1)
+	else:
+		label = HatsuDraft.color_name(_color_index)
+	if _color_index != HatsuDraft.COLOR_AUTO or absf(_color_hue) > 0.0005 or absf(_color_bright) > 0.0005:
+		if shown == chosen or shown < 0:
+			if absf(_color_hue) > 0.0005 or absf(_color_bright) > 0.0005:
+				label += "  ·  fine-tuned"
+	s.draw_string(_ink.serif, Vector2(0, CHIP_Y + CHIP_R + 30), label, HORIZONTAL_ALIGNMENT_CENTER, SHEET.x, 17,
+		HatsuInk.INK if row_on else HatsuInk.INK_SOFT)
+	_draw_color_track(NAME_ROW_HUE, HUE_Y, "HUE", (_color_hue / HatsuDraft.HUE_RANGE) * 0.5 + 0.5,
+		"%+d°" % roundi(_color_hue * 360.0), editing)
+	_draw_color_track(NAME_ROW_BRIGHT, BRIGHT_Y, "BRIGHTNESS", _color_bright * 0.5 + 0.5,
+		"%+d" % roundi(_color_bright * 10.0), editing)
+
+
+## One fine-tune slider (centre = untouched): label, track, value.
+func _draw_color_track(row: int, y: float, label: String, value: float, text: String, editing: bool) -> void:
+	var s := _sheet
+	var on := _name_cursor == row and not editing
+	var rect := Rect2(130, y, SHEET.x - 260, COLOR_ROW_H)
+	if on:
+		_ink.wash(s, rect, HatsuInk.INK, 0.08, row * 7 + 3)
+	s.draw_string(_ink.bold, Vector2(rect.position.x + 14, y + 23), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 14,
+		HatsuInk.INK if on else HatsuInk.INK_SOFT)
+	var track := _color_track(row)
+	var mid := track.position.x + track.size.x * 0.5
+	# A strip of what the slider passes through, under the ink line.
+	var steps := 24
+	for k in steps:
+		var u0 := float(k) / steps
+		var u := (k + 0.5) / steps
+		var c := _color_preview_at(row, u)
+		s.draw_rect(Rect2(track.position.x + track.size.x * u0, track.get_center().y - 4, track.size.x / steps + 0.5, 8), c, true)
+	s.draw_rect(Rect2(track.position.x, track.get_center().y - 4, track.size.x, 8), Color(HatsuInk.INK, 0.35), false, 1.0, true)
+	s.draw_line(Vector2(mid, track.get_center().y - 8), Vector2(mid, track.get_center().y + 8), Color(HatsuInk.INK, 0.35), 1.0, true)
+	var knob := Vector2(track.position.x + track.size.x * clampf(value, 0.0, 1.0), track.get_center().y)
+	s.draw_circle(knob, 8.0 if on else 7.0, _shown_color, true, -1.0, true)
+	s.draw_arc(knob, 8.0 if on else 7.0, 0.0, TAU, 24, HatsuInk.SEAL_RED if on else HatsuInk.INK, 2.0, true)
+	s.draw_string(_ink.serif, Vector2(track.end.x + 16, y + 23), text, HORIZONTAL_ALIGNMENT_LEFT, 90, 15,
+		HatsuInk.INK if on else HatsuInk.INK_SOFT)
+	_hits.append([rect, "color_track", row, 0])
+
+
+func _color_track(row: int) -> Rect2:
+	var y := HUE_Y if row == NAME_ROW_HUE else BRIGHT_Y
+	return Rect2(COLOR_TRACK_X, y + 6, COLOR_TRACK_W, COLOR_ROW_H - 12)
+
+
+## The colour the slider of `row` would give at `u` (0..1 along it).
+func _color_preview_at(row: int, u: float) -> Color:
+	var base := HatsuDraft.color_base(_design, _color_index, _color_own)
+	if row == NAME_ROW_HUE:
+		return HatsuTint.tune(base, (u * 2.0 - 1.0) * HatsuDraft.HUE_RANGE, _color_bright)
+	return HatsuTint.tune(base, _color_hue, u * 2.0 - 1.0)
 
 
 ## The design as it would be named if the name were left blank.

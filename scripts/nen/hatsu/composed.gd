@@ -28,10 +28,39 @@ extends HatsuTechnique
 ##   down the carrier gets begin(1), release().
 ## Pressing again while armed / while a fuse burns stands it down.
 ##
-## Choosing a move: keys 1..3 (NenController routes hatsu_select_N to
-## select_move while a composed design is selected), a quick double tap of
-## the hatsu button on a controller, or the hatsu input with guard held (any
-## device) cycles to the next. The move's name is shown briefly.
+## Casting in a fight (direct casting): every move has its own input, so a
+## move is one press, not "choose, then use". NenController routes keys
+## 1..3 (and on a pad: hold the hatsu button, then strike / kick / step) to
+## cast_press(index) / cast_release(index); the hatsu input itself (V, a tap
+## of d-pad left) uses the selected move, which is simply the last one used
+## (the HUD and multiplayer still read move_index). Guard + hatsu still
+## steps to the next move without using it (select_move, which also shows
+## the move's name).
+##
+## Snappy, and fair to read:
+## - A press that can't start yet waits in a buffer (HatsuParts.CAST_BUFFER,
+##   longer while held): mid-strike, stunned, or while the carrier cools
+##   down (HatsuCarrier.ready_in).
+## - Strikes and Hatsu chain by the strike's own rules (PlayerCombat
+##   .hatsu_window): a strike that landed is cut into the cast once its
+##   active frames are over; a whiff waits for CHAIN_AT of its recovery.
+##   After a cast the body's blows wait out a short follow-through
+##   (HatsuParts.cast_recovery), ended at once when the cast reaches
+##   someone: Hatsu into a strike, on hit.
+## - Every cast has a tell (HatsuParts.cast_tell): a flick of the hands and
+##   a puff of aura on them, broad for a novice and a blink for a master.
+##   Under In the tell and the carrier are cloaked like the rest (only Gyo
+##   reads them) and the cast costs HatsuParts.in_cast_cost on top.
+## - Casts aim at the lock-on target; without one at the crosshair, bent
+##   toward a body close to it (HatsuParts.aim_assist; an aim override on
+##   the local player, HatsuCarrier.set_aim_override).
+##
+## The fundamentals feed the Hatsu (fundamentals()): the Ryu split times
+## Ryu skill powers offence effects or shields and holds
+## (HatsuParts.ryu_gain), Shu skill strengthens conjured carriers
+## (HatsuParts.shu_gain), mastery speeds the carrier's own windup
+## (HatsuCarrier.tempo), steadies aim, cheapens the cast and lets a tapped
+## Charged move snap out (HatsuParts.snap_charge).
 ##
 ## What a carrier reaches goes to HatsuEffects.apply with the move's
 ## potencies (HatsuParts.move_potencies), then HatsuProperty.apply_contact.
@@ -51,8 +80,17 @@ signal move_fired(index: int)
 signal contact_made(contact: HatsuContact, index: int)
 ## Multiplayer (scripts/net/net_hatsu.gd): a use the owner's puppets replay
 ## with remote_drive(). `kind`: &"press", &"release" (amount = charge),
-## &"go" (a carrier set off: amount, trigger target), &"select", &"cancel".
+## &"go" (a carrier set off: amount, trigger target), &"select", &"cancel",
+## &"feint" (only the tell, no carrier).
 signal net_used(kind: StringName, index: int, amount: float, target: Node3D)
+## The input for move `index` went down (a slot of the HUD's Hatsu bar
+## flashes), whether it starts now or waits in the buffer.
+signal cast_pressed(index: int)
+## A cast tell of move `index` began, `seconds` long (HatsuParts.cast_tell):
+## on a real cast as it goes off, or alone for a feint (`feint` true, and no
+## move_fired follows). Readers of the user (KnowledgeWatch) learn from it;
+## an observer can't tell the two apart from the tell itself.
+signal tell_started(index: int, seconds: float, feint: bool)
 
 ## Multiplayer hook (set by scripts/net/net_hatsu.gd): called for every
 ## contact before its effects apply; returning true takes it over (a puppet's
@@ -60,8 +98,6 @@ signal net_used(kind: StringName, index: int, amount: float, target: Node3D)
 ## machine). Unset offline.
 static var net_contact_hook: Callable
 
-## Seconds between a tap's release and the next press that make a double tap.
-const DOUBLE_TAP := 0.3
 ## A press shorter than this is a tap (s).
 const TAP_TIME := 0.24
 ## Seconds to a full charge at middling gathering and full affinity.
@@ -75,8 +111,6 @@ const CHARGE_COST := 6.5
 const CHARGE_HOLD_COST := 1.0
 ## AP per second while a move lies armed (after_strike, on_hit).
 const ARMED_DRAIN := 0.7
-## Walking speed factor while charging.
-const CHARGE_SPEED := 0.6
 ## A landed blow counts for Follow-through if a strike started this recently (s).
 const STRIKE_WINDOW := 1.2
 ## How long the move's name shows after a switch (s).
@@ -114,11 +148,27 @@ var _charge_full_noted := false
 ## This press was a move switch: hold and release don't reach anything.
 var _swallow := false
 var _press_msec := 0
-var _last_tap_msec := -100000
-var _pad_press := false
-## What the last tap did, so a double tap can take it back: {"move", "kind", "msec"}.
-var _last_tap_effect := {}
 var _since_strike_start := INF
+## Casting in a fight (see the header).
+## Per move: AP its last use took (-1 until used), for the HUD.
+var last_cost: Array[float] = []
+## A press waiting to start: {"index", "age", "released"} (empty when none).
+var _buffer := {}
+## Seconds of the cast tell left, its length, and its eased pose weight.
+var _tell_left := 0.0
+var _tell_time := 0.2
+var _w_tell := 0.0
+## The move whose colour the running tell wears.
+var _tell_index := -1
+## Feints made (for tests and logs).
+var feints := 0
+## 0..1 how hidden by In the last cast was (the HUD's "hidden" mark), and
+## seconds since it went off.
+var last_cast_hidden := 0.0
+var since_cast := INF
+var _aim := Callable(self, "_aim_from")
+var _aim_installed := false
+enum Gate { OPEN, CANCEL, WAIT }
 var _combat_bound := false
 var _flash := ""
 var _flash_left := 0.0
@@ -135,6 +185,10 @@ var _trained_at := {}
 var _echo_wait: Array[Dictionary] = []
 var _echoes: Array[Dictionary] = []
 const ECHO_CONCEALMENT := 0.4
+## A feint (guard + a cast input): the tell alone, for this much AP. Cheap,
+## so it is a real option against a reader, but not free: a body that
+## twitches its aura all fight runs dry.
+const FEINT_COST := 2.0
 ## 0..1 a move's refinement flourish (milestone), and which move.
 var _refine_glow := 0.0
 var _refine_move := -1
@@ -144,6 +198,7 @@ var _gather: Node3D
 var _gather_wisps: Array[GPUParticles3D] = []
 var _gather_glows: Array[MeshInstance3D] = []
 var _gather_glow_mat: ShaderMaterial
+var _gather_color := Color(0, 0, 0, 0)
 var _puff_left := 0.0
 var _w_charge := 0.0
 var _overlay := Callable(self, "_pose_layer")
@@ -206,6 +261,16 @@ func is_armed(index: int) -> bool:
 
 func fuse_left(index: int) -> float:
 	return _fuse[index] if index < _fuse.size() else -1.0
+
+
+## The move gathering a charge (-1 if none), for the HUD.
+func charging_move() -> int:
+	return _charge_move if _charging else -1
+
+
+## The move whose press waits in the buffer (-1 if none), for the HUD.
+func buffered_move() -> int:
+	return int(_buffer.index) if not _buffer.is_empty() else -1
 
 
 ## The carrier of move `index` (null if it isn't made or can't be).
@@ -287,6 +352,7 @@ func on_design_changed() -> void:
 	_armed.clear()
 	_fuse.clear()
 	_cost_owed.clear()
+	last_cost.clear()
 	contacts_made = 0
 	var count := move_count()
 	for i in count:
@@ -295,6 +361,7 @@ func on_design_changed() -> void:
 		_armed.append(false)
 		_fuse.append(-1.0)
 		_cost_owed.append(false)
+		last_cost.append(-1.0)
 	# A new design starts on its first move; the same one handed back keeps its place.
 	if design != _design_seen:
 		move_index = 0
@@ -336,12 +403,13 @@ func _carrier(index: int) -> HatsuCarrier:
 	c.move = HatsuParts.refined_move(move, mastery_of(index))
 	c.property = HatsuParts.property_of(move)
 	c.potency = _potencies(index).get(&"carrier", 1.0)
-	c.concealment = concealment
+	c.tempo = HatsuParts.carrier_tempo(mastery_of(index))
+	c.concealment = _cloak_for(index)
 	c.name = "Move%d_%s" % [index + 1, id]
 	add_child(c)
 	c.contact.connect(_on_contact.bind(index))
 	c.finished.connect(_on_finished.bind(c, index))
-	if concealment > 0.0:
+	if c.concealment > 0.0:
 		c.on_concealment_changed()
 	_carriers[index] = c
 	_missing[index] = ""
@@ -352,7 +420,60 @@ func _carrier(index: int) -> HatsuCarrier:
 func _potencies(index: int) -> Dictionary:
 	if design == null or index >= move_count():
 		return {}
-	return HatsuParts.move_potencies(design, moves()[index], nen.nen_type if nen else category, mastery_of(index))
+	var move: Dictionary = moves()[index]
+	var out := HatsuParts.move_potencies(design, move, nen.nen_type if nen else category, mastery_of(index))
+	# The fundamentals feed the Hatsu (see the header): the Ryu split leans
+	# offence or defence effects, Shu strengthens a conjured carrier and all
+	# it carries.
+	var f := fundamentals()
+	var shu := HatsuParts.shu_gain(HatsuParts.carrier_of(move), float(f.shu))
+	out[&"carrier"] = float(out.get(&"carrier", 1.0)) * shu
+	for e in HatsuParts.effects_of(move):
+		var id := StringName(e.get("id", &""))
+		if out.has(id):
+			out[id] = float(out[id]) * shu * HatsuParts.ryu_gain(id, float(f.bias), float(f.ryu))
+	return out
+
+
+## What the user's fundamentals bring to their Hatsu right now:
+## {"bias": Ryu split -1..1, "ryu": Ryu skill, "shu": Shu skill (0 unless
+## learned), "in": In skill (0 unless learned)}. All 0 for a user without
+## progress (a puppet, a test body): the move as written.
+func fundamentals() -> Dictionary:
+	var out := {"bias": 0.0, "ryu": 0.0, "shu": 0.0, "in": 0.0}
+	if nen == null or not nen.has_method(&"skill") or not nen.has_method(&"knows"):
+		return out
+	var flow: Variant = nen.get(&"flow")
+	if flow is AuraFlow and nen.call(&"knows", NenProgress.Technique.RYU):
+		out.bias = (flow as AuraFlow).bias_applied
+		out.ryu = float(nen.call(&"skill", NenProgress.Technique.RYU))
+	if nen.call(&"knows", NenProgress.Technique.SHU):
+		out.shu = float(nen.call(&"skill", NenProgress.Technique.SHU))
+	if nen.call(&"knows", NenProgress.Technique.IN):
+		out["in"] = float(nen.call(&"skill", NenProgress.Technique.IN))
+	return out
+
+
+## Signed share the Ryu lean adds to offence effects now (negative: to
+## defence effects), for the HUD: bias × Ryu skill × RYU_HATSU_GAIN.
+func ryu_lean() -> float:
+	var f := fundamentals()
+	return float(f.bias) * float(f.ryu) * HatsuParts.RYU_HATSU_GAIN
+
+
+## What Shu adds to move `index` (1 if its carrier isn't a made thing).
+func shu_boost(index: int) -> float:
+	if index < 0 or index >= move_count():
+		return 1.0
+	return HatsuParts.shu_gain(HatsuParts.carrier_of(moves()[index]), float(fundamentals().shu))
+
+
+## The concealment move `index`'s carrier wears: the In of the moment, and
+## at least TRAP_CONCEALMENT for a trap (thin aura left lying).
+func _cloak_for(index: int) -> float:
+	if index >= 0 and index < move_count() and HatsuParts.is_trap(moves()[index]):
+		return maxf(concealment, HatsuParts.TRAP_CONCEALMENT)
+	return concealment
 
 
 ## 0..1 how well the user knows move `index` (HatsuParts.MASTERY_BASE without progress).
@@ -385,20 +506,22 @@ func on_move_refined(move: Dictionary, _milestone: int) -> void:
 
 ## Runs `call` (a carrier call) and scales the aura it spent at once by the
 ## user's mastery of move `index` (a clumsy move pays more, a mastered less).
-func _metered(index: int, call: Callable) -> void:
+## Returns the AP it took in the end.
+func _metered(index: int, call: Callable) -> float:
 	var aura: AuraState = nen.aura if nen and nen.get(&"aura") is AuraState else null
 	var before := aura.reserve if aura else 0.0
 	call.call()
 	if aura == null:
-		return
+		return 0.0
 	var spent := before - aura.reserve
 	if spent <= 0.001:
-		return
+		return maxf(spent, 0.0)
 	var scale := HatsuParts.mastery_factor(mastery_of(index), &"cost")
 	if scale < 1.0:
 		aura.reserve = minf(aura.stats.reserve_max, aura.reserve + spent * (1.0 - scale))
 	elif scale > 1.0:
 		aura.spend(minf(spent * (scale - 1.0), aura.reserve))
+	return maxf(0.0, before - aura.reserve)
 
 
 # --- Choosing a move ---------------------------------------------------------------
@@ -439,25 +562,50 @@ func _let_go_of_input() -> void:
 
 # --- Input -----------------------------------------------------------------------
 
-func _input(event: InputEvent) -> void:
-	if event.is_action(&"hatsu") and event.is_pressed() and not event.is_echo():
-		_pad_press = event is InputEventJoypadButton or event is InputEventJoypadMotion
+## Direct cast: the input of move `index` went down (keys 1..3, the pad's
+## hatsu + face button chord). It becomes the selected move (the last one
+## used) without a banner, and the press goes to it. NenController lets go
+## of any other held Hatsu input first, and calls release() when this one
+## comes up (cast_release is the same).
+func cast_press(index: int) -> void:
+	if index < 0 or index >= move_count():
+		return
+	if _feint_gesture():
+		# Guard + a cast input: the tell alone. Its release reaches nothing.
+		_swallow = true
+		feint(index)
+		return
+	if index != move_index:
+		move_index = index
+		move_changed.emit(index, current_move())
+	press()
+
+
+func cast_release(_index: int) -> void:
+	release()
 
 
 func press() -> void:
-	var now := Time.get_ticks_msec()
-	if _switch_gesture(now):
+	if _switch_gesture():
 		_swallow = true
-		_undo_last_tap(now)
 		next_move()
 		return
 	_swallow = false
-	_press_msec = now
+	_press_msec = Time.get_ticks_msec()
+	cast_pressed.emit(move_index)
+	match _gate(move_index):
+		Gate.WAIT:
+			# Not yet (mid-strike, stunned, cooling down): it waits its turn.
+			_buffer = {"index": move_index, "age": 0.0, "released": false}
+			return
+		Gate.CANCEL:
+			_cancel_strike()
+	_buffer = {}
 	super.press()
 
 
 func hold(delta: float) -> void:
-	if _swallow:
+	if _swallow or not _buffer.is_empty():
 		return
 	super.hold(delta)
 
@@ -468,10 +616,12 @@ func hold(delta: float) -> void:
 func release() -> void:
 	if _swallow:
 		_swallow = false
-		_last_tap_msec = -100000
 		return
-	var now := Time.get_ticks_msec()
-	_last_tap_msec = now if now - _press_msec <= int(TAP_TIME * 1000.0) else -100000
+	if not _buffer.is_empty():
+		# Let go before it could start: it still comes out (as a tap) if
+		# its turn comes within the buffer.
+		_buffer.released = true
+		return
 	if vows and not vows.end_press():
 		return
 	var pressed := _pressed_move
@@ -486,28 +636,95 @@ func release() -> void:
 		vows.after_release()
 
 
-## Guard held (any device), or a second tap right after a tap on a controller.
-func _switch_gesture(now: int) -> bool:
-	if move_count() < 2:
+## Guard held (any device): step to the next move instead of using one.
+## Only for the plain Hatsu input (V, the pad's d-pad tap); guard + a direct
+## cast input is a feint (_feint_gesture).
+func _switch_gesture() -> bool:
+	return move_count() >= 2 and player != null and not player.remote and Input.is_action_pressed(&"guard")
+
+
+## Guard held with a direct cast input (keys 1..3, the pad's hatsu + face
+## chord): a feint of that move instead of the move.
+func _feint_gesture() -> bool:
+	return player != null and not player.remote and Input.is_action_pressed(&"guard")
+
+
+## A feint: move `index`'s cast tell (the flick of the hands, the puff in its
+## colour, the whoosh) with no carrier behind it, for FEINT_COST AP. The
+## intelligent fighter's bait: a reader who trusts tells flinches at nothing,
+## and one fooled often enough learns to trust them less (KnowledgeWatch).
+## Refused while a tell still plays (no machine-gun twitching), while the
+## body can't act, or without the aura for it. Returns whether it played.
+func feint(index: int) -> bool:
+	if index < 0 or index >= move_count() or player == null or nen == null:
 		return false
-	if Input.is_action_pressed(&"guard"):
-		return true
-	return _pad_press and now - _last_tap_msec <= int(DOUBLE_TAP * 1000.0)
+	if _tell_left > 0.0 or not nen.techniques_available:
+		return false
+	var fx := NenEffects.find(player)
+	if fx and not fx.can_act():
+		return false
+	var aura: AuraState = nen.aura if nen.get(&"aura") is AuraState else null
+	if aura:
+		if aura.reserve < FEINT_COST:
+			return false
+		aura.spend(FEINT_COST)
+	feints += 1
+	_tell(index, 1.0, true)
+	net_used.emit(&"feint", index, 0.0, null) # Multiplayer (see net_used).
+	return true
 
 
-## A double tap takes back what its first tap did (an arming, a fuse).
-func _undo_last_tap(now: int) -> void:
-	if _last_tap_effect.is_empty() or now - int(_last_tap_effect.msec) > int((DOUBLE_TAP + TAP_TIME) * 1000.0):
+## Whether move `index` may start now (see the header): arming (and standing
+## down an armed move or a lit fuse) is never held up; a cast waits while
+## the body can't act, the carrier cools down, or a strike is mid-swing,
+## and cuts a strike short where its chain rules allow (CANCEL).
+func _gate(index: int) -> int:
+	if player == null or player.remote or index < 0 or index >= move_count():
+		return Gate.OPEN
+	var trigger := HatsuParts.trigger_of(moves()[index])
+	if trigger == &"after_strike" or trigger == &"on_hit" or is_armed(index) or fuse_left(index) >= 0.0:
+		return Gate.OPEN
+	var c := carrier_of_move(index)
+	var fx := NenEffects.find(player)
+	if fx and not fx.can_act():
+		return Gate.WAIT
+	if c and c.ready_in() > 0.0:
+		return Gate.WAIT
+	var combat: Object = player.get(&"combat")
+	if combat and combat.has_method(&"hatsu_window"):
+		match int(combat.call(&"hatsu_window")):
+			1: return Gate.CANCEL # PlayerCombat.HatsuWindow.CANCEL
+			2: return Gate.WAIT
+	return Gate.OPEN
+
+
+func _cancel_strike() -> void:
+	var combat: Object = player.get(&"combat") if player else null
+	if combat and combat.has_method(&"cancel_into_hatsu"):
+		combat.call(&"cancel_into_hatsu")
+
+
+## The buffered press starts as soon as its gate opens; it is dropped after
+## CAST_BUFFER (CAST_HOLD_WAIT while the input is still held).
+func _step_buffer(delta: float) -> void:
+	if _buffer.is_empty():
 		return
-	var i: int = _last_tap_effect.move
-	match _last_tap_effect.kind:
-		&"arm":
-			if i < _armed.size():
-				_armed[i] = false
-		&"fuse":
-			if i < _fuse.size():
-				_fuse[i] = -1.0
-	_last_tap_effect = {}
+	_buffer.age = float(_buffer.age) + delta
+	var index := int(_buffer.index)
+	var gate := _gate(index) if index < move_count() else Gate.WAIT
+	if gate == Gate.WAIT:
+		var limit := HatsuParts.CAST_BUFFER if _buffer.released else HatsuParts.CAST_HOLD_WAIT
+		if float(_buffer.age) > limit or index >= move_count():
+			_buffer = {}
+		return
+	var released: bool = _buffer.released
+	_buffer = {}
+	if gate == Gate.CANCEL:
+		_cancel_strike()
+	move_index = index
+	super.press()
+	if released:
+		release()
 
 
 func _press() -> void:
@@ -524,14 +741,17 @@ func _press() -> void:
 	match HatsuParts.trigger_of(move):
 		&"press":
 			c.potency = _potencies(i).get(&"carrier", 1.0)
-			_metered(i, c.begin.bind(1.0))
+			c.tempo = HatsuParts.carrier_tempo(mastery_of(i))
+			var spent := _metered(i, c.begin.bind(1.0))
 			_input_move = i
+			_on_cast(i, spent, true)
 			move_fired.emit(i)
 		&"charge":
 			_charging = true
 			_charge = 0.0
 			_charge_move = i
 			_charge_full_noted = false
+			_tell(i, 0.5)
 			HatsuSfx.play(&"charge_in", player)
 		&"after_strike", &"on_hit":
 			if _armed[i]:
@@ -539,13 +759,12 @@ func _press() -> void:
 				_say("Stood down")
 			else:
 				_armed[i] = true
-				_last_tap_effect = {"move": i, "kind": &"arm", "msec": Time.get_ticks_msec()}
-				_puff_left = 0.3
+				_tell(i, 0.7)
 				HatsuSfx.play(&"armed_set", player)
 		&"proximity":
-			_go(i, 1.0, null)
+			_go(i, 1.0, null, true)
 		&"echo":
-			_go(i, 1.0, null)
+			_go(i, 1.0, null, true)
 			_echo_wait.append({"index": i, "left": HatsuParts.echo_lag(move)})
 		&"delay":
 			if _fuse[i] >= 0.0:
@@ -553,8 +772,7 @@ func _press() -> void:
 				_say("Fuse put out")
 			else:
 				_fuse[i] = HatsuParts.delay_seconds(move)
-				_last_tap_effect = {"move": i, "kind": &"fuse", "msec": Time.get_ticks_msec()}
-				_puff_left = 0.25
+				_tell(i, 0.7)
 
 
 func _hold(delta: float) -> void:
@@ -575,6 +793,8 @@ func _hold(delta: float) -> void:
 
 
 func _release() -> void:
+	if _charging and _charge < MIN_CHARGE and Time.get_ticks_msec() - _press_msec <= int(TAP_TIME * 1000.0):
+		_snap_charge()
 	if _input_move >= 0 or _charging: # Multiplayer (see net_used).
 		net_used.emit(&"release", _input_move if _input_move >= 0 else _charge_move, _charge, null)
 	if _input_move >= 0:
@@ -592,11 +812,27 @@ func _release() -> void:
 		_charging = false
 		_charge = 0.0
 		_charge_move = -1
-		_go(i, eased, null)
+		_go(i, eased, null, true)
 
 
-## Sets move `index` off: begin(charge) and release() at once.
-func _go(index: int, amount: float, trigger_target: Node3D) -> void:
+## A Charged move only tapped: a user who knows it well enough snaps it out
+## at once at HatsuParts.snap_charge (paying for that much gather in one
+## go); a novice's tap still fizzles.
+func _snap_charge() -> void:
+	var snap := HatsuParts.snap_charge(mastery_of(_charge_move))
+	if snap < MIN_CHARGE:
+		return
+	var aura: AuraState = nen.aura if nen and nen.get(&"aura") is AuraState else null
+	if aura:
+		var cost := CHARGE_COST * CHARGE_TIME * snap * HatsuParts.mastery_factor(mastery_of(_charge_move), &"cost")
+		aura.spend(minf(cost, aura.reserve))
+	_charge = maxf(_charge, snap)
+
+
+## Sets move `index` off: begin(charge) and release() at once. `from_input`:
+## the user's own cast (a tell, the follow-through), not a trap or fuse
+## going off by itself.
+func _go(index: int, amount: float, trigger_target: Node3D, from_input := false) -> void:
 	var owed := index < _cost_owed.size() and _cost_owed[index]
 	if owed:
 		_cost_owed[index] = false
@@ -611,15 +847,51 @@ func _go(index: int, amount: float, trigger_target: Node3D) -> void:
 	if owed and vows:
 		vows.pay_after_use.call_deferred()
 	c.potency = _potencies(index).get(&"carrier", 1.0) * lerpf(0.6, 1.0, amount)
+	c.tempo = HatsuParts.carrier_tempo(mastery_of(index))
 	if trigger_target and is_instance_valid(trigger_target):
 		c.set_meta(&"trigger_target", trigger_target)
 	elif c.has_meta(&"trigger_target"):
 		c.remove_meta(&"trigger_target")
 	net_used.emit(&"go", index, amount, trigger_target if is_instance_valid(trigger_target) else null) # Multiplayer.
-	_metered(index, func() -> void:
+	var spent := _metered(index, func() -> void:
 		c.begin(amount)
 		c.release())
+	_on_cast(index, spent, from_input)
 	move_fired.emit(index)
+
+
+## A cast went off: its tell, its price under In, the follow-through.
+func _on_cast(index: int, spent: float, from_input: bool) -> void:
+	since_cast = 0.0
+	last_cast_hidden = concealment
+	var extra := 0.0
+	var aura: AuraState = nen.aura if nen and nen.get(&"aura") is AuraState else null
+	if concealment > 0.05 and aura and player and not player.remote:
+		# Hiding a technique as it forms costs on top (In skill makes it cheaper).
+		extra = minf(HatsuParts.in_cast_cost(float(fundamentals()["in"])) * concealment, aura.reserve)
+		aura.spend(extra)
+	if index < last_cost.size():
+		last_cost[index] = spent + extra
+	if not from_input:
+		return
+	_tell(index, 1.0)
+	var combat: Object = player.get(&"combat") if player and not player.remote else null
+	if combat and &"hatsu_recovery" in combat:
+		combat.set(&"hatsu_recovery", maxf(float(combat.get(&"hatsu_recovery")), HatsuParts.cast_recovery(mastery_of(index))))
+
+
+## The cast tell: a flick of the hands and a puff of aura on them, as long
+## as the user's mastery of move `index` makes it (see HatsuParts.cast_tell);
+## `scale` < 1 for a quieter one (arming, lighting a fuse). Hidden by In like
+## the gather (it fades with visibility()).
+func _tell(index: int, scale := 1.0, feint := false) -> void:
+	_tell_time = HatsuParts.cast_tell(mastery_of(index)) * clampf(scale, 0.3, 1.0)
+	_tell_left = _tell_time
+	_tell_index = index
+	_puff_left = maxf(_puff_left, _tell_time)
+	if player and not player.remote and visibility() > 0.3:
+		NenSfx.play(&"ryu_whoosh", player, -6.0 - 8.0 * (1.0 - visibility()), 1.35)
+	tell_started.emit(index, _tell_time, feint)
 
 
 ## Counts down pending echoes and casts them; ticks the echoes out in the world.
@@ -692,6 +964,7 @@ func _metered_share(index: int, share: float, call: Callable) -> void:
 func _on_echo_contact(contact: HatsuContact, index: int, fidelity: float) -> void:
 	if contact == null or design == null or index >= move_count():
 		return
+	_confirm_hit(contact)
 	var potencies := _potencies(index)
 	for key: Variant in potencies.keys():
 		if key != &"mastery":
@@ -723,7 +996,11 @@ func _say(text: String) -> void:
 
 func tick(delta: float) -> void:
 	_bind_combat()
+	_install_aim()
 	_since_strike_start += delta
+	since_cast += delta
+	_tell_left = maxf(0.0, _tell_left - delta)
+	_step_buffer(delta)
 	_flash_left = maxf(0.0, _flash_left - delta)
 	for i in _fuse.size():
 		if _fuse[i] < 0.0:
@@ -752,6 +1029,9 @@ func cancel() -> void:
 	_charge = 0.0
 	_charge_move = -1
 	_swallow = false
+	_buffer = {}
+	_tell_left = 0.0
+	_uninstall_aim()
 	for i in _armed.size():
 		_armed[i] = false
 	for i in _fuse.size():
@@ -810,7 +1090,9 @@ func strength_multiplier() -> float:
 
 
 func speed_multiplier() -> float:
-	return _carrier_product(&"speed_multiplier") * lerpf(1.0, CHARGE_SPEED, _w_charge)
+	# Gathering slows the walk; a user who knows the move moves more freely with it.
+	var walk := HatsuParts.charge_walk(mastery_of(_charge_move if _charge_move >= 0 else move_index))
+	return _carrier_product(&"speed_multiplier") * lerpf(1.0, walk, _w_charge)
 
 
 func jump_multiplier() -> float:
@@ -832,6 +1114,7 @@ func _carrier_product(method: StringName) -> float:
 func _on_contact(contact: HatsuContact, index: int) -> void:
 	if contact == null or design == null or index >= move_count():
 		return
+	_confirm_hit(contact)
 	if contact.move.is_empty():
 		contact.move = moves()[index]
 	var potencies := _potencies(index)
@@ -846,6 +1129,16 @@ func _on_contact(contact: HatsuContact, index: int) -> void:
 	contacts_made += 1
 	_train_mastery(contact, index)
 	contact_made.emit(contact, index)
+
+
+## Hit-confirm: a cast that reached someone ends its follow-through, so a
+## strike pressed meanwhile comes out at once (Hatsu into a strike, on hit).
+func _confirm_hit(contact: HatsuContact) -> void:
+	if player == null or player.remote or contact.target == player or not NenTarget.is_person(contact.target):
+		return
+	var combat: Object = player.get(&"combat")
+	if combat and &"hatsu_recovery" in combat:
+		combat.set(&"hatsu_recovery", 0.0)
 
 
 ## Reports a contact that mattered to the user's progress (mastery of the
@@ -955,6 +1248,7 @@ func _bind_combat() -> void:
 
 func _exit_tree() -> void:
 	_set_overlay(false)
+	_uninstall_aim()
 	if _combat_bound and player and player.combat:
 		player.combat.strike_started.disconnect(_on_strike_started)
 		player.combat.struck.disconnect(_on_struck)
@@ -1021,6 +1315,8 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 	match kind:
 		&"select":
 			select_move(index)
+		&"feint":
+			_tell(index, 1.0, true)
 		&"press":
 			move_index = index
 			var c := _carrier(index)
@@ -1031,6 +1327,7 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 					c.potency = _potencies(index).get(&"carrier", 1.0)
 					c.begin(1.0)
 					_input_move = index
+					_tell(index)
 					move_fired.emit(index)
 				&"charge":
 					_charging = true
@@ -1070,6 +1367,7 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 				c.remove_meta(&"trigger_target")
 			c.begin(amount)
 			c.release()
+			_tell(index)
 			move_fired.emit(index)
 			if HatsuParts.trigger_of(moves()[index]) == &"echo":
 				_echo_wait.append({"index": index, "left": HatsuParts.echo_lag(moves()[index])})
@@ -1079,10 +1377,15 @@ func remote_drive(kind: StringName, index: int, amount := 0.0, target: Node3D = 
 
 func on_concealment_changed() -> void:
 	super()
-	for c: Variant in _carriers:
+	for i in _carriers.size():
+		var c: Variant = _carriers[i]
 		if is_instance_valid(c):
-			(c as HatsuCarrier).concealment = concealment
-			(c as HatsuCarrier).on_concealment_changed()
+			var carrier := c as HatsuCarrier
+			if carrier.has_method(&"set_cloak"):
+				carrier.set_cloak(_cloak_for(i))
+			else:
+				carrier.concealment = _cloak_for(i)
+				carrier.on_concealment_changed()
 
 
 ## Only the gather on the hands is this node's own to fade; every carrier
@@ -1098,7 +1401,12 @@ func _step_look(delta: float) -> void:
 	var gathering := _charging or _puff_left > 0.0 or _any_armed() or _refine_glow > 0.0
 	_puff_left = maxf(0.0, _puff_left - delta)
 	_w_charge = lerpf(_w_charge, 1.0 if _charging else 0.0, 1.0 - exp(-(9.0 if _charging else 12.0) * delta))
-	if _charging:
+	# The tell's flick: in fast, out over the rest of the tell.
+	var tell_target := 1.0 if _tell_left > _tell_time * 0.55 else 0.0
+	_w_tell = lerpf(_w_tell, tell_target, 1.0 - exp(-(30.0 if tell_target > 0.0 else 10.0) * delta))
+	if _w_tell < 0.002 and tell_target == 0.0:
+		_w_tell = 0.0
+	if _charging or _w_tell > 0.0:
 		_set_overlay(true)
 	elif _overlay_on and _w_charge < 0.01:
 		_set_overlay(false)
@@ -1113,6 +1421,9 @@ func _step_look(delta: float) -> void:
 	var hands := _hand_points()
 	var c := _charge if _charging else 0.0
 	var armed := 0.35 if _any_armed() else 0.0
+	# The tell flashes the hands bright for a beat (a novice's longer).
+	var tell := _tell_left / maxf(_tell_time, 0.01)
+	armed += 0.6 * tell * tell
 	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.012)
 	# Mastery shows in the hands: a clumsy move gathers ragged and loose, a
 	# mastered one draws in tight and clean; a milestone flares (refine).
@@ -1134,8 +1445,26 @@ func _step_look(delta: float) -> void:
 		pm.turbulence_noise_strength = lerpf(1.2, 2.6, ragged) * lerpf(1.0, 0.5, clean)
 		pm.gravity = Vector3(0.0, 0.25 + 1.6 * flare, 0.0)
 		wisp.amount_ratio = clampf(0.35 + c * 0.65 + (1.0 if _puff_left > 0.0 else 0.0) + armed + flare, 0.0, 1.0)
+	_tint_gather(_charge_move if _charging else (_tell_index if _tell_left > 0.0 and _tell_index >= 0 else move_index))
 	_gather_glow_mat.set_shader_parameter("strength", clampf(0.25 + 0.75 * c + armed + flare, 0.0, 1.0) * lerpf(0.8, 1.15, clean) * visibility())
 	_gather_glow_mat.set_shader_parameter("roil", (0.3 + 0.5 * c) * lerpf(1.4, 0.6, clean) + ragged * 0.3)
+
+
+## The gather and the tell in the move's own colour (HatsuTint): the glow
+## takes the colour, the wisps its smoky haze. Re-applied only when the move
+## (or its colour) changes.
+func _tint_gather(index: int) -> void:
+	if index < 0 or index >= move_count() or _gather_glow_mat == null:
+		return
+	var c := HatsuTint.of_move(moves()[index], design)
+	if c == _gather_color:
+		return
+	_gather_color = c
+	_gather_glow_mat.set_shader_parameter("color", Color(c.r, c.g, c.b))
+	var haze := HatsuTint.haze(c)
+	for wisp in _gather_wisps:
+		if is_instance_valid(wisp) and wisp.process_material is ParticleProcessMaterial:
+			(wisp.process_material as ParticleProcessMaterial).color = Color(haze.r, haze.g, haze.b, 1.0)
 
 
 func _any_armed() -> bool:
@@ -1162,6 +1491,7 @@ func _show_gather(on: bool) -> void:
 
 
 func _build_gather() -> void:
+	_gather_color = Color(0, 0, 0, 0)
 	_gather = Node3D.new()
 	_gather.name = "Gather"
 	_gather.top_level = true
@@ -1243,12 +1573,14 @@ func _hand_points() -> Array[Vector3]:
 	return out
 
 
+## While gathering, the body turns to where the cast will go (the lock-on
+## target, else the crosshair: _aim_from).
 func _face_aim() -> void:
-	var camera := get_viewport().get_camera_3d()
-	if camera == null or player.remote:
+	if player.remote:
 		return
-	var look := -camera.global_basis.z
-	player.aim_yaw = atan2(look.x, look.z)
+	var look := _aim_from(player.global_position + Vector3.UP * 1.3)
+	if Vector2(look.x, look.z).length_squared() > 1e-4:
+		player.aim_yaw = atan2(look.x, look.z)
 
 
 func _set_overlay(on: bool) -> void:
@@ -1266,6 +1598,7 @@ func _set_overlay(on: bool) -> void:
 ## shape; as it fills the shoulders rise and the hands quiver with it.
 ## Skeleton space: +X the character's left, +Y up, +Z forward.
 func _pose_layer(pose: ProceduralPose, _delta: float) -> void:
+	_pose_tell(pose)
 	var w := _w_charge
 	if w < 0.001:
 		return
@@ -1284,6 +1617,88 @@ func _pose_layer(pose: ProceduralPose, _delta: float) -> void:
 		pose.add_rotation(prefix + "ForeArm", Vector3.UP, -38.0 * s * w)
 		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, (24.0 + quiver * 2.0) * w)
 	pose.add_crouch((8.0 + 5.0 * c) * w)
+
+
+## The tell: the hands snap forward from the chest, palms out, and the chest
+## squares to it, a gesture an onlooker reads as "something is coming".
+func _pose_tell(pose: ProceduralPose) -> void:
+	var w := _w_tell * (1.0 - _w_charge)
+	if w < 0.001:
+		return
+	pose.add_rotation("Spine2", Vector3.RIGHT, 4.0 * w)
+	for side in 2:
+		var s := 1.0 if side == 0 else -1.0
+		var prefix := "Left" if side == 0 else "Right"
+		pose.add_rotation(prefix + "Arm", Vector3.RIGHT, -38.0 * w)
+		pose.add_rotation(prefix + "Arm", Vector3.BACK, 14.0 * s * w)
+		pose.add_rotation(prefix + "ForeArm", Vector3.RIGHT, -30.0 * w)
+		pose.add_rotation(prefix + "Hand", Vector3.RIGHT, -28.0 * w)
+
+
+# --- Aim (see the header) ----------------------------------------------------------
+
+## The local player's casts aim through _aim_from while this is the selected
+## technique (HatsuCarrier.set_aim_override; carriers already honour it).
+func _install_aim() -> void:
+	if _aim_installed or player == null or player.remote or not is_inside_tree():
+		return
+	HatsuCarrier.set_aim_override(player, _aim)
+	_aim_installed = true
+
+
+func _uninstall_aim() -> void:
+	if not _aim_installed:
+		return
+	_aim_installed = false
+	if player and is_instance_valid(player) and HatsuCarrier.aim_override(player) == _aim:
+		HatsuCarrier.set_aim_override(player, Callable())
+
+
+## Unit direction from `from` a cast takes: at the lock-on target if there
+## is one; else at what the crosshair points at, bent toward a body close to
+## it (HatsuParts.aim_assist: a wider cone and a firmer pull with mastery).
+func _aim_from(from: Vector3) -> Vector3:
+	if player == null or not player.is_inside_tree():
+		return Vector3.FORWARD
+	var combat: Object = player.get(&"combat")
+	var lock: Variant = combat.get(&"lock") if combat else null
+	if lock is LockOn and is_instance_valid((lock as LockOn).target):
+		var to := LockOn.point_of((lock as LockOn).target) - from
+		if to.length() > 0.4:
+			return to.normalized()
+	var forward: Vector3 = player.visual.global_basis.z if player.visual else Vector3.FORWARD
+	var camera := get_viewport().get_camera_3d()
+	if camera == null:
+		return forward
+	var centre := get_viewport().get_visible_rect().size * 0.5
+	var origin := camera.project_ray_origin(centre)
+	var normal := camera.project_ray_normal(centre)
+	var point := origin + normal * EcCarrier.AIM_RANGE
+	var query := PhysicsRayQueryParameters3D.create(origin, point)
+	query.exclude = [player.get_rid()]
+	var hit := player.get_world_3d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		point = hit.position
+	var assist := HatsuParts.aim_assist(mastery_of(move_index))
+	var best: Node3D = null
+	var best_angle := deg_to_rad(assist.x)
+	for body in LockOn.candidates(player):
+		var at := LockOn.point_of(body)
+		var off := at - origin
+		if off.length() > EcCarrier.AIM_RANGE or off.dot(normal) <= 0.0:
+			continue
+		var angle := normal.angle_to(off.normalized())
+		if angle < best_angle:
+			best_angle = angle
+			best = body
+	if best:
+		var at := LockOn.point_of(best)
+		var along := origin + normal * (at - origin).length()
+		point = along.lerp(at, assist.y)
+	var direction := point - from
+	if direction.length() < 1.0 or direction.dot(normal) <= 0.0:
+		return normal
+	return direction.normalized()
 
 
 static func _fade_ramp() -> GradientTexture1D:

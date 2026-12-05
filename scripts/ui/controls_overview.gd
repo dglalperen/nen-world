@@ -3,7 +3,8 @@ extends Control
 ## The whole control layout as one picture, on the pause menu's Layout page:
 ## the left half of a keyboard and a mouse, or a controller, with every
 ## combat and Nen action written on (or next to) the input that does it, and
-## the combinations underneath (Ken, In, Shu, grab, axe kick, Ryu, Ko).
+## the combinations underneath (Ken, In, Shu, grab, axe kick, Ryu, Ko, and
+## the pad's Hatsu chord: hatsu held + strike / kick / step casts moves 1-3).
 ##
 ## Everything is read from the live bindings (Settings), so a rebind shows
 ## here at once, and the controller's buttons use the chosen glyph family.
@@ -28,7 +29,8 @@ const NAMES := {
 	"move_forward": "Move", "move_back": "Move", "move_left": "Move", "move_right": "Move",
 	"look_up": "Look", "look_down": "Look", "look_left": "Look", "look_right": "Look",
 	"ryu_bias_up": "Ryu", "ryu_bias_down": "Ryu",
-	"hatsu_select_1": "Type 1", "hatsu_select_2": "Type 2", "hatsu_select_3": "Type 3",
+	# 1-3 cast a composed Hatsu's moves directly (and try types 1-3 with a classic one).
+	"hatsu_select_1": "Hatsu 1", "hatsu_select_2": "Hatsu 2", "hatsu_select_3": "Hatsu 3",
 	"hatsu_select_4": "Type 4", "hatsu_select_5": "Type 5", "hatsu_select_6": "Type 6",
 }
 ## Techniques that work while held: marked "hold" on their input.
@@ -356,9 +358,12 @@ func _draw_combos(at: Vector2, a: float) -> void:
 	var pad := _shown == Settings.Device.CONTROLLER
 	var g := s.hint_for(&"guard", _shown)
 	var step := s.hint_for(&"dodge", _shown)
+	var hatsu := s.hint_for(&"hatsu", _shown)
+	var casts := ("%s+%s/%s/%s" % [hatsu, s.hint_for(&"attack", _shown), s.hint_for(&"kick", _shown), step]) if pad \
+		else "%s/%s/%s" % [s.hint_for(&"hatsu_select_1", _shown), s.hint_for(&"hatsu_select_2", _shown), s.hint_for(&"hatsu_select_3", _shown)]
 	var items: Array = [
-		["tap " + step, "aura step  (no direction: back)"],
-		["hold " + step, "sprint"],
+		["tap / hold " + step, "aura step / sprint"],
+		[casts, "cast Hatsu moves 1 / 2 / 3 (+" + g + ": feint)"],
 		["hold " + s.hint_for(&"ko", _shown), "Ko, then strike / kick / heavy"],
 		[s.hint_for(&"grab", _shown), "grab and throw"],
 		[g + "+" + s.hint_for(&"kick", _shown), "axe kick"],

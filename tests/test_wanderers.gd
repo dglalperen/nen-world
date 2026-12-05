@@ -31,6 +31,7 @@ func _initialize() -> void:
 	_test_brain_close_move()
 	_test_brain_unchanged_without_close()
 	_test_profile_seasoned()
+	_test_temper_cunning()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -397,3 +398,34 @@ func _test_profile_seasoned() -> void:
 	_check("a proud fighter strings more blows", p.combo_chance > base.combo_chance)
 	var n := WandererIdentity.season(OpponentTier.profile(L.NOVICE), id, L.NOVICE)
 	_check("even a novice wanderer reaches for its Hatsu, rarely", n.hatsu_chance > 0.0 and n.hatsu_chance < 0.2)
+
+
+## The information war by temperament (WandererIdentity._season_cunning).
+func _test_temper_cunning() -> void:
+	var by := {}
+	for seed_ in 600:
+		var id := WandererIdentity.generate(seed_)
+		if id.level != OpponentTier.Level.ADEPT or by.has(id.temper):
+			continue
+		by[id.temper] = WandererIdentity.season(OpponentTier.profile(id.level), id, id.level)
+	var T := WandererIdentity.Temper
+	if by.has(T.GRUFF):
+		_check("a gruff wanderer never fakes a tell", by[T.GRUFF].hatsu_feint == 0.0)
+	if by.has(T.PLAYFUL) and by.has(T.CALM):
+		_check("a playful one fakes more tells than a calm one", by[T.PLAYFUL].hatsu_feint > by[T.CALM].hatsu_feint)
+	if by.has(T.CALM) and by.has(T.PROUD):
+		_check("a calm one probes longer and saves its best; a proud one shows off",
+			by[T.CALM].save_best > by[T.PROUD].save_best and by[T.CALM].probe_time > by[T.PROUD].probe_time)
+	if by.has(T.CURIOUS) and by.has(T.WEARY):
+		_check("a curious one looks and learns more than a weary one",
+			by[T.CURIOUS].gyo_quiet > by[T.WEARY].gyo_quiet and by[T.CURIOUS].learns > by[T.WEARY].learns)
+	var novice: WandererIdentity = null
+	for seed_ in 600:
+		var id := WandererIdentity.generate(seed_)
+		if id.level == OpponentTier.Level.NOVICE:
+			novice = id
+			break
+	if novice:
+		var p := WandererIdentity.season(OpponentTier.profile(novice.level), novice, novice.level)
+		_check("a novice wanderer stays honest whatever its temper", p.hatsu_feint == 0.0 and p.probe_time == 0.0 and p.cloak_chance == 0.0)
+	_check("enough adept tempers sampled", by.size() >= 4, str(by.size()))

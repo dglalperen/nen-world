@@ -3,7 +3,8 @@ extends SceneTree
 ## starting drafts (blank, preset, from a classic design), changing a move's
 ## parts without losing choices, refusals and the problems a change brings,
 ## moves added / removed / reordered, the per-part breakdown, tunables,
-## preset fit and the gallery order, and spatial navigation.
+## preset fit and the gallery order, spatial navigation, and the ability's
+## colour (Auto, a swatch, the fine-tune, saving and reopening).
 ## Run headless:
 ##   godot --headless --path . -s tests/test_builder_draft.gd
 ## Exits with code 1 if any check fails.
@@ -27,6 +28,7 @@ func _initialize() -> void:
 	_test_presets()
 	_test_names_and_categories()
 	_test_nav()
+	_test_color()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -222,6 +224,70 @@ func _test_nav() -> void:
 	var ragged: Array = [Rect2(0, 0, 90, 40), Rect2(100, 0, 90, 40), Rect2(200, 0, 90, 40), Rect2(0, 60, 90, 40)]
 	_check(D.nav(ragged, 2, Vector2i.DOWN) == 3, "down from a short column finds the row below")
 	_check(D.nav([], 0, Vector2i.DOWN) == -1, "an empty grid has nothing")
+
+
+func _test_color() -> void:
+	var draft := D.from_preset(&"rubber_snare", T.TRANSMUTER)
+	var state := D.color_state(draft)
+	_check(int(state.index) == D.COLOR_AUTO and draft.color.a <= 0.0, "a new draft's colour is Auto")
+	var auto := HatsuTint.of_design(draft)
+	_check(auto.is_equal_approx(HatsuTint.default_for_design(draft)), "Auto shows the colour derived from its moves")
+	_check(not draft.to_dict().has("color"), "Auto is saved as no colour at all")
+	# A swatch.
+	var gum := 4
+	var shown := D.apply_color(draft, gum)
+	var swatch := HatsuTint.luminous(HatsuTint.PALETTE[gum].color)
+	_check(draft.color.a > 0.0 and shown.is_equal_approx(swatch) and HatsuTint.of_design(draft).is_equal_approx(swatch),
+		"picking a swatch sets the design's colour to it")
+	_check(int(D.color_state(draft).index) == gum, "the swatch is recognised when the draft is reopened")
+	_check(D.color_name(gum) == String(HatsuTint.PALETTE[gum].name) and D.color_name(D.COLOR_AUTO) == "Auto", "choices are named")
+	# The fine-tune.
+	var lum_ok := true
+	var changed := 0
+	for hue: float in [-0.5, -0.24, -0.02, 0.02, 0.3, 0.5]:
+		for bright: float in [-1.0, -0.4, 0.0, 0.5, 1.0]:
+			for index: int in [D.COLOR_AUTO, 0, 1, 3, gum, 6, 11]:
+				var c := D.apply_color(draft, index, hue, bright)
+				if HatsuTint.luma(c) < HatsuTint.MIN_LUMA - 1e-4 or c.s > HatsuTint.MAX_SAT + 1e-4:
+					lum_ok = false
+				if not c.is_equal_approx(D.color_base(draft, index)):
+					changed += 1
+	_check(lum_ok, "every fine-tuned colour stays luminous (luma and saturation within bounds)")
+	_check(changed > 150, "the fine-tune changes the colour (%d of 210 differ from the base)" % changed)
+	var tuned := D.apply_color(draft, gum, 0.1, -0.3)
+	_check(not tuned.is_equal_approx(swatch) and draft.color.is_equal_approx(tuned), "a tuned swatch is written to the design")
+	_check(int(D.color_state(draft).index) == D.COLOR_OWN, "a tuned colour reopens as a colour of one's own")
+	D.apply_color(draft, D.COLOR_AUTO, 0.1, 0.0)
+	_check(draft.color.a > 0.0, "Auto fine-tuned becomes a chosen colour")
+	D.apply_color(draft, D.COLOR_AUTO)
+	_check(draft.color.a <= 0.0, "back to Auto clears the colour again")
+	# Saving and reopening.
+	D.apply_color(draft, 2, 0.04, 0.2)
+	var kept := draft.color
+	var data := draft.to_dict()
+	_check(data.has("color") and String(data.color).begins_with("#"), "a chosen colour is saved as #rrggbb")
+	var back := HatsuDesign.from_dict(data)
+	var close := absf(back.color.r - kept.r) < 0.005 and absf(back.color.g - kept.g) < 0.005 and absf(back.color.b - kept.b) < 0.005
+	_check(close and back.color.a > 0.0, "a chosen colour survives saving and loading")
+	var copy := D.editable_copy(back, T.TRANSMUTER)
+	_check(copy.color.is_equal_approx(back.color), "reopening a sealed design for rewriting keeps its colour")
+	var old_save := draft.to_dict()
+	old_save.erase("color")
+	var old := HatsuDesign.from_dict(old_save)
+	_check(old.color.a <= 0.0 and int(D.color_state(old).index) == D.COLOR_AUTO, "an old save without a colour opens as Auto")
+	_check(HatsuTint.luma(HatsuTint.of_design(old)) >= HatsuTint.MIN_LUMA - 1e-4, "an old save still gets a luminous derived colour")
+	var classic := HatsuDesign.new()
+	classic.category = T.EMITTER
+	classic.form = &"shot"
+	classic.color = HatsuTint.PALETTE[7].color
+	var converted := D.editable_copy(classic, T.EMITTER).color
+	_check(converted.a > 0.0 and absf(converted.r - classic.color.r) < 0.005 and absf(converted.g - classic.color.g) < 0.005
+		and absf(converted.b - classic.color.b) < 0.005, "a classic design converted to moves keeps its colour")
+	# The builder (drawing and input) at least compiles with all this.
+	var builder := load("res://scripts/hatsu/ui/hatsu_builder.gd") as GDScript
+	_check(builder != null and builder.can_instantiate(), "the builder script compiles")
+	var swatch_script := load("res://scripts/hatsu/ui/hatsu_swatch.gd") as GDScript
+	_check(swatch_script != null and swatch_script.can_instantiate(), "the swatch script compiles")
 
 
 func _check(ok: bool, label: String) -> void:

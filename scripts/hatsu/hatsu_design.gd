@@ -49,6 +49,11 @@ var moves: Array[Dictionary] = []
 var sealed_at := 0
 ## Vow broken: what remains of the penalty. See HatsuVows.
 var broken := {}
+## The colour the ability manifests in (HatsuTint): chosen in the builder,
+## or HatsuTint.AUTO (alpha 0) to derive it from the moves' property and
+## type. The plain aura stays white; only what the ability makes is coloured.
+## A move may carry its own "tint" (a Color) over this one.
+var color := HatsuTint.AUTO
 
 
 ## Capacity multiplier by hexagon distance from the user's type (0..3): an
@@ -218,6 +223,11 @@ func sync_category() -> void:
 		form = &""
 
 
+## The colour the ability shows in: the chosen one, else derived (HatsuTint).
+func aura_color() -> Color:
+	return HatsuTint.of_design(self)
+
+
 ## True for a design built from parts (moves) rather than a single form.
 func is_composed() -> bool:
 	return not moves.is_empty()
@@ -257,11 +267,22 @@ func to_dict() -> Dictionary:
 		"sealed_at": sealed_at,
 		"broken": broken.duplicate(true),
 	}
+	if color.a > 0.0:
+		data["color"] = HatsuTint.to_hex(color)
 	if is_composed():
 		var plain_moves := []
+		var tints := []
+		var any_tint := false
 		for move in moves:
 			plain_moves.append(HatsuParts.move_to_dict(move))
+			var own := HatsuTint.parse(move.get("tint", null))
+			tints.append(HatsuTint.to_hex(own))
+			any_tint = any_tint or own.a > 0.0
 		data["moves"] = plain_moves
+		# Per-move colours ride beside the moves (HatsuParts' move format stays
+		# its own); "" for a move that takes the design's colour.
+		if any_tint:
+			data["move_tints"] = tints
 	return data
 
 
@@ -281,6 +302,15 @@ static func from_dict(data: Dictionary) -> HatsuDesign:
 		for m: Variant in raw_moves:
 			if m is Dictionary:
 				design.moves.append(HatsuParts.move_from_dict(m))
+	# Old saves (and other players' older builds) have no colour: AUTO, so
+	# HatsuTint derives one from the moves.
+	design.color = HatsuTint.parse(data.get("color", ""))
+	var raw_tints: Variant = data.get("move_tints", [])
+	if raw_tints is Array:
+		for i in mini((raw_tints as Array).size(), design.moves.size()):
+			var own := HatsuTint.parse((raw_tints as Array)[i])
+			if own.a > 0.0:
+				design.moves[i]["tint"] = own
 	design.sealed_at = int(data.get("sealed_at", 0))
 	var raw_broken: Variant = data.get("broken", {})
 	design.broken = (raw_broken as Dictionary).duplicate(true) if raw_broken is Dictionary else {}

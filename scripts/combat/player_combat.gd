@@ -412,8 +412,12 @@ func physics_update(delta: float) -> void:
 	guard.set_guarding(guarding and not striking, _clock)
 	guard.step(delta, _clock)
 	# Staggered or on the floor: a press waits (buffered), nothing starts.
+	# Nor in a Hatsu cast's follow-through (hatsu_recovery): the press keeps
+	# its place in the buffer and comes out as it ends, or at once if the
+	# cast reached someone (ComposedHatsu ends the recovery on a hit).
 	var started: StrikeMove = null
-	if not ((_stagger_left > 0.0 or down) and seq.current == null):
+	hatsu_recovery = maxf(0.0, hatsu_recovery - delta)
+	if not ((_stagger_left > 0.0 or down or hatsu_recovery > 0.0) and seq.current == null):
 		var air := not _player.is_on_floor() and _player.ledge.state == LedgeClimber.State.NONE
 		var dash := moves != null and moves.dash_ready() and _player.is_on_floor()
 		started = seq.step(delta, _nen.flow.ko_charge, air, dash, _pushing_forward(), _sprinting())
@@ -442,8 +446,13 @@ func physics_update(delta: float) -> void:
 ## StrikeSequencer.GRAB_CHORD) go to the sequencer.
 func _read_presses(down: bool) -> void:
 	var attack := Input.is_action_just_pressed("attack") and Time.get_ticks_msec() > _suppress_until_msec and not hands.takes_attack()
-	var heavy := Input.is_action_just_pressed("heavy_attack") or (attack and Input.is_action_pressed("guard") and not hands.holding)
 	var kick := Input.is_action_just_pressed("kick")
+	# The pad's Hatsu chord (NenController): strike and kick cast moves while
+	# the hatsu button is held, so they throw no blow.
+	if _nen.has_method(&"pad_swallows"):
+		attack = attack and not _nen.pad_swallows(&"attack")
+		kick = kick and not _nen.pad_swallows(&"kick")
+	var heavy := Input.is_action_just_pressed("heavy_attack") or (attack and Input.is_action_pressed("guard") and not hands.holding)
 	var grab := Input.is_action_just_pressed("grab") and not hands.holding
 	if down:
 		return
@@ -509,6 +518,37 @@ func can_dodge() -> bool:
 	if _landed:
 		return seq.time > m.active_end
 	return seq.time > m.recover_start + (m.recover + seq.whiff_extra) * 0.5
+
+
+# --- Hatsu in the string (agent A: ComposedHatsu casts by these rules) ----------
+
+## Where a Hatsu cast stands against the strike in progress: the strike's own
+## chain rules (StrikeSequencer). OPEN: no strike, cast now. CANCEL: the
+## strike may be cut into the cast: it landed (a hit or a block) and its
+## active frames are over (hit-confirm), or it is CHAIN_AT into its
+## recovery anyway. WAIT: still winding up or swinging; a whiff waits.
+enum HatsuWindow { OPEN, CANCEL, WAIT }
+
+## Seconds of a Hatsu cast's follow-through left: no new strike starts until
+## it ends (ComposedHatsu sets it, and clears it when the cast reaches someone).
+var hatsu_recovery := 0.0
+
+
+func hatsu_window() -> int:
+	var m := seq.current
+	if m == null:
+		return HatsuWindow.OPEN
+	if _landed and seq.time >= m.active_end:
+		return HatsuWindow.CANCEL
+	if seq.time >= m.recover_start + (m.recover + seq.whiff_extra) * StrikeSequencer.CHAIN_AT:
+		return HatsuWindow.CANCEL
+	return HatsuWindow.WAIT
+
+
+## Cuts the strike in progress for a Hatsu cast (hatsu_window() said CANCEL).
+func cancel_into_hatsu() -> void:
+	if seq.current:
+		cancel()
 
 
 ## Drops any strike in progress (ledge grab, teleport, a step, a stagger).

@@ -41,7 +41,7 @@ const CATALOG := [
 		["ken", "Ken (default: guard + Ren)"], ["in", "In (default: guard + Zetsu)"],
 		["shu", "Shu (default: guard + Ten)"],
 		["ryu_bias_up", "Ryu toward offence (guard held)"], ["ryu_bias_down", "Ryu toward defence (guard held)"]]],
-	["Hatsu", [["hatsu", "Use Hatsu"], ["nen_type_cycle", "Change type (debug)"]]],
+	["Hatsu", [["hatsu", "Use Hatsu (the last move used)"], ["nen_type_cycle", "Change type (debug)"]]],
 	["System", [["interact", "Talk / interact / pick up"], ["journal", "Training journal"], ["menu", "Pause menu"],
 		["hints_toggle", "Full control list on / off"]]],
 ]
@@ -59,6 +59,10 @@ const BINDING_HELP := {
 	"kick": "Kicks chain after strikes (roundhouse). Guard + kick: axe kick. In the air: stomp.",
 	"ryu_bias_up": "With guard held, the wheel (or d-pad up on a controller) shifts aura toward offence.",
 	"ryu_bias_down": "With guard held, the wheel (or d-pad down on a controller) shifts aura toward defence.",
+	"hatsu": "Uses the move you used last. Each move also has its own input: 1 / 2 / 3, or on a controller hold this and press strike / kick / step. With guard held, this alone steps to the next move, and a move's own input feints it (only the tell, a little aura).",
+	"hatsu_select_1": "Casts your Hatsu's first move directly: tap, or hold to charge or aim. With guard held it feints the move instead. With a classic technique it tries a type.",
+	"hatsu_select_2": "Casts your Hatsu's second move directly (on a controller: hold Hatsu, then kick).",
+	"hatsu_select_3": "Casts your Hatsu's third move directly (on a controller: hold Hatsu, then step).",
 }
 
 const PAGES := ["Layout", "Controls", "Camera", "Audio", "Display", "Interface", "Multiplayer"]
@@ -567,8 +571,10 @@ func _catalog() -> Array:
 		if group[0] == "Hatsu":
 			var entries: Array = group[1]
 			for i in NenType.LIST_ORDER.size():
-				entries.insert(entries.size() - 1, ["hatsu_select_%d" % (i + 1),
-					"Try %s" % NenType.CATEGORY_NAMES[NenType.LIST_ORDER[i]]])
+				var label := "Try %s" % NenType.CATEGORY_NAMES[NenType.LIST_ORDER[i]]
+				if i < HatsuParts.MAX_MOVES:
+					label = "Cast move %d · %s" % [i + 1, label.to_lower()]
+				entries.insert(entries.size() - 1, ["hatsu_select_%d" % (i + 1), label])
 	return catalog
 
 

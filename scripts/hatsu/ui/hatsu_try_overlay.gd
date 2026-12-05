@@ -3,7 +3,7 @@ extends CanvasLayer
 ## Trying a draft Hatsu on the dojo mat (free training): a slip of washi
 ## pinned to the top of the screen while the unsealed design is held for a
 ## moment. It names the draft, shows its moves with the one selected inked
-## in (and any lying armed), the keys to use it and to choose a move, the
+## in (and any lying armed), the keys to cast its moves (direct cast), the
 ## key back to the scroll, and an ensō that closes as the time runs out.
 ## The builder (HatsuBuilder) shows it, hears `return_requested` and puts
 ## everything back.
@@ -155,12 +155,30 @@ func _draw_panel() -> void:
 		c.draw_string(ink.bold if current else ink.serif, Vector2(r.position.x + 22, r.position.y + 19), label, HORIZONTAL_ALIGNMENT_LEFT,
 			r.size.x - 26, 15, HatsuInk.INK if current else HatsuInk.INK_SOFT)
 	# The keys.
+	# The direct-cast scheme (as control_hints.gd reads it): keys 1/2/3 cast a
+	# move at once (tap to use, hold to charge or aim), the Hatsu key uses the
+	# last one; on a pad, hold the Hatsu button with a face button to cast
+	# moves 1/2/3, tap it for the last, guard + Hatsu steps to the next move.
 	var pad := Settings.active_device == Settings.Device.CONTROLLER
-	var parts: Array[String] = ["%s  use it" % Settings.hint(&"hatsu", "V")]
-	if moves.size() > 1:
-		parts.append(("Hold %s + %s  next move" % [Settings.hint(&"guard"), Settings.hint(&"hatsu")]) if pad
-			else "%s–%s  choose a move" % [Settings.hint(&"hatsu_select_1", "1"), Settings.hint(&"hatsu_select_%d" % moves.size(), str(moves.size()))])
-	c.draw_string(ink.italic, Vector2(16, 110), "   ·   ".join(parts), HORIZONTAL_ALIGNMENT_LEFT, BASE.x - 200, 14, HatsuInk.INK_SOFT)
+	var n := clampi(moves.size(), 1, 3)
+	var parts: Array[String] = []
+	if pad:
+		if moves.size() > 1:
+			var faces: Array[String] = []
+			for i in n:
+				faces.append(Settings.hint(NenController.PAD_CAST_ACTIONS[i]))
+			parts.append("Hold %s+%s  cast" % [Settings.hint(&"hatsu"), "/".join(faces)])
+			parts.append("Tap %s  last" % Settings.hint(&"hatsu"))
+			parts.append("%s+%s  next" % [Settings.hint(&"guard"), Settings.hint(&"hatsu")])
+		else:
+			parts.append("%s  use it" % Settings.hint(&"hatsu"))
+	else:
+		var keys := Settings.hint(&"hatsu_select_1", "1") if n == 1 \
+			else "%s–%s" % [Settings.hint(&"hatsu_select_1", "1"), Settings.hint(&"hatsu_select_%d" % n, str(n))]
+		parts.append("%s  cast (hold: charge/aim)" % keys)
+		if moves.size() > 1:
+			parts.append("%s  last move" % Settings.hint(&"hatsu", "V"))
+	c.draw_string(ink.italic, Vector2(16, 110), "  ·  ".join(parts), HORIZONTAL_ALIGNMENT_LEFT, BASE.x - 200, 14, HatsuInk.INK_SOFT)
 	# Back to the scroll, and the time left as a closing ensō.
 	_back_rect = Rect2(BASE.x - 186, 92, 176, 24)
 	c.draw_string(ink.bold, Vector2(_back_rect.position.x, 110), "%s  back to the scroll" % Settings.hint(&"journal", "Tab"),

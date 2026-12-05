@@ -16,6 +16,8 @@ extends BtCarrier
 ## - Every DWELL_EVERY it is a lasting contact on the body (dwell grows), so
 ##   drains, binds and compels build while it is held.
 ## - Nothing of yours in reach: the threads lash out and fall slack.
+## - Threads, shroud and the property's detail are the ability's colour
+##   (aura_tint()); the cast flash between the raised hands is the tell.
 
 ## Seconds the threads take to reach the body and soak it.
 const LATCH_TIME := 0.32
@@ -35,7 +37,6 @@ const SNAP_AFTER := 1.2
 const DRAIN := 3.0
 const STRUGGLE_DRAIN := 4.0
 const FINGERS := ["Index", "Middle", "Ring", "Pinky"]
-const TINT := Color(0.93, 0.92, 1.0)
 
 enum Phase { IDLE, FIZZLE, LATCH, HOLD, LET_GO }
 
@@ -95,6 +96,8 @@ func _begin(_charge: float) -> void:
 	_target = _find_target()
 	_t = 0.0
 	NenSfx.play(&"puppet_cast", player, 0.0, 0.9)
+	# The tell: the colour sparks between the hands as they come up.
+	cast_flash(player.global_position + Vector3.UP * 1.3 + player.visual.global_basis.z * 0.32, 0.45)
 	if _target == null:
 		_phase = Phase.FIZZLE
 		_message = "Nothing of yours in reach: mark it or strike it first"
@@ -109,7 +112,7 @@ func _begin(_charge: float) -> void:
 	_phase = Phase.LATCH
 	_shroud_view.wrap(_target)
 	if property != &"plain":
-		_detail = HatsuProperty.make_detail(_target, property, 0.5)
+		_detail = HatsuProperty.make_detail(_target, property, 0.5, aura_tint())
 	player.take_movement(_mover)
 	_moving = true
 	NenSfx.play(&"puppet_latch", _target, 0.0, 0.85)
@@ -392,7 +395,7 @@ func _ensure_threads() -> void:
 		return
 	for i in 8:
 		var view := PuppetLineView.new()
-		view.tint = TINT
+		view.tint = aura_tint()
 		add_child(view)
 		view.set_process(false)
 		_threads.append(view)
@@ -400,7 +403,7 @@ func _ensure_threads() -> void:
 		_tip_dirs.append(Vector3.FORWARD)
 	_shroud_view = _threads[0]
 	for view in _threads:
-		HatsuProperty.dress(view.get("_line_material"), property)
+		HatsuProperty.dress(view.get("_line_material"), property, aura_tint())
 	if concealment > 0.0 or HatsuProperty.visibility(property) < 0.999:
 		on_concealment_changed()
 

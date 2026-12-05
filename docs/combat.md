@@ -141,5 +141,82 @@ Nothing lands harder than 7× base.
 ### Oboro (graduation)
 `MentorFighter` and `MentorProfile`: the mentor fights you for real at the end of the apprenticeship, in phases, with his Hatsu *Veiled Moon* (Manipulation).
 
+## The information war
+
+In the source, the best fighters win by **knowing** the opponent's ability and hiding their own. `HatsuKnowledge` (`scripts/nen/hatsu_knowledge.gd`, tested in `tests/test_hatsu_knowledge.gd`) models this for every pair of fighters, in both directions: what you know of them, and what they know of you.
+
+**What is known:** each move of an opponent's Hatsu has four facets, each from 0 to 1. At 0.5 a facet is *glimpsed* ("word?"); at 1.0 it is *known*.
+
+| Facet | Weight in the move's read |
+|---|---|
+| Carrier | 0.35 |
+| Effects | 0.3 |
+| Trigger | 0.25 |
+| Conditions | 0.1 |
+
+**How you learn:**
+
+| Source | Carrier | Effects | Trigger | Conditions |
+|---|---|---|---|---|
+| Seeing it used | 0.6 | 0.2 | 0.4 | 0 |
+| Being hit by it | 0.3 | 0.7 | 0.2 | 0 |
+| Hearing its name | 0 | 0 | 0 | 0.5 |
+| **Gyo while it's out** (per second, at full reading) | 0.9 | 0.55 | 0.8 | 0.45 |
+
+- **Gyo teaches most,** and it's the only way to learn conditions besides hearing them.
+- **Hidden moves teach nothing:** a move cast under In, or a cloaked carrier, below visibility 0.3 teaches nothing, unless Gyo pierces it. A hidden hit teaches effects at half rate.
+- **Familiarity:** fighting the same person again builds it (1 − e^(−bouts/4)), worth up to +0.15 on every read.
+
+**What knowledge changes** (kept modest: it sharpens play, it doesn't win by itself):
+
+| | Effect |
+|---|---|
+| Brace | A known move's effect is up to 20% weaker. An unknown one lands with +15% surprise |
+| Tell highlight | At a read of 0.45 or more, its windup shows a glyph in the move's colour over the target |
+| Counter window | At a read of 0.5 or more, a dodge started within 0.1 s of the hit evades it outright. A clean blow during a known tell staggers the caster ("READ") |
+| Break-out | You break out of a known bind, seal or stun up to 1.4× faster |
+| Wear | After two uses in a bout, each further use of the same move is braced a little more (up to −12%), so spamming one move stops working |
+| Traps | A setup the opponent doesn't know about lands at +15%. One they've spotted with Gyo is braced |
+| Bluffs | Fake tells lower how far the opponent believes your tells |
+
+**Where you see it:**
+- **The journal's Dossier spread** (手の内) lists everyone you've met. For each, it shows their ability with unknown parts as ink blots that fill in as you learn, and "what they know of you".
+- **In a fight,** a two-line card over the locked target (`TargetRead`) shows what you know, e.g. "Tether · pulls, binds · on press".
+
+**Persistence:** knowledge of the wanderers and partners is saved (`user://hatsu_knowledge.cfg`, at most 64 records). A returning wanderer remembers you and says so. Knowledge of other players lasts only for the session.
+
+### How opponents use it
+
+The opponent AI (`OpponentBrain`, `KnowledgeWatch`) keeps its own knowledge of *your* Hatsu and fights with it, scaled by tier:
+
+| | Novice | Steady | Adept |
+|---|---|---|---|
+| Probes before using its Hatsu (s) | 0 | 3 | 7 |
+| Hides a cast under In | never | never | 55% (if it uses In) |
+| Fake Hatsu tells | 0 | 12% | 30% |
+| Saves its best move until you commit | 0 | 30% | 85% |
+| Gyo when you go quiet | 0 | 20% | 55% |
+| Prefers moves you haven't read | 0 | 35% | 80% |
+| Counters your known moves | 15% | 60% | 100% |
+
+- **Probing:** it opens with feints until it has read you, or until you show your own Hatsu.
+- **Faking and hiding:** it fakes tells you'd recognise, and hides moves you don't know yet.
+- **Gyo:** it uses Gyo when you go quiet or it suspects In.
+- **Answering your tells:** against a known tell it responds:
+  - a Ren burst against holds up close
+  - stepping aside from ranged or area moves
+  - a guard otherwise
+
+  Unknown tells get no answer.
+- **Novices** stay honest and readable.
+- **Temperament changes the style of wanderers** (steady and adept only):
+  - calm: probes longer
+  - proud: shows off
+  - curious: uses more Gyo
+  - gruff: never feints
+  - playful: fakes and hides more
+  - weary: uses less of everything
+- **Oboro** is the most cunning of all. The first time any opponent reads you, he remarks on it.
+
 ### Shared move data
 `OpponentMoves` describes every opponent's blows as data (tell, active frames, recovery, wear, knockback), so the AI and the tests share one definition.

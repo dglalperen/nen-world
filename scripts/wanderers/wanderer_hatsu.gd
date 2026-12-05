@@ -29,6 +29,9 @@ var chant := 1.0
 var skill := 1.0
 ## Mastery of each move (by index), copied from the identity's NenProgress.
 var mastery: Array[float] = []
+## Index of the move their Hatsu was built round (WandererIdentity.signature):
+## the one a cunning wanderer saves for when you have committed.
+var signature := 0
 
 
 func configure(identity: WandererIdentity) -> void:
@@ -38,6 +41,7 @@ func configure(identity: WandererIdentity) -> void:
 	ability = identity.design.ability_name if identity.design else ""
 	ability_kanji_text = identity.ability_kanji
 	chant = identity.chant
+	signature = identity.signature
 	mastery.clear()
 	if identity.design:
 		for i in identity.design.moves.size():
@@ -70,7 +74,9 @@ func setup(partner_: Node3D, aura_: AuraState, tier: int) -> void:
 	_was_active.clear()
 	uses.clear()
 	contacts = 0
+	trap_ids.clear()
 	for i in _ids.size():
+		trap_ids.append(0)
 		_carriers.append(null)
 		_armed.append(false)
 		_held.append(false)
@@ -95,6 +101,11 @@ func move_name(id: StringName) -> String:
 
 func chant_time() -> float:
 	return chant
+
+
+## Their signature move (the one drilled longest).
+func strongest() -> StringName:
+	return _ids[signature] if signature >= 0 and signature < _ids.size() else super()
 
 
 ## How well they know move `i` (MASTERY_BASE, "as written", if unknown).
@@ -130,6 +141,8 @@ func _carrier(i: int) -> HatsuCarrier:
 	c.potency = _potencies(i).get(&"carrier", 1.0)
 	c.name = "Move%d_%s" % [i + 1, _ids[i]]
 	add_child(c)
+	if cloak > 0.0:
+		c.set_cloak(cloak)
 	c.contact.connect(_on_contact.bind(i))
 	c.finished.connect(_on_finished.bind(c, i))
 	_carriers[i] = c
@@ -225,6 +238,7 @@ func use(id: StringName) -> bool:
 	if c == null:
 		return false
 	uses[id] = int(uses.get(id, 0)) + 1
+	new_trap(i)
 	c.potency = _potencies(i).get(&"carrier", 1.0)
 	# Set off at once: the spoken name was the gathering.
 	var spent_from := _reserve()

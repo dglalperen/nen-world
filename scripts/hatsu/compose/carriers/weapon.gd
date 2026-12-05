@@ -77,6 +77,8 @@ func begin(_charge: float) -> void:
 	nen.aura.spend(SUMMON_COST * lerpf(0.8, 1.3, param(&"size")))
 	_inflow.emitting = true
 	_light.visible = true
+	# The tell: the fist flashes in the weapon's colour as aura pours into it.
+	cast_flash(_hand_world(), 0.45)
 	HatsuSfx.play(&"charge_in", player, -2.0, 1.1)
 	set_overlay(true)
 	_bind_combat(true)
@@ -197,6 +199,7 @@ func _form() -> void:
 	_weapon.shape = _shape()
 	_weapon.size_scale = lerpf(0.85, 1.2, param(&"size"))
 	_weapon.property = property
+	_weapon.tint = aura_tint()
 	_weapon.condense = 0.0
 	_weapon.grow = 0.0
 	_weapon.name = "ConjuredWeapon"
@@ -230,7 +233,7 @@ func _vanish() -> void:
 		_weapon.freeze = true
 		_weapon.collision_layer = 0
 		_weapon.collision_mask = 0
-		puff(scene_root(), _weapon.point_along(0.5), _weapon.length * 0.35, 18, 1.0, 0.6, 0.35)
+		seen_puff(scene_root(), _weapon.point_along(0.5), _weapon.length * 0.35, 18, 1.0, 0.6, 0.35, HatsuTint.haze(aura_tint()))
 		HatsuSfx.carrier(self, &"end", _weapon.point_along(0.5))
 
 
@@ -289,6 +292,8 @@ func _exit_tree() -> void:
 
 # --- Look ---------------------------------------------------------------------------
 
+## Colours (HatsuTint): the aura pouring into the fist carries the move's
+## colour, the light it throws is paler (haze).
 func _build() -> void:
 	_inflow_mat = ParticleProcessMaterial.new()
 	_inflow_mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
@@ -305,7 +310,7 @@ func _build() -> void:
 	_inflow_mat.scale_min = 0.5
 	_inflow_mat.scale_max = 1.1
 	_inflow_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.4, 1.0), Vector2(1, 0.2)])
-	_inflow_mat.color = Color(0.9, 0.95, 1.0, 0.55)
+	_inflow_mat.color = Color(aura_tint(), 0.55)
 	_inflow_mat.color_ramp = AuraVisual.fade_ramp()
 	_inflow = GPUParticles3D.new()
 	_inflow.amount = 56
@@ -319,7 +324,7 @@ func _build() -> void:
 	_inflow.top_level = true
 	add_child(_inflow)
 	_light = OmniLight3D.new()
-	_light.light_color = Color(0.9, 0.95, 1.0)
+	_light.light_color = HatsuTint.haze(aura_tint())
 	_light.omni_range = 2.0
 	_light.omni_attenuation = 1.4
 	_light.top_level = true

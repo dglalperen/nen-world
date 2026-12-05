@@ -18,6 +18,12 @@ func _technique_path() -> String:
 	return "res://scripts/nen/hatsu/manipulation.gd"
 
 
+## The tell: the colour sparks at the casting fingertips.
+func _begin(charge: float) -> void:
+	super(charge)
+	cast_flash(BtPose.hand_point(player, 1), 0.36)
+
+
 func _tick(delta: float) -> void:
 	super(delta)
 	_dress.follow(self, technique.call(&"controlled_body"))

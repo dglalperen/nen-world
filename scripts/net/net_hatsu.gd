@@ -31,8 +31,10 @@ extends RefCounted
 
 const Composed := preload("res://scripts/nen/hatsu/composed.gd")
 
-## Event kinds in HATSU events (RemotePlayer.Event.HATSU data[0]).
-const KINDS: Array[StringName] = [&"press", &"release", &"go", &"select", &"cancel"]
+## Event kinds in HATSU events (RemotePlayer.Event.HATSU data[0]). New kinds
+## go at the end only: an older peer drops an index it doesn't know
+## (RemotePlayer._fire_hatsu), so "feint" needs no protocol bump.
+const KINDS: Array[StringName] = [&"press", &"release", &"go", &"select", &"cancel", &"feint"]
 ## Steering updates per second sent while a compel holds.
 const COMPEL_HZ := 15.0
 

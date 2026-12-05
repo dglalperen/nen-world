@@ -248,6 +248,8 @@ func lines() -> Dictionary:
 		&"tier_up": ["..."],
 		&"gyo_noticed": ["You're reading me with Gyo.", "Looking, are you?"],
 		&"farewell": ["Time I moved on.", "The road's waiting."],
+		&"read_you": ["Seen that one.", "Not twice."],
+		&"remember_you": ["You again. I remember what you showed me.", "We've met. I haven't forgotten your Hatsu."],
 	}
 	match temper:
 		Temper.PROUD:
@@ -255,11 +257,13 @@ func lines() -> Dictionary:
 			out[&"yield"] = ["...Fine. You win this one.", "I yield. Don't get used to it."]
 			out[&"won"] = ["Train harder.", "Is that all?"]
 			out[&"gyo_noticed"] = ["Stare all you like.", "Reading me? Rude."]
+			out[&"read_you"] = ["Predictable.", "You'll need a new trick."]
 		Temper.PLAYFUL:
 			out[&"bow_in"] = ["Ooh, a bout! Ready?", "Let's play.", "Don't blink!"]
 			out[&"yield"] = ["Okay, okay, you win!", "Ha! I yield, I yield."]
 			out[&"hit_hard"] = ["Ow! Good one!", "Hey!"]
 			out[&"gyo_noticed"] = ["Peeking? Ha.", "Like what you see?"]
+			out[&"read_you"] = ["Ha! Knew it!", "That one again?"]
 		Temper.GRUFF:
 			out[&"bow_in"] = ["Hmph. Begin.", "Fine. One bout."]
 			out[&"yield"] = ["Enough.", "...You win."]
@@ -270,6 +274,7 @@ func lines() -> Dictionary:
 		Temper.CURIOUS:
 			out[&"bow_in"] = ["Show me how they teach here.", "Interesting. Begin."]
 			out[&"gyo_noticed"] = ["Oh, you can read aura?", "Your Gyo is on me. Good."]
+			out[&"read_you"] = ["I wrote that one down last time.", "Interesting. Same as before."]
 	return out
 
 
@@ -561,6 +566,7 @@ static func season(p: OpponentTier.Profile, id: WandererIdentity, for_level: int
 			p.flare_chance *= 0.5
 			p.kip_up = 0.0
 			p.roll_away = minf(0.8, p.roll_away + 0.3)
+	_season_cunning(p, id.temper)
 	if for_level == L.NOVICE:
 		p.hatsu_chance = 0.12
 		p.hatsu_gap = 9.0
@@ -569,6 +575,41 @@ static func season(p: OpponentTier.Profile, id: WandererIdentity, for_level: int
 	if id.design == null or id.roles.is_empty():
 		p.hatsu_chance = 0.0
 	return p
+
+
+## The information war by temperament, on top of the tier's (OpponentTier
+## .cunning; a novice stays honest whatever its temper):
+##   calm     patient: probes long, saves its best, looks often
+##   proud    shows off: casts in the open, throws its best early
+##   curious  reads: probes, looks with Gyo, learns fastest
+##   gruff    direct: no false tells, short probe
+##   playful  baits: false tells, surprises
+##   weary    economical: rarely spends AP on Gyo or probing
+static func _season_cunning(p: OpponentTier.Profile, temper_: int) -> void:
+	if p.level == L.NOVICE:
+		return
+	match temper_:
+		Temper.CALM:
+			p.probe_time += 2.0
+			p.save_best = minf(0.95, p.save_best + 0.15)
+			p.gyo_quiet = minf(0.8, p.gyo_quiet + 0.1)
+		Temper.PROUD:
+			p.cloak_chance *= 0.3
+			p.save_best *= 0.4
+			p.probe_time *= 0.5
+		Temper.CURIOUS:
+			p.probe_time += 1.5
+			p.gyo_quiet = minf(0.85, p.gyo_quiet + 0.2)
+			p.learns *= 1.2
+		Temper.GRUFF:
+			p.hatsu_feint = 0.0
+			p.probe_time *= 0.4
+		Temper.PLAYFUL:
+			p.hatsu_feint = minf(0.5, p.hatsu_feint + 0.15)
+			p.prefers_unseen = minf(1.0, p.prefers_unseen + 0.2)
+		Temper.WEARY:
+			p.gyo_quiet *= 0.5
+			p.probe_time *= 0.5
 
 
 static func _role_rank(role: StringName) -> int:

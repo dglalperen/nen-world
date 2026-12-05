@@ -19,11 +19,14 @@ enum Kind { TARGET, SURFACE, FIZZLE }
 const LIFETIME := 2.4
 const RING_TIME := 0.38
 const MARK_TIME := 1.6
+## The house white, for a burst nobody coloured (warm-up, plain aura).
 const TINT := AuraShot.TINT
 
 static var _soft_texture: GradientTexture2D
 
 var kind := Kind.TARGET
+## The colour of the ability that burst (HatsuTint): ring, mark, smoke, light.
+var tint := TINT
 var size := 1.0
 var strength := 1.0
 var _age := 0.0
@@ -36,11 +39,13 @@ var _light: OmniLight3D
 
 ## Spawns a burst at `point`; `normal` points out of the surface (back toward
 ## the shooter for a target). `size_` 0..1 is the ball's size, `strength_` its
-## remaining aura.
+## remaining aura, `tint_` the ability's colour (HatsuTint; the house white
+## if left out).
 static func spawn(parent: Node, point: Vector3, normal: Vector3, size_: float, kind_: Kind,
-		strength_: float = 1.0) -> AuraShotBurst:
+		strength_: float = 1.0, tint_: Color = TINT) -> AuraShotBurst:
 	var fx := AuraShotBurst.new()
 	fx.kind = kind_
+	fx.tint = Color(tint_.r, tint_.g, tint_.b) if tint_.a > 0.0 else TINT
 	fx.size = clampf(size_, 0.2, 1.0)
 	fx.strength = clampf(strength_, 0.1, 1.0)
 	parent.add_child(fx)
@@ -112,7 +117,8 @@ func _add_ring(s: float) -> void:
 	_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_ring_mat.albedo_color = Color(TINT.r * 1.4, TINT.g * 1.4, TINT.b * 1.5, 0.9)
+	var edge := HatsuTint.rim(tint)
+	_ring_mat.albedo_color = Color(edge.r * 1.4, edge.g * 1.4, edge.b * 1.5, 0.9)
 	_ring = MeshInstance3D.new()
 	_ring.mesh = torus
 	_ring.material_override = _ring_mat
@@ -130,7 +136,7 @@ func _add_mark(s: float) -> void:
 	_mark_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_mark_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_mark_mat.albedo_texture = _soft_texture
-	_mark_mat.albedo_color = Color(TINT.r * 1.2, TINT.g * 1.2, TINT.b * 1.3, 0.85)
+	_mark_mat.albedo_color = Color(tint.r * 1.2, tint.g * 1.2, tint.b * 1.3, 0.85)
 	var plane := PlaneMesh.new()
 	plane.size = Vector2.ONE * (0.6 + 0.9 * s)
 	_mark = MeshInstance3D.new()
@@ -143,7 +149,7 @@ func _add_mark(s: float) -> void:
 
 func _add_light(energy: float) -> void:
 	_light = OmniLight3D.new()
-	_light.light_color = TINT
+	_light.light_color = HatsuTint.haze(tint)
 	_light.omni_range = 3.5 + 2.0 * size
 	_light.light_energy = energy * strength
 	_light.set_meta("peak", energy * strength)
@@ -177,7 +183,7 @@ func _add_smoke(amount: int, lifetime: float, speed: float, spread: float, radia
 	process.scale_min = 0.7
 	process.scale_max = 1.4
 	process.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.35), Vector2(0.3, 1.0), Vector2(1, 1.6)])
-	process.color = Color(TINT, alpha)
+	process.color = Color(HatsuTint.haze(tint), alpha)
 	process.color_ramp = AuraVisual.fade_ramp()
 	process.angle_min = 0.0
 	process.angle_max = 360.0

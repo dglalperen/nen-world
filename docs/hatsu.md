@@ -155,12 +155,46 @@ The plain aura is always white smoke. **What a Hatsu makes takes its own colour*
 
 ## Using a Hatsu in a fight
 
-- **The controls:**
-  - **V** (d-pad left) uses the selected move.
-  - **1 / 2 / 3** select a move. A double tap of Hatsu, or guard + Hatsu, steps through them.
-  - Charged triggers are held; set triggers (proximity, delay) are placed.
-- **What a cast costs:** AP. A held cast also costs upkeep, and a charge costs extra (`ComposedHatsu.CHARGE_COST`).
-- **Hiding a cast:** carriers support being cloaked (`HatsuCarrier.set_cloak(amount)`), so a cast under In can be seen only through Gyo.
+Casting is one input, and a skilled user casts faster, cheaper and more hidden than a novice (`ComposedHatsu`, `tests/test_hatsu_combat.gd`).
+
+**Inputs**
+- **Keyboard:** **1 / 2 / 3** cast that move directly: a tap is a press, and holding charges, aims or holds, depending on the trigger. **V** uses the last move.
+- **Controller:** hold **d-pad left** and press **X / Y / B** for moves 1 / 2 / 3. A tap of d-pad left uses the last move, and holding it charges the last move. With a single move, d-pad left works as before.
+- **Guard + Hatsu** steps to the next move without casting.
+- **Feint:** guard + a cast input (guard + 1/2/3; pad: guard + d-pad left + X/Y/B) plays only that move's tell, for 2 AP. It baits a reader: opponents who know the tell may react, and repeated bluffs make them trust your tells less. You can't feint while a tell is still playing.
+
+**Flow**
+- **Speed:** a press-trigger move starts in the same physics tick.
+- **Buffer:** a press blocked by a swing, a stun or a carrier cooldown is held for 150 ms (up to 0.6 s while the key stays down).
+- **Chaining:**
+  - Strike → Hatsu: a landed strike cancels into the cast at the end of its active frames. A whiff waits for its recovery, by the same rules as strike chains.
+  - Hatsu → strike: after a cast, strikes wait a short follow-through (0.24 s for a novice, 0.08 s mastered). A cast that reaches a person ends the wait at once.
+- **Charging:** a tapped charge move snaps out at once with a little charge (none for a novice, 0.13 as written, 0.40 mastered). You can walk while charging, at 50–85% speed by mastery.
+- **Aim:** casts aim at the lock-on target. Without a lock they aim at the crosshair, bent toward a nearby body (5°–9°, by mastery).
+- **The tell:** every cast shows a short, readable tell (a flick of the hands, a puff in the move's colour, a whoosh) that never delays the cast. It lasts 0.32 s for a novice, 0.21 s as written and 0.10 s mastered.
+
+**Nen skill makes the Hatsu better.** Every factor is 1 for a move as written with no lean, so balance numbers are unchanged:
+
+| Skill | Effect on the Hatsu |
+|---|---|
+| Move mastery | Potency, steadiness, AP cost, charge speed and carrier tempo (see [Mastery](#mastery)), plus the tell, follow-through, aim assist, snap charge and walking speed |
+| Ryu split | Offence effects (impact, knockback, drain, stun, pull) gain up to +20% × lean × Ryu skill. Defence effects (shield, heal, bind, seal, slow) gain the other way |
+| Shu (once learned) | Conjured carriers (slab, bulwark, pillar, tether, weapon, puppet line) and their effects gain up to +20% |
+| In | A cast under In cloaks its carrier and tell by the veil's strength, so only Gyo sees it. Costs extra AP: 5 AP for a novice down to 1.5 for a master (× concealment) |
+| Gyo | Mines and proximity traps are always partly hidden (at least 0.35), and fully hidden under In. Gyo reveals them |
+| En | Other users' traps inside your En sphere are sensed and pinged, even under In |
+
+**The Hatsu bar** (`HatsuBar`, above the type panel) shows the three moves for each slot:
+- the key or pad chord
+- the name and mastery pips
+- the AP of the last use
+- its state: ready, gathering, waiting, armed, fuse, out or cooldown
+
+The last move used is lit, and a slot flashes on press. A strip above it shows a hidden cast (隠 +N AP), the Ryu lean's effect (攻 / 守), and traps sensed by En (罠).
+
+**Costs:** a cast costs AP, a held cast costs upkeep, and a charge costs extra (`ComposedHatsu.CHARGE_COST`).
+
+**Information:** opponents learn your Hatsu by watching it, being hit by it and reading it with Gyo, and you learn theirs the same way. A known move is weaker against the one who knows it, and an unknown one lands harder. See [the information war](combat.md#the-information-war).
 
 ## The builder
 

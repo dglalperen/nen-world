@@ -17,6 +17,9 @@ extends CanvasLayer
 ##
 ## - Encountered (left / right arrows): the wanderers met in the valley,
 ##   what Gyo showed of them and how the bouts went (WandererJournalPage).
+## - Dossier (after Encountered): every opponent whose Hatsu you have met
+##   and what you know of it, unknown parts as ink blots, and what they
+##   know of yours (JournalDossierPage, HatsuKnowledge).
 ##
 ## Pauses the game like the settings menu (PROCESS_MODE_ALWAYS, blurred
 ## backdrop). Created once under the root by the player's NenController.
@@ -85,6 +88,9 @@ var _hatsu_spread := false
 ## The Graduation spread is showing (round 4: GraduationJournalPage), once
 ## the capstone chapter has begun; it comes after Encountered.
 var _graduation_spread := false
+## The Dossier spread is showing, and who is chosen on it.
+var _dossier_spread := false
+var _dossier_pick := 0
 
 
 func _ready() -> void:
@@ -131,11 +137,15 @@ func _input(event: InputEvent) -> void:
 	elif _open and _encounters and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
 		_encounter_pick = maxi(0, _encounter_pick + (1 if event.is_action_pressed("ui_down") else -1))
 		get_viewport().set_input_as_handled()
+	elif _open and _dossier_spread and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
+		_dossier_pick = maxi(0, _dossier_pick + (1 if event.is_action_pressed("ui_down") else -1))
+		get_viewport().set_input_as_handled()
 
 
 ## Turns to the Encountered spread (or back to the training journal).
 func show_encounters(on: bool) -> void:
 	_encounters = on
+	_dossier_spread = false
 	_graduation_spread = false
 	_hatsu_spread = false
 	_encounter_pick = 0
@@ -145,6 +155,7 @@ func show_encounters(on: bool) -> void:
 ## Turns to the Hatsu spread (JournalHatsuPage), or back.
 func show_hatsu(on: bool) -> void:
 	_encounters = false
+	_dossier_spread = false
 	_graduation_spread = false
 	_hatsu_spread = on and JournalHatsuPage.available(_nen())
 	_ink_in = 0.0
@@ -153,24 +164,40 @@ func show_hatsu(on: bool) -> void:
 ## Turns to the Graduation spread (GraduationJournalPage), or back.
 func show_graduation(on: bool) -> void:
 	_encounters = false
+	_dossier_spread = false
 	_hatsu_spread = false
 	_graduation_spread = on and GraduationJournalPage.available(self)
 	_ink_in = 0.0
 
 
-## ← →: training, Hatsu (when there is a composed one), encountered, round.
+## Turns to the Dossier spread (JournalDossierPage), or back.
+func show_dossier(on: bool) -> void:
+	_encounters = false
+	_hatsu_spread = false
+	_graduation_spread = false
+	_dossier_spread = on
+	_dossier_pick = 0
+	_ink_in = 0.0
+
+
+## ← →: training, Hatsu (when there is a composed one), encountered, dossier, round.
 func _turn_spread(step: int) -> void:
 	var spreads: Array[StringName] = [&"training"]
 	if JournalHatsuPage.available(_nen()):
 		spreads.append(&"hatsu")
 	spreads.append(&"encountered")
+	spreads.append(&"dossier")
 	if GraduationJournalPage.available(self):
 		spreads.append(&"graduation")
 	var now := &"encountered" if _encounters else (&"hatsu" if _hatsu_spread else &"training")
+	if _dossier_spread:
+		now = &"dossier"
 	if _graduation_spread:
 		now = &"graduation"
 	var next := spreads[posmod(spreads.find(now) + step, spreads.size())]
-	if next == &"graduation":
+	if next == &"dossier":
+		show_dossier(true)
+	elif next == &"graduation":
 		show_graduation(true)
 	elif next == &"encountered":
 		show_encounters(true)
@@ -295,6 +322,12 @@ func _draw_pages() -> void:
 	var progress := nen.progress
 	if _graduation_spread:
 		GraduationJournalPage.draw(self)
+		return
+	if _dossier_spread:
+		_dossier_pick = mini(_dossier_pick, maxi(0, JournalDossierPage.subjects().size() - 1))
+		JournalDossierPage.draw(self, _dossier_pick)
+		_page.draw_string(_serif_italic, Vector2(0, BOOK_SIZE.y - 18), "%s  close" % Settings.hint(&"journal", "Tab"),
+			HORIZONTAL_ALIGNMENT_RIGHT, BOOK_SIZE.x - 36, 13, Color(INK_FAINT, 0.9))
 		return
 	if _encounters:
 		_encounter_pick = mini(_encounter_pick, maxi(0, WandererLog.shared().entries.size() - 1))

@@ -24,6 +24,13 @@ func _technique_path() -> String:
 	return "res://scripts/nen/hatsu/transmutation.gd"
 
 
+## The tell: the colour flares in both palms as they turn tacky.
+func _begin(charge: float) -> void:
+	super(charge)
+	for side in 2:
+		cast_flash(BtPose.hand_point(player, side), 0.32)
+
+
 func _on_hosted() -> void:
 	if player.combat and not _bound:
 		_bound = true

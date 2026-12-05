@@ -33,6 +33,17 @@ extends CharacterBody3D
 ## fighting; the brain turns it against you and the post-bout card says it.
 ## OpponentBarks gives her a few short lines (rarely).
 ##
+## The information war (KnowledgeWatch, HatsuKnowledge): both of you learn
+## each other's Hatsu as the bouts go (seen, felt, read with Gyo, a name
+## heard), and it is remembered between bouts and sessions. What you know of
+## her moves braces you against them, highlights their tells (TargetRead)
+## and opens a counter window: a known move's tell is broken by any clean
+## blow. What she knows of yours, she answers: she steps off a known tell,
+## breaks a known hold sooner, takes known blows braced. An adept casts
+## under In while a move matters (OpponentHatsu.cloak), probes before
+## showing her own, saves her strongest, and fakes a tell you have learnt
+## (begins the name, breaks it off at FEINT_AT, and hits the dodge).
+##
 ## Defence as a skill (GuardState, the same rules as the player's): its guard
 ## wears with every blow it blocks (less with dense Ryu forearms) and breaks
 ## when worn out, the aura bursting off the forearms; timed to land with a
@@ -134,6 +145,8 @@ var autonomous := true
 ## Her Hatsu (Raw Silk; no moves at Novice), what she notices about you, her voice.
 var hatsu: OpponentHatsu
 var notebook := OpponentNotebook.new()
+## The information war of each bout, both ways (see the class comment).
+var watch := KnowledgeWatch.new()
 var barks: OpponentBarks
 var round_left := 0.0
 var bout_time := 0.0
@@ -262,6 +275,13 @@ var _their_in := false
 var _their_gyo := false
 var _watched_hatsu: Object
 var _field_away := Vector3.ZERO
+## A false tell (the name begun and broken off) and a cast under In.
+var _hatsu_feint := false
+var _tell_reflex_in := -1.0
+## Share of a false tell spoken before it is broken off.
+const FEINT_AT := 0.55
+## Seconds the stagger lasts when a known tell is broken by a light blow.
+const READ_BREAK := 0.45
 ## Who it is, for the HUD, the card and the banners. Wanderers (Wanderer, a
 ## subclass) set their own before entering the tree; Tsumugi keeps hers.
 var display_name := NAME
@@ -316,6 +336,9 @@ func _ready() -> void:
 	barks = OpponentBarks.new()
 	barks.name = "Barks"
 	add_child(barks)
+	watch.bind(self)
+	watch.read_happened.connect(_on_read)
+	TargetRead.ensure(get_tree())
 	set_level(level)
 	aura_view = OpponentAura.new()
 	aura_view.name = "Aura"
@@ -378,6 +401,7 @@ func reset_to(at: Vector3, yaw: float) -> void:
 		hatsu.cancel()
 	_connect_opponent(false)
 	_hold_player(false)
+	watch.end()
 	if hud:
 		hud.show_bout(false)
 	opponent = null
@@ -447,6 +471,12 @@ func start_bout(who: Node3D) -> void:
 	notebook.reset()
 	notebook.she_used_in = profile.uses_in
 	barks.reset()
+	hatsu.cloak = _base_cloak()
+	_tell_reflex_in = -1.0
+	if who.is_in_group(&"player"):
+		watch.begin(who)
+		if watch.mine and watch.mine.known_any():
+			barks.say(&"remember_you", true)
 	bout_time = 0.0
 	round_left = round_seconds
 	_since_hatsu = 99.0
@@ -489,9 +519,11 @@ func end_bout(outcome: String) -> void:
 	var id := _sequence
 	_cancel_move()
 	hatsu.cancel()
+	hatsu.cloak = _base_cloak()
 	_connect_opponent(false)
 	_hold_player(false)
 	var card := make_card(outcome)
+	watch.end()
 	if outcome != "yielded":
 		phase = Phase.BOWING_OUT
 		_leave_fight_mode()
@@ -824,7 +856,12 @@ func _step_fight(delta: float) -> void:
 		_face_target_yaw(player.global_position)
 	_since_attack += delta
 	_read_opponent(player, distance, delta)
+	watch.step(delta)
 	_step_hold(delta)
+	if _tell_reflex_in >= 0.0:
+		_tell_reflex_in -= delta
+		if _tell_reflex_in < 0.0:
+			_answer_their_tell()
 	if _reflex_in >= 0.0:
 		_reflex_in -= delta
 		if _reflex_in < 0.0:
@@ -867,7 +904,7 @@ func _step_fight(delta: float) -> void:
 					barks.say(&"counter_in")
 			Action.HATSU:
 				if act == Act.NONE:
-					_start_hatsu(_plan.hatsu)
+					_start_hatsu(_plan.hatsu, _plan.feint_hatsu, _plan.cloak)
 			Action.RETREAT:
 				if _plan.reason == "out of the field":
 					barks.say(&"counter_field")
@@ -1230,7 +1267,9 @@ func _step_act(delta: float) -> void:
 			_tell_u = clampf(_act_time / maxf(_tell, 0.05), 0.0, 1.0)
 			hatsu.set_spin(_tell_u if _hatsu_id == LINE else 0.0)
 			barks.call_name(hatsu.move_name(_hatsu_id), _tell_u)
-			if _tell_u >= 1.0:
+			if _hatsu_feint and _tell_u >= FEINT_AT:
+				_break_off_feint()
+			elif _tell_u >= 1.0:
 				_hatsu_go()
 		Act.HATSU:
 			if not hatsu.is_out(_hatsu_id) or _act_time > 3.5:
@@ -1918,6 +1957,9 @@ func _cancel_move() -> void:
 	_combo.clear()
 	_rhythm.clear()
 	_combo_wait = -1.0
+	if act == Act.HATSU_TELL:
+		watch.partner_tell_ended(false, _tell_u)
+		_hatsu_feint = false
 	if act == Act.HATSU_TELL or act == Act.HATSU:
 		# The name broken off (or the line dropped): the thread falls apart.
 		if hatsu:
@@ -2121,6 +2163,7 @@ func _seen() -> OpponentBrain.Seen:
 			seen.guard_broken = true
 		var max_h: float = combat.get(&"max_health") if combat.get(&"max_health") != null else 100.0
 		seen.health = float(combat.get(&"health")) / maxf(max_h, 1.0)
+	watch.fill_seen(seen)
 	var nen: Object = player.get(&"nen")
 	if nen == null:
 		return seen
@@ -2167,6 +2210,7 @@ func _own() -> OpponentBrain.Own:
 			if hatsu.ready_to(id):
 				own.hatsu_ready.append(id)
 		own.cocoon_armed = hatsu.is_armed(COCOON)
+		watch.fill_own(own)
 		var line := hatsu.carrier(LINE) if hatsu.knows(LINE) else null
 		if line and line.has_method(&"_max_length"):
 			own.line_range = float(line.call(&"_max_length")) * 0.85
@@ -2189,11 +2233,16 @@ func use_hatsu(id: StringName, chant := -1.0) -> bool:
 	return ok
 
 
-func _start_hatsu(id: StringName) -> bool:
+func _start_hatsu(id: StringName, feint := false, cloaked := false) -> bool:
 	if hatsu == null or not hatsu.ready_to(id):
 		return false
 	_combo.clear()
 	_hatsu_id = id
+	_hatsu_feint = feint
+	# Cast under In: the gather, the thread and the carrier hidden from eyes
+	# without Gyo, as deep as its In goes (the name, if spoken, still heard).
+	hatsu.cloak = clampf(stats.in_strength_max, 0.5, 0.95) if cloaked else _base_cloak()
+	watch.partner_tell_started(id, hatsu.cloak > 0.3)
 	act = Act.HATSU_TELL
 	_act_time = 0.0
 	_tell_u = 0.0
@@ -2206,6 +2255,7 @@ func _start_hatsu(id: StringName) -> bool:
 
 
 func _hatsu_go() -> void:
+	watch.partner_tell_ended(true, 1.0)
 	hatsu.set_spin(0.0)
 	barks.call_name("", -1.0)
 	_since_hatsu = 0.0
@@ -2252,6 +2302,106 @@ func _on_silk_contact(contact: HatsuContact, index: int) -> void:
 	elif id == COCOON:
 		notebook.cocoon_hits += 1
 		barks.say(&"cocoon")
+
+
+# --- The information war (KnowledgeWatch) ------------------------------------------------
+
+## Who she is in the knowledge book (a wanderer by seed, Oboro by name).
+func knowledge_id() -> String:
+	return "tsumugi"
+
+
+func knowledge_kind() -> StringName:
+	return &"partner"
+
+
+## Her Hatsu's cloak when she isn't hiding a cast on purpose (Oboro: his phase's veil).
+func _base_cloak() -> float:
+	return 0.0
+
+
+## OpponentHatsu asks before a contact applies: the strength it lands with on
+## its target (0 = stepped clear of it), from what that target knows.
+func hatsu_factor_on(contact: HatsuContact, index: int) -> float:
+	return watch.factor_on_player(contact, index) if contact and contact.target == opponent else 1.0
+
+
+func after_hatsu_contact(contact: HatsuContact, index: int) -> void:
+	if contact and contact.target == opponent:
+		watch.after_contact_on_player(contact, index)
+
+
+## 0..1 through her Hatsu tell (-1 when not winding one up), for the aura's
+## colour and the tell glyph.
+func hatsu_tell_progress() -> float:
+	return _tell_u if act == Act.HATSU_TELL else -1.0
+
+
+## The move she is winding up ({} none).
+func telling_move() -> Dictionary:
+	return hatsu.move_of(_hatsu_id) if act == Act.HATSU_TELL and hatsu else {}
+
+
+## The false tell's moment: the name broken off, and the blow into whatever
+## the opponent did about it (a dodge, a guard raised for nothing).
+func _break_off_feint() -> void:
+	watch.partner_tell_ended(false, _tell_u)
+	_hatsu_feint = false
+	hatsu.set_spin(0.0)
+	barks.call_name("", -1.0)
+	flow.clear_ryu()
+	act = Act.NONE
+	_act_time = 0.0
+	_tell_u = 0.0
+	aim_yaw = NAN
+	_since_hatsu = maxf(0.0, _since_hatsu - 2.0)
+	if opponent and _flat_distance(opponent.global_position) < profile.reach + 1.6:
+		_start_move(Move.HEAVY if _rng.randf() < 0.5 else Move.JAB, R.TORSO, false)
+		_tell *= 0.5
+	else:
+		_think = 0.0
+
+
+## A tell of the opponent's Hatsu began (KnowledgeWatch): answer it after
+## its reaction time, if it knows the move.
+func on_their_tell(_index: int) -> void:
+	if phase != Phase.FIGHTING or not autonomous:
+		return
+	_tell_reflex_in = profile.reaction * _rng.randf_range(0.85, 1.15)
+
+
+func _answer_their_tell() -> void:
+	if act != Act.NONE and act != Act.GUARD:
+		return
+	if not NenEffects.can_act_of(self) or opponent == null:
+		return
+	var seen := _seen()
+	match brain.tell_reflex(seen, flare_ready()):
+		OpponentBrain.Reflex.SLIP:
+			act = Act.SLIP
+			_act_time = 0.0
+			_stagger_time = 0.38
+			_circle = -_circle
+			footwork.urgency = 2.0
+			Sfx.play_at(FOLEY + "scuff/tatami", global_position, &"Body", -8.0)
+		OpponentBrain.Reflex.GUARD:
+			_raise_guard(0.8)
+		OpponentBrain.Reflex.FLARE:
+			_armour_left = maxf(_armour_left, 1.2)
+			_do_flare()
+		_:
+			return
+	watch.answered += 1
+	_on_read(true)
+
+
+## Someone was read: she answered a move of yours she knew (`by_partner`),
+## or you learnt something of hers. Her bark, and Oboro's word the first time.
+func _on_read(by_partner: bool) -> void:
+	if not by_partner or phase != Phase.FIGHTING:
+		return
+	barks.say(&"read_you")
+	TargetRead.mentor_remark_once(MentorBarks.READ_REMARK)
 
 
 ## Carriers aim with her eyes: from `from` at the opponent's chest, an Adept
@@ -2431,6 +2581,7 @@ func _step_hold(delta: float) -> void:
 	if held <= 0.05:
 		_hold_time = 0.0
 		_hold_tried = false
+		watch.hold_known = 0.0
 		_struggle_w = move_toward(_struggle_w, 0.0, delta * 3.0)
 		return
 	_hold_time += delta
@@ -2440,10 +2591,14 @@ func _step_hold(delta: float) -> void:
 		_struggle_local = visual.global_basis.inverse() * pull.normalized()
 	if kind == &"compel" and _hold_time > 0.3:
 		barks.say(&"compelled")
-	if not _hold_tried and _hold_time > 0.45 and phase == Phase.FIGHTING:
+	# A hold it has read is met with the flare ready: tried sooner, surer.
+	var known := watch.hold_known if fx.source_of(kind) == opponent or kind == &"compel" else 0.0
+	if not _hold_tried and _hold_time > 0.45 / (1.0 + 0.6 * known * profile.counters_known) and phase == Phase.FIGHTING:
 		_hold_tried = true
-		if brain.break_hold(held, aura.reserve_ratio):
+		if brain.break_hold(held, aura.reserve_ratio, known):
 			_ren_break(fx, kind)
+			if known > 0.3:
+				_on_read(true)
 
 
 func _ren_break(fx: NenEffects, kind: StringName) -> void:
@@ -2511,6 +2666,11 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 		return DamageModel.Result.new() # Down: nobody hits a body on the floor here.
 	if _tech_t >= 0.0 or _tumble_finish >= 0.0:
 		return DamageModel.Result.new() # Rolling up out of a launch: untouchable.
+	# A Hatsu blow of theirs it knows is taken braced; one from a trap it
+	# never saw laid lands harder (KnowledgeWatch).
+	var known_factor := watch.factor_on_partner_strike(strike)
+	if not is_equal_approx(known_factor, 1.0):
+		strike.base_damage *= known_factor
 	var id := strike_id(strike)
 	var is_throw := id == &"throw" or (strike.kind == &"grab" and act == Act.HELD and strike.knockback.length_squared() > 1.0)
 	if strike.kind == &"grab" and not is_throw:
@@ -2560,7 +2720,18 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	if outcome == GuardState.Outcome.BREAK:
 		_guard_shattered(strike)
 		extra = "GUARD BROKEN" if extra == "" else extra
+	# The counter window: a move whose tell they know is broken by any clean
+	# blow while she winds it up (unknown, only a heavy one breaks it).
+	var read_break := act == Act.HATSU_TELL and not blocked and result.damage > 0.0 and strike.attacker == opponent \
+		and watch.active and watch.you.counter_open(hatsu.move_of(_hatsu_id))
+	if read_break and extra == "":
+		extra = "READ"
 	DamageNumber.spawn(get_tree().current_scene, strike.point, result, extra)
+	if read_break:
+		_cancel_move()
+		act = Act.STAGGER
+		_act_time = 0.0
+		_stagger_time = READ_BREAK
 	_react(strike, result)
 	# A blow that springs her Riposte doesn't floor her: she was braced for
 	# it, and the pool blooms round her feet with the striker still in it

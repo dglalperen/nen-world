@@ -35,7 +35,6 @@ const MIN_LENGTH := 1.3
 const AUTO_HOLD := 1.6
 const SLAB_SHADER := preload("res://shaders/hatsu_conjuration_slab.gdshader")
 const LINE_SHADER := preload("res://shaders/hatsu_manipulation_line.gdshader")
-const TINT := Color(0.88, 0.93, 1.0)
 
 var _state := State.IDLE
 var _t := 0.0
@@ -212,6 +211,8 @@ func _throw() -> void:
 	_links.visible = true
 	_head_node.visible = true
 	_glow.visible = true
+	# The tell: the hand flashes in the chain's colour as it is thrown.
+	cast_flash(_hand, 0.4)
 	HatsuSfx.carrier(self, &"throw")
 	player.camera_rig.add_trauma(0.08)
 	refresh_visibility()
@@ -274,7 +275,8 @@ func _latch(hit: Dictionary) -> void:
 	_anchor_offset = _anchor_node.global_transform.affine_inverse() * _head if _anchor_node else _head
 	_rest = _hand.distance_to(_head)
 	HatsuSfx.carrier(self, &"latch", _head)
-	AuraShotBurst.spawn(scene_root(), _head, _anchor_normal, 0.35, AuraShotBurst.Kind.FIZZLE, 0.5)
+	if seen():
+		AuraShotBurst.spawn(scene_root(), _head, _anchor_normal, 0.35, AuraShotBurst.Kind.FIZZLE, 0.5, aura_tint())
 	player.camera_rig.add_trauma(0.14)
 	if _anchor_target:
 		_pulse_clock = 0.0
@@ -365,7 +367,7 @@ func _yank() -> void:
 func _snap() -> void:
 	_snapped = true
 	HatsuSfx.carrier(self, &"snap", _head.lerp(_hand, 0.5))
-	puff(scene_root(), _head.lerp(_hand, 0.5), 0.3, 20, 0.8, 0.5, 0.5)
+	seen_puff(scene_root(), _head.lerp(_hand, 0.5), 0.3, 20, 0.8, 0.5, 0.5, HatsuTint.haze(aura_tint()))
 	player.camera_rig.add_trauma(0.22)
 	_go_slack(true)
 
@@ -394,15 +396,19 @@ func _hand_world() -> Vector3:
 
 # --- Look ---------------------------------------------------------------------------
 
+## Colours (HatsuTint, the move's colour): the conjured links and the bob
+## carry the colour, the soft line along the chain reads it brighter (rim),
+## the smoke it dissolves into is paler (haze).
 func _build() -> void:
+	var tint := aura_tint()
 	_material = ShaderMaterial.new()
 	_material.shader = SLAB_SHADER
 	_material.set_shader_parameter("size", Vector3.ONE * 40.0)
-	_material.set_shader_parameter("tint", TINT)
 	_material.set_shader_parameter("condense", 1.0)
 	_material.set_shader_parameter("glow", 0.95)
 	_material.set_shader_parameter("seed", randf() * 10.0)
 	dress(_material)
+	_material.set_shader_parameter("tint", tint)
 	var torus := TorusMesh.new()
 	torus.inner_radius = LINK_INNER
 	torus.outer_radius = LINK_OUTER
@@ -456,9 +462,9 @@ func _build() -> void:
 	# A soft line of aura along the chain, so it reads at a distance.
 	_glow_mat = ShaderMaterial.new()
 	_glow_mat.shader = LINE_SHADER
-	_glow_mat.set_shader_parameter("tint", TINT)
 	_glow_mat.set_shader_parameter("energy", 1.3)
 	dress(_glow_mat)
+	_glow_mat.set_shader_parameter("tint", HatsuTint.rim(tint))
 	_glow = EcRibbon.instance(self, _glow_mat)
 	_glow.visible = false
 
@@ -474,7 +480,7 @@ func _build() -> void:
 	_smoke_mat.scale_min = 0.6
 	_smoke_mat.scale_max = 1.3
 	_smoke_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.3, 1.0), Vector2(1, 1.4)])
-	_smoke_mat.color = Color(TINT, 0.35)
+	_smoke_mat.color = Color(HatsuTint.haze(tint), 0.35)
 	_smoke_mat.color_ramp = AuraVisual.fade_ramp()
 	_smoke = GPUParticles3D.new()
 	_smoke.amount = 80

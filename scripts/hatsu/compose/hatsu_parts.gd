@@ -688,6 +688,9 @@ const MASTERY_ASPECTS := {
 	&"duration": Vector2(0.8, 1.2),
 	&"cost": Vector2(1.25, 0.78),
 	&"form": Vector2(0.75, 1.3),
+	# Casting in a fight (below): how quickly a carrier's own windup runs
+	# (HatsuCarrier.tempo; a beam's wind, a field's slam, the body's gather).
+	&"tempo": Vector2(0.8, 1.35),
 }
 ## Carrier -> [tunable, what it does better]: the refinement shown at the
 ## skilled and mastered milestones ("your Rubber Snare reels faster now").
@@ -812,6 +815,122 @@ static func echo_lag(move: Dictionary) -> float:
 ## Share of the first an ECHO trigger's copy keeps: its potency and its AP.
 static func echo_fidelity(move: Dictionary) -> float:
 	return lerpf(ECHO_FIDELITY.x, ECHO_FIDELITY.y, param_value(move, KIND_TRIGGER, &"fidelity"))
+
+
+# --- Casting in a fight ------------------------------------------------------------
+# How a Hatsu is used mid-fight (ComposedHatsu, NenController): how soon it
+# forms, how plainly it shows, and what the fundamentals add. A strong Nen
+# user is not only stronger: their Hatsu forms sooner, costs less, can be
+# hidden, and draws on their Ryu and Shu. Every factor is 1 for the move as
+# written with no lean (MASTERY_BASE, bias 0), so free training's numbers,
+# other users' abilities and the duel sim stay as they were.
+
+## Seconds a cast's tell (the flick of the hands, a puff of aura on them)
+## lasts at mastery 0 and 1: a novice's is broad and slow to read as
+## anything else, a master's a blink. It never delays the cast itself.
+const CAST_TELL := Vector2(0.32, 0.1)
+## Seconds after a cast goes off before the body's own blows answer again
+## (the follow-through), at mastery 0 and 1. A cast that reaches someone
+## ends it at once: hit-confirm from a Hatsu into a strike.
+const CAST_RECOVERY := Vector2(0.24, 0.08)
+## A Hatsu input that can't start yet (mid-strike, stunned, the carrier
+## still cooling) waits this long, as StrikeSequencer.BUFFER_TIME: early
+## presses come out, mashing isn't rewarded. Held, it waits up to CAST_HOLD_WAIT.
+const CAST_BUFFER := 0.15
+const CAST_HOLD_WAIT := 0.6
+## Share a Charged move snaps out at when it is only tapped (no gather),
+## rising from 0 at mastery SNAP_FROM to SNAP_CHARGE at full mastery. A
+## novice's tap fizzles; a master's comes out at once, lighter.
+const SNAP_FROM := 0.25
+const SNAP_CHARGE := 0.4
+## Walking speed while gathering a charge, at mastery 0 and 1.
+const CHARGE_WALK := Vector2(0.5, 0.85)
+## Ryu split (AuraFlow.bias_applied, -1 defence .. +1 offence) times Ryu
+## skill: offence effects gain up to this share at a full offence lean,
+## defence effects (shields, mending, holds) at a full defence lean, and
+## the other side loses as much: the aura moved there left it elsewhere.
+const RYU_HATSU_GAIN := 0.2
+const RYU_OFFENCE: Array[StringName] = [&"impact", &"knockback", &"drain", &"stun", &"pull"]
+const RYU_DEFENCE: Array[StringName] = [&"shield", &"heal", &"bind", &"seal", &"slow"]
+## Shu (the aura extended into a made thing) strengthens conjured carriers
+## and the props threads move, up to this share at full Shu skill (nothing
+## until Shu is learned).
+const SHU_CONJURE_GAIN := 0.2
+const SHU_CARRIERS: Array[StringName] = [&"slab", &"bulwark", &"pillar", &"tether", &"weapon", &"puppet_line"]
+## In: AP a cast made under In costs on top of its own, with a novice's and
+## a master's In. Hiding a technique as it forms is harder than hiding a body.
+const IN_CAST_COST := Vector2(5.0, 1.5)
+## A trap left lying is thin aura: this concealment even without In (Gyo
+## or En finds it; under In it is hidden as deep as the In goes).
+const TRAP_CONCEALMENT := 0.35
+## Aim without a lock: casts bend toward a body within this cone (degrees)
+## of the crosshair by this share, at mastery 0 and 1.
+const AIM_ASSIST_CONE := Vector2(5.0, 9.0)
+const AIM_ASSIST_PULL := Vector2(0.4, 0.85)
+
+
+## Seconds the cast tell lasts for a user at `mastery`.
+static func cast_tell(mastery: float) -> float:
+	return lerpf(CAST_TELL.x, CAST_TELL.y, clampf(mastery, 0.0, 1.0))
+
+
+## Seconds of follow-through after a cast at `mastery` (see CAST_RECOVERY).
+static func cast_recovery(mastery: float) -> float:
+	return lerpf(CAST_RECOVERY.x, CAST_RECOVERY.y, clampf(mastery, 0.0, 1.0))
+
+
+## How fast a carrier's own windup runs at `mastery` (1 = as written).
+static func carrier_tempo(mastery: float) -> float:
+	return mastery_factor(mastery, &"tempo")
+
+
+## The charge a tapped Charged move snaps out at (0 = it fizzles).
+static func snap_charge(mastery: float) -> float:
+	var m := clampf(mastery, 0.0, 1.0)
+	if m <= SNAP_FROM:
+		return 0.0
+	return SNAP_CHARGE * (m - SNAP_FROM) / (1.0 - SNAP_FROM)
+
+
+## Walking speed factor while gathering at `mastery`.
+static func charge_walk(mastery: float) -> float:
+	return lerpf(CHARGE_WALK.x, CHARGE_WALK.y, clampf(mastery, 0.0, 1.0))
+
+
+## What the Ryu split does to effect `id`: `bias` -1..1 (AuraFlow.bias_applied),
+## `ryu_skill` 0..1. 1 for effects that are neither offence nor defence.
+static func ryu_gain(id: StringName, bias: float, ryu_skill: float) -> float:
+	var lean := clampf(bias, -1.0, 1.0) * clampf(ryu_skill, 0.0, 1.0) * RYU_HATSU_GAIN
+	if id in RYU_OFFENCE:
+		return 1.0 + lean
+	if id in RYU_DEFENCE:
+		return 1.0 - lean
+	return 1.0
+
+
+## What Shu adds to a move whose carrier is `carrier` (1 if Shu doesn't
+## reach it or isn't known: pass `shu_skill` 0 then).
+static func shu_gain(carrier: StringName, shu_skill: float) -> float:
+	if not carrier in SHU_CARRIERS:
+		return 1.0
+	return 1.0 + SHU_CONJURE_GAIN * clampf(shu_skill, 0.0, 1.0)
+
+
+## Extra AP a cast made under In costs, by In skill.
+static func in_cast_cost(in_skill: float) -> float:
+	return lerpf(IN_CAST_COST.x, IN_CAST_COST.y, clampf(in_skill, 0.0, 1.0))
+
+
+## A move whose carrier lies in wait in the world (a mine, anything set to
+## go off when someone comes close): thin to the eye, felt by En.
+static func is_trap(move: Dictionary) -> bool:
+	return reach(carrier_of(move)) == Reach.TRAP or trigger_of(move) == &"proximity"
+
+
+## Aim assist cone (degrees) and pull (0..1) at `mastery`.
+static func aim_assist(mastery: float) -> Vector2:
+	var m := clampf(mastery, 0.0, 1.0)
+	return Vector2(lerpf(AIM_ASSIST_CONE.x, AIM_ASSIST_CONE.y, m), lerpf(AIM_ASSIST_PULL.x, AIM_ASSIST_PULL.y, m))
 
 
 ## Memory capacity one move takes for a user of `nen_type`.

@@ -8,19 +8,22 @@ extends RefCounted
 ##
 ## CONTRACT (main agent). The effects agent implements it.
 ##
-## Everything stays the white smoke of aura: a property only tints it a shade
-## (tint()) and gives it its own living detail (make_detail).
+## Everything stays smoke: the ability's colour comes from HatsuTint (the
+## user's choice, else derived from the property: elastic and adhesive a
+## violet-pink gum, electric pale blue, heavy amber, mist grey-teal, barbed
+## crimson, edged steel white-cyan). A property gives its own temper to the
+## smoke (dress()) and its own living detail (make_detail).
 
-## Per property: travel speed, contact strength, visibility, tint.
+## Per property: travel speed, contact strength, visibility (colours: HatsuTint).
 const TABLE := {
-	&"plain": {"speed": 1.0, "impact": 1.0, "visibility": 1.0, "tint": Color(0.92, 0.96, 1.0)},
-	&"elastic": {"speed": 1.2, "impact": 0.95, "visibility": 1.0, "tint": Color(0.98, 0.93, 0.98)},
-	&"adhesive": {"speed": 0.88, "impact": 0.85, "visibility": 1.0, "tint": Color(1.0, 0.96, 0.86)},
-	&"edged": {"speed": 1.1, "impact": 1.3, "visibility": 1.0, "tint": Color(0.9, 0.97, 1.0)},
-	&"electric": {"speed": 1.35, "impact": 1.05, "visibility": 1.0, "tint": Color(0.82, 0.9, 1.0)},
-	&"heavy": {"speed": 0.65, "impact": 1.45, "visibility": 1.0, "tint": Color(0.84, 0.85, 0.88)},
-	&"mist": {"speed": 0.95, "impact": 0.8, "visibility": 0.28, "tint": Color(0.9, 0.94, 0.98)},
-	&"barbed": {"speed": 1.0, "impact": 1.05, "visibility": 1.0, "tint": Color(0.95, 0.94, 0.97)},
+	&"plain": {"speed": 1.0, "impact": 1.0, "visibility": 1.0},
+	&"elastic": {"speed": 1.2, "impact": 0.95, "visibility": 1.0},
+	&"adhesive": {"speed": 0.88, "impact": 0.85, "visibility": 1.0},
+	&"edged": {"speed": 1.1, "impact": 1.3, "visibility": 1.0},
+	&"electric": {"speed": 1.35, "impact": 1.05, "visibility": 1.0},
+	&"heavy": {"speed": 0.65, "impact": 1.45, "visibility": 1.0},
+	&"mist": {"speed": 0.95, "impact": 0.8, "visibility": 0.28},
+	&"barbed": {"speed": 1.0, "impact": 1.05, "visibility": 1.0},
 }
 
 ## Electric: chance per contact (at potency 1) to jolt the target still.
@@ -73,22 +76,28 @@ static func visibility(property: StringName) -> float:
 	return _row(property).visibility
 
 
-## The aura's shade with this property (white smoke, barely tinted).
+## The property's default colour (HatsuTint.default_for, no type lean).
+## Prefer HatsuTint.of(carrier / design / contact): those honour the user's
+## chosen colour. Plain: the house white.
 static func tint(property: StringName) -> Color:
-	return _row(property).tint
+	return HatsuTint.default_for(-1, property)
 
 
-## Styles a carrier's visuals: tints/animates `material` (a ShaderMaterial
-## or StandardMaterial3D on the carrier's aura geometry) for the property
-## while keeping the white-smoke aura look. Call once after building it.
+## Styles a carrier's visuals: colours/animates `material` (a ShaderMaterial
+## or StandardMaterial3D on the carrier's aura geometry) for the ability's
+## `color` (HatsuTint; AUTO: the property's default) and the property's
+## temper. Call once after building it.
 ## ShaderMaterials: any of the uniforms tint / aura_color / color take the
-## tint, energy / opacity / alpha are scaled by visibility, noise speeds
-## (rise_speed / scroll / flow_speed) follow the property's temper.
-static func dress(material: Material, property: StringName) -> void:
+## colour at the brightness the material's author gave it (HatsuTint.recolor),
+## opacity / alpha / strength are scaled by visibility (mist), noise speeds
+## (rise_speed / scroll / flow_speed) follow the property's temper. Safe to
+## call twice for the colour (recolor keeps brightness), but tempo and
+## visibility multiply: call once per material.
+static func dress(material: Material, property: StringName, color := HatsuTint.AUTO) -> void:
 	if material == null:
 		return
 	var row := _row(property)
-	var shade: Color = row.tint
+	var shade: Color = color if color.a > 0.0 else tint(property)
 	var seen: float = row.visibility
 	var tempo := 1.0
 	match property:
@@ -109,7 +118,7 @@ static func dress(material: Material, property: StringName) -> void:
 			if names.has(key):
 				var current: Variant = m.get_shader_parameter(key)
 				var base := current as Color if current is Color else (Color(current.x, current.y, current.z) if current is Vector3 else NenFx.AURA_WHITE)
-				var c := Color(base.r * shade.r / 0.92, base.g * shade.g / 0.96, base.b * shade.b, base.a)
+				var c := HatsuTint.recolor(base, shade)
 				m.set_shader_parameter(key, c if names[key].type == TYPE_COLOR else Vector3(c.r, c.g, c.b))
 		for key: StringName in [&"opacity", &"alpha", &"strength"]:
 			if names.has(key) and seen < 1.0:
@@ -125,21 +134,24 @@ static func dress(material: Material, property: StringName) -> void:
 	elif material is BaseMaterial3D:
 		var m := material as BaseMaterial3D
 		var c := m.albedo_color
-		m.albedo_color = Color(c.r * shade.r / 0.92, c.g * shade.g / 0.96, c.b * shade.b, c.a * seen)
+		var rc := HatsuTint.recolor(c, shade)
+		m.albedo_color = Color(rc.r, rc.g, rc.b, c.a * seen)
 		if seen < 1.0 and m.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		if m.emission_enabled:
-			m.emission = Color(m.emission.r * shade.r, m.emission.g * shade.g, m.emission.b * shade.b)
+			m.emission = HatsuTint.recolor(m.emission, shade)
 
 
 ## Adds a node to `parent` with the property's living detail (electric
-## arcs, edged glints, adhesive strands...) sized `radius`; null for plain.
+## arcs, edged glints, adhesive strands...) sized `radius`, in `color`
+## (AUTO: the property's default); null for plain.
 ## Set the returned node's `strength` (0..1) to fade it with the carrier.
-static func make_detail(parent: Node3D, property: StringName, radius: float) -> Node3D:
+static func make_detail(parent: Node3D, property: StringName, radius: float, color := HatsuTint.AUTO) -> Node3D:
 	if parent == null or property == &"plain" or not TABLE.has(property):
 		return null
 	var detail := HatsuPropertyDetail.new()
 	detail.property = property
+	detail.tint = color
 	detail.radius = maxf(radius, 0.02)
 	parent.add_child(detail)
 	detail.name = "PropertyDetail"
@@ -171,7 +183,7 @@ static func apply_contact(contact: HatsuContact, potency: float) -> void:
 
 static func _touch(contact: HatsuContact, property: StringName, fx: NenEffects, p: float) -> void:
 	var target := contact.target
-	var shade := tint(property)
+	var shade := HatsuTint.of_contact(contact)
 	match property:
 		&"electric":
 			NenEffectBurst.spawn(target, &"jolt", contact.point, shade, 0.8 + 0.4 * p)

@@ -16,6 +16,8 @@ const SHADER := preload("res://shaders/hatsu_conjuration_slab.gdshader")
 var shape := Shape.BLADE
 ## Overall size (length scale).
 var size_scale := 1.0
+## The weapon's colour (HatsuTint): set by the weapon carrier before it is
+## added (its aura_tint()); every part condenses in it.
 var tint := Color(0.88, 0.93, 1.0)
 var property: StringName = &"plain"
 ## 0..1 how solid it is (drives every part's material).
@@ -90,8 +92,8 @@ func _build() -> void:
 	angular_damp = 0.8
 	if property != &"plain":
 		for m in _materials:
-			HatsuProperty.dress(m, property)
-		HatsuProperty.make_detail(_form, property, length * 0.4)
+			HatsuProperty.dress(m, property, tint)
+		HatsuProperty.make_detail(_form, property, length * 0.4, tint)
 	_apply_grow()
 
 

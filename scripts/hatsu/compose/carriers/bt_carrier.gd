@@ -165,6 +165,7 @@ func touch(target: Node3D, point: Vector3, normal: Vector3, direction: Vector3, 
 	c.potency = potency
 	c.collider = collider
 	c.shape = shape
+	dress_contact(c)
 	contact.emit(c)
 	return c
 

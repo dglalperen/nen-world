@@ -94,6 +94,17 @@ var last_contact_target: Node3D
 var last_contact_msec := -100000
 ## Draw the filament between the hands while the name is said (her silk).
 var draw_thread := true
+## 0..1 how hidden by In its carriers are (a cast under In, SparringPartner
+## sets it per cast; OboroHatsu per phase). Gyo reads through it as through
+## the player's In (HatsuCarrier.concealment).
+var cloak := 0.0:
+	set(value):
+		cloak = clampf(value, 0.0, 1.0)
+		_apply_cloak()
+## A trap id per move (a Riposte armed, a mine laid): fresh for every laying,
+## so KnowledgeWatch can tell whether the opponent knows *this* one is there.
+var trap_ids: Array[int] = []
+var _trap_seq := 0
 
 var _ids: Array[StringName] = []
 var _carriers: Array = []
@@ -177,7 +188,9 @@ func setup(partner_: Node3D, aura_: AuraState, tier: int) -> void:
 	_was_active.clear()
 	uses.clear()
 	contacts = 0
+	trap_ids.clear()
 	for i in _ids.size():
+		trap_ids.append(0)
 		_carriers.append(null)
 		_armed.append(false)
 		_held.append(false)
@@ -248,6 +261,8 @@ func _carrier(i: int) -> HatsuCarrier:
 	c.potency = _potencies(i).get(&"carrier", 1.0)
 	c.name = "Silk%d_%s" % [i + 1, _ids[i]]
 	add_child(c)
+	if cloak > 0.0:
+		c.set_cloak(cloak)
 	c.contact.connect(_on_contact.bind(i))
 	c.finished.connect(_on_finished.bind(c, i))
 	_carriers[i] = c
@@ -306,6 +321,7 @@ func use(id: StringName) -> bool:
 	if c == null:
 		return false
 	uses[id] = int(uses.get(id, 0)) + 1
+	new_trap(i)
 	match HatsuParts.trigger_of(design.moves[i]):
 		&"on_hit", &"after_strike":
 			_armed[i] = true
@@ -444,6 +460,67 @@ func cooldown_left(id: StringName) -> float:
 	return _cooldown[i] if i >= 0 else INF
 
 
+# --- What the opponent can know (KnowledgeWatch) ------------------------------------
+
+## True if the move's name is said aloud in its tell (a Spoken Name: Tsumugi,
+## the wanderers). In hides aura, not a voice, so a cloaked cast still gives
+## its name away. Oboro's tell is silent (OboroHatsu).
+func voiced() -> bool:
+	return true
+
+
+## The move it trusts most (saved for when the opponent has committed):
+## Tsumugi's line, a wanderer's signature, Oboro's lantern.
+func strongest() -> StringName:
+	return _ids[0] if not _ids.is_empty() else &""
+
+
+## True if move `i` is a setup left lying: a Riposte armed under the skin, a
+## mine, anything set off by nearness or a fuse.
+func is_trap(i: int) -> bool:
+	if design == null or i < 0 or i >= design.moves.size():
+		return false
+	var move: Dictionary = design.moves[i]
+	var trigger := HatsuParts.trigger_of(move)
+	return trigger in [&"on_hit", &"after_strike", &"proximity", &"delay"] \
+		or HatsuParts.reach(HatsuParts.carrier_of(move)) == HatsuParts.Reach.TRAP
+
+
+## A fresh trap id for move `i` (every laying is a new trap to know about).
+func new_trap(i: int) -> int:
+	if i < 0 or i >= trap_ids.size() or not is_trap(i):
+		return 0
+	_trap_seq += 1
+	trap_ids[i] = (get_instance_id() % 100000) * 1000 + _trap_seq
+	return trap_ids[i]
+
+
+## Move `i` lies in wait right now (armed, or its trap carrier still out).
+func trap_live(i: int) -> bool:
+	if not is_trap(i):
+		return false
+	if i < _armed.size() and _armed[i]:
+		return true
+	var c := carrier_of_index(i)
+	return c != null and c.is_active()
+
+
+## 0..1 how much of a cloaked cast the local player sees (1 uncloaked; the
+## partner's gyo_seen is the player's Gyo reading of it).
+func shown_through_cloak() -> float:
+	if cloak <= 0.0:
+		return 1.0
+	var gyo: Variant = partner.get(&"gyo_seen") if partner else null
+	return InVeil.visibility(cloak, float(gyo) if gyo != null else 0.0)
+
+
+func _apply_cloak() -> void:
+	for i in _carriers.size():
+		var c := carrier_of_index(i)
+		if c:
+			c.set_cloak(cloak)
+
+
 # --- Contacts -----------------------------------------------------------------
 
 ## How much of her silk `target` shrugs off: a guard turned to it (Ryu on
@@ -476,6 +553,15 @@ func _on_contact(contact: HatsuContact, i: int) -> void:
 	if contact.move.is_empty():
 		contact.move = design.moves[i]
 	var potencies := _potencies(i)
+	# What the one it reaches knows of this move (KnowledgeWatch): a known
+	# move is braced against or stepped clear of; an unknown trap lands harder.
+	if partner and contact.target != partner and partner.has_method(&"hatsu_factor_on"):
+		var known := float(partner.call(&"hatsu_factor_on", contact, i))
+		if known <= 0.0:
+			if contact.first and _held[i]:
+				let_go(_ids[i])
+			return
+		contact.strength = clampf(contact.strength * known, 0.0, 1.5)
 	if contact.target != partner and partner:
 		var resist := resistance(contact.target, partner.global_position)
 		contact.strength = clampf(contact.strength * resist, 0.0, 1.5)
@@ -487,6 +573,8 @@ func _on_contact(contact: HatsuContact, i: int) -> void:
 	if HatsuParts.property_of(contact.move) != &"plain":
 		HatsuProperty.apply_contact(contact, potencies.get(&"property", 1.0))
 	contacts += 1
+	if partner and contact.target != partner and partner.has_method(&"after_hatsu_contact"):
+		partner.call(&"after_hatsu_contact", contact, i)
 	contact_made.emit(contact, i)
 
 
@@ -517,9 +605,12 @@ func _build_look() -> void:
 	_thread_mat = StandardMaterial3D.new()
 	_thread_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_thread_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_thread_mat.albedo_color = Color(1.0, 0.98, 0.9, 0.85)
+	# The filament in the Hatsu's own colour (HatsuTint; Raw Silk's adhesive
+	# reads as a pale gum), hot near-white at the core.
+	var tint := HatsuTint.of_design(design) if design else NenFx.AURA_WHITE
+	_thread_mat.albedo_color = Color(HatsuTint.core(tint), 0.85)
 	_thread_mat.emission_enabled = true
-	_thread_mat.emission = Color(1.0, 0.97, 0.88)
+	_thread_mat.emission = HatsuTint.rim(tint)
 	_thread_mat.emission_energy_multiplier = 2.2
 	_thread_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var mesh := CylinderMesh.new()
@@ -560,7 +651,7 @@ func _build_look() -> void:
 		w.damping_max = 1.4
 		w.scale_amount_min = 0.5
 		w.scale_amount_max = 1.0
-		w.color = Color(1.0, 0.97, 0.9, 0.5)
+		w.color = Color(HatsuTint.haze(tint), 0.5)
 		w.color_ramp = ramp
 		w.mesh = _wisp_quad(0.07)
 		w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -600,8 +691,12 @@ func _step_look(delta: float) -> void:
 	var armed := false
 	for a in _armed:
 		armed = armed or a
+	# Under In the gather and the wisps are cloaked like the carriers: only
+	# the player's Gyo (the partner's gyo_seen) shows them.
+	var shown := shown_through_cloak()
 	if partner: # The silk drawn off her wrist while she speaks the name; Cocoon lying in wait.
-		NenFx.hatsu(&"gather", [self, partner, _spin if _spin > 0.01 else -1.0, armed, &"adhesive"])
+		var open := shown >= HatsuKnowledge.HIDDEN_BELOW
+		NenFx.hatsu(&"gather", [self, partner, _spin if _spin > 0.01 and open else -1.0, armed and open, &"adhesive"])
 	_armed_glow = move_toward(_armed_glow, 1.0 if armed else 0.0, delta * 3.0)
 	var spinning := _spin > 0.01
 	var any := spinning or _armed_glow > 0.01
@@ -617,8 +712,8 @@ func _step_look(delta: float) -> void:
 	var hands := _hands()
 	for side in 2:
 		_wisps[side].global_position = hands[side]
-		_wisps[side].color.a = 0.5 * clampf(0.35 + 0.65 * maxf(_spin, _armed_glow), 0.0, 1.0)
-	_thread.visible = spinning and draw_thread
+		_wisps[side].color.a = 0.5 * clampf(0.35 + 0.65 * maxf(_spin, _armed_glow), 0.0, 1.0) * shown
+	_thread.visible = spinning and draw_thread and shown >= 0.5
 	if not _thread.visible:
 		return
 	# Drawn from the right wrist toward the left hand, lengthening with the name.

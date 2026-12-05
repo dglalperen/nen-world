@@ -17,6 +17,12 @@ func _technique_path() -> String:
 	return "res://scripts/nen/hatsu/manipulation.gd"
 
 
+## The tell: the colour sparks at the casting fingertips.
+func _begin(charge: float) -> void:
+	super(charge)
+	cast_flash(BtPose.hand_point(player, 1), 0.36)
+
+
 ## Latched (a Riposte, lying in wait): held until the object is soaked and
 ## takes its order (or nothing could be taken).
 func _latch_time() -> float:

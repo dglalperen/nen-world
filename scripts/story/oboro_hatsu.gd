@@ -42,11 +42,12 @@ const OBORO_REASON := "Oboro's teacher made them find the moon on hazy nights. W
 ## The breath of the tell (s).
 const TELL := 0.55
 
-## 0..1 how hidden by In the carriers are (MentorFighter sets it per phase).
+## 0..1 how hidden by In the carriers are (MentorFighter sets it per phase);
+## the base class's `cloak` carries it to the carriers and the tell.
 var hide := 0.0:
 	set(value):
 		hide = clampf(value, 0.0, 1.0)
-		_conceal_all()
+		cloak = hide
 
 
 static func oboro_design() -> HatsuDesign:
@@ -87,25 +88,19 @@ func setup(partner_: Node3D, aura_: AuraState, tier: int) -> void:
 
 ## The move's name, as a caption over Oboro while it is used, unless In hides it.
 func move_name(id: StringName) -> String:
-	return "" if hide > 0.3 else super(id)
+	return "" if cloak > 0.3 else super(id)
+
+
+## Two fingers to the lips: no name is spoken, so In hides the whole tell.
+func voiced() -> bool:
+	return false
+
+
+## The lantern: the bright thing that holds your eye while the rest arrives.
+func strongest() -> StringName:
+	return LANTERN
 
 
 ## A thrown move (the well) aims at the ground by the opponent's feet.
 func is_thrown(id: StringName) -> bool:
 	return id == WELL
-
-
-func _carrier(i: int) -> HatsuCarrier:
-	var c := super(i)
-	if c and not is_equal_approx(c.concealment, hide):
-		c.concealment = hide
-		c.on_concealment_changed()
-	return c
-
-
-func _conceal_all() -> void:
-	for i in _carriers.size():
-		var c := carrier_of_index(i)
-		if c and not is_equal_approx(c.concealment, hide):
-			c.concealment = hide
-			c.on_concealment_changed()

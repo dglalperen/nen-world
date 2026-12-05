@@ -39,6 +39,8 @@ var start_offset := Vector3.ZERO
 var lifetime := 8.0
 ## Seconds from smoke to solid (a Rising Pillar erupts much faster).
 var condense_time := CONDENSE_TIME
+## The slab's colour (HatsuTint), set by its ConjurationShaper before it is
+## added: the body and its haze carry it, the smoke off it is paler (haze).
 var tint := Color(0.88, 0.93, 1.0)
 ## Composed: the aura's property (HatsuParts.PROPERTIES) dresses its look.
 var property: StringName = &"plain"
@@ -147,7 +149,7 @@ func _build() -> void:
 	_material.set_shader_parameter("condense", 0.0)
 	_material.set_shader_parameter("seed", randf() * 10.0)
 	if property != &"plain":
-		HatsuProperty.dress(_material, property)
+		HatsuProperty.dress(_material, property, tint)
 	var mesh := BoxMesh.new()
 	mesh.size = size
 	var view := MeshInstance3D.new()
@@ -216,7 +218,7 @@ func _build() -> void:
 	smoke.scale_min = 0.8
 	smoke.scale_max = 1.8
 	smoke.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.5), Vector2(0.3, 1.0), Vector2(1, 1.6)])
-	smoke.color = Color(tint, 0.4)
+	smoke.color = Color(HatsuTint.haze(tint), 0.4)
 	smoke.color_ramp = AuraVisual.fade_ramp()
 	smoke.turbulence_enabled = true
 	smoke.turbulence_noise_strength = 1.6
@@ -248,7 +250,7 @@ func _build() -> void:
 	wisps.scale_min = 0.6
 	wisps.scale_max = 1.2
 	wisps.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.4, 1.0), Vector2(1, 1.3)])
-	wisps.color = Color(tint, 0.18)
+	wisps.color = Color(HatsuTint.haze(tint), 0.18)
 	wisps.color_ramp = AuraVisual.fade_ramp()
 	wisps.turbulence_enabled = true
 	wisps.turbulence_noise_strength = 1.0
@@ -267,4 +269,4 @@ func _build() -> void:
 	_wisps.position = Vector3(0, half.y, 0)
 	add_child(_wisps)
 	if property != &"plain":
-		HatsuProperty.make_detail(self, property, size.length() * 0.5)
+		HatsuProperty.make_detail(self, property, size.length() * 0.5, tint)

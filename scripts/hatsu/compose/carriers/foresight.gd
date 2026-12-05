@@ -40,6 +40,8 @@ func _begin(charge: float) -> void:
 	_next = 0.0
 	_count = 0
 	super(charge)
+	# The tell: a flare of the colour at the eyes as the world slows.
+	cast_flash(player.global_position + Vector3.UP * 1.62, 0.4)
 
 
 func _tick(delta: float) -> void:

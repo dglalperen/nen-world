@@ -41,7 +41,7 @@ for t in tests/test_*.gd; do godot --headless --path . -s "$t" >/dev/null 2>&1 |
 |---|---|
 | Nen | `test_aura_state`, `test_aura_flow`, `test_ryu_bias`, `test_ken_in_shu`, `test_nen_type`, `test_nen_progress`, `test_aura_fade` |
 | Combat | `test_combat`, `test_combat_depth`, `test_damage_balance`, `test_guard_state`, `test_moveset`, `test_animation` |
-| Hatsu | `test_hatsu_body`, `test_hatsu_compose`, `test_hatsu_design`, `test_hatsu_effects`, `test_hatsu_round3`, `test_hatsu_tint`, `test_builder_draft` |
+| Hatsu | `test_hatsu_body`, `test_hatsu_compose`, `test_hatsu_design`, `test_hatsu_effects`, `test_hatsu_round3`, `test_hatsu_tint`, `test_hatsu_combat`, `test_hatsu_knowledge`, `test_builder_draft` |
 | Opponents | `test_opponent`, `test_opponent_live`, `test_wanderers` |
 | Net | `test_net`, `test_net_sync`, `test_net_session` |
 | Story and world | `test_story_capstone`, `test_world_time` |

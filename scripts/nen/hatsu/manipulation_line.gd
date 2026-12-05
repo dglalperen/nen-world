@@ -7,6 +7,12 @@ extends Node3D
 ## pointing fingers, bows behind the object as it moves (the aura lags a
 ## little) and quivers with a slow wave. It grows from the hand to the object
 ## as the charge starts, and snaps back to the hand when let go.
+##
+## Colour (HatsuTint): under a technique (the classic Puppet Line and
+## Sentinel, or a form hosted by a carrier) the technique's colour wins and is
+## re-read at every new wrap, so a design edit shows on the next use; under a
+## carrier (the Puppet carrier's threads) `tint` is what the carrier set,
+## AUTO resolving from it.
 
 const LINE_SHADER := preload("res://shaders/hatsu_manipulation_line.gdshader")
 const SHROUD_SHADER := preload("res://shaders/hatsu_manipulation_shroud.gdshader")
@@ -16,7 +22,7 @@ const WIDTH := 0.03
 ## How far (m) the shroud stands off the object's surface.
 const SHROUD_PUSH := 0.035
 
-var tint := Color(0.93, 0.92, 1.0)
+var tint := HatsuTint.AUTO
 ## Hand end, object end and the direction the fingers point (world).
 var hand := Vector3.ZERO
 var target := Vector3.ZERO
@@ -40,6 +46,9 @@ var _shroud_strength := 0.0
 func _ready() -> void:
 	top_level = true
 	global_transform = Transform3D.IDENTITY
+	if tint.a <= 0.0 or get_parent() is HatsuTechnique:
+		tint = _owner_tint()
+	tint = Color(tint, 1.0)
 	_line_material = ShaderMaterial.new()
 	_line_material.shader = LINE_SHADER
 	_line_material.set_shader_parameter("tint", tint)
@@ -55,9 +64,27 @@ func _ready() -> void:
 	add_child(view)
 
 
+## The colour of the technique or carrier this hangs under.
+func _owner_tint() -> Color:
+	var owner_node := get_parent()
+	return Color(HatsuTint.of(owner_node), 1.0) if owner_node else NenFx.AURA_WHITE
+
+
+## Re-colours the line and the shroud.
+func set_tint(c: Color) -> void:
+	tint = Color(c, 1.0)
+	if _line_material:
+		_line_material.set_shader_parameter("tint", tint)
+		_shroud_material.set_shader_parameter("tint", tint)
+
+
 ## Wraps `body`'s meshes in the shroud (call once per new target).
 func wrap(body: Node3D) -> void:
 	unwrap()
+	if get_parent() is HatsuTechnique:
+		var c := _owner_tint()
+		if not c.is_equal_approx(tint):
+			set_tint(c)
 	for node in body.find_children("*", "MeshInstance3D", true, false):
 		var source := node as MeshInstance3D
 		if source.mesh == null:

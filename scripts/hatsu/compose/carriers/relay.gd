@@ -35,6 +35,8 @@ var _cooldown := 0.0
 var _used := false
 var _done := false
 var _thrust := -1.0
+## The palm's thrust (0.45 s as written) at this use's tempo (windup()).
+var _thrust_dur := 0.45
 var _mesh := ImmediateMesh.new()
 var _material: ShaderMaterial
 var _view: MeshInstance3D
@@ -52,7 +54,8 @@ static func part_params() -> Array[Dictionary]:
 func _ready() -> void:
 	if player and player.get(&"animator") != null:
 		_hands = EmissionHands.new(player)
-	_material = NenFx.material(&"strand", HatsuProperty.tint(property), {&"energy": 2.6, &"core_width": 0.28, &"smoke": 0.3})
+	# The spark's thread in the move's colour (HatsuTint).
+	_material = NenFx.material(&"strand", aura_tint(), {&"energy": 2.6, &"core_width": 0.28, &"smoke": 0.3})
 	dress(_material)
 	_view = NenFx.ribbon_view(self, _mesh)
 
@@ -106,6 +109,12 @@ func begin(_charge: float) -> void:
 	_send()
 
 
+## Seconds left before sparks can be sent again (the input buffer holds a
+## press through it).
+func ready_in() -> float:
+	return _cooldown
+
+
 func release() -> void:
 	pass
 
@@ -117,7 +126,7 @@ func _send() -> void:
 	var from := _palm()
 	if targets.is_empty():
 		# Nothing marked in reach: a flicker in the palm and it is gone.
-		puff(scene_root(), from, 0.12, 6, 0.6, 0.4, 0.3)
+		seen_puff(scene_root(), from, 0.12, 6, 0.6, 0.4, 0.3, HatsuTint.haze(aura_tint()))
 		HatsuSfx.carrier(self, &"fizzle")
 		nen.aura.spend(minf(SEND_COST * 0.25, nen.aura.reserve))
 		return
@@ -127,13 +136,16 @@ func _send() -> void:
 		var to := NenTarget.center(target)
 		_sparks.append({"target": target, "from": from, "time": 0.0, "travel": maxf(from.distance_to(to) / speed(), 0.08),
 			"done": false, "burst_age": -1.0, "centre": to, "radius": burst_radius()})
-		_heads.append(NenFx.glow(self, HatsuProperty.tint(property), 0.22, 3.0))
+		_heads.append(NenFx.glow(self, HatsuTint.core(aura_tint()), 0.22, 3.0))
 		_heads.back().top_level = true
 	_thrust = 0.0
+	_thrust_dur = windup(0.45)
 	if _hands:
 		_hands.set_overlay(true)
 		face(targets[0].global_position - player.global_position)
-	puff(scene_root(), from, 0.1, 8, 0.5, 0.6, 0.35)
+	seen_puff(scene_root(), from, 0.1, 8, 0.5, 0.6, 0.35, HatsuTint.haze(aura_tint()))
+	# The tell: the palm flashes in the spark's colour as it is sent.
+	cast_flash(from, 0.35)
 	HatsuSfx.carrier(self, &"form", null, 1.0, 1.0 + 0.04 * (targets.size() - 1))
 	refresh_visibility()
 
@@ -148,12 +160,12 @@ func tick(delta: float) -> void:
 	_cooldown = maxf(0.0, _cooldown - delta)
 	if _thrust >= 0.0:
 		_thrust += delta
-		if _thrust > 0.45:
+		if _thrust > _thrust_dur:
 			_thrust = -1.0
 	if _hands:
 		_hands.gathering = false
 		_hands.charge = 0.6
-		_hands.thrust_u = clampf(_thrust / 0.3, 0.0, 1.0) if _thrust >= 0.0 else -1.0
+		_hands.thrust_u = clampf(_thrust / (_thrust_dur * 0.667), 0.0, 1.0) if _thrust >= 0.0 else -1.0
 		if _thrust < 0.0 and _hands.overlay_on and _hands.at_rest():
 			_hands.set_overlay(false)
 	for i in _sparks.size():
@@ -205,7 +217,7 @@ func _burst(spark: Dictionary) -> void:
 	var centre: Vector3 = spark.centre
 	var r: float = spark.radius
 	var root := scene_root()
-	puff(root, centre, r * 0.35, 18, 0.9, 0.5, 0.42)
+	seen_puff(root, centre, r * 0.35, 18, 0.9, 0.5, 0.42, HatsuTint.haze(aura_tint()))
 	HatsuSfx.carrier(self, &"contact", centre)
 	var marked: Node3D = spark.target if is_instance_valid(spark.target) else null
 	var sphere := SphereShape3D.new()

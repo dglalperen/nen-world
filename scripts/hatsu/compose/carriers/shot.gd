@@ -40,6 +40,8 @@ var _cooldown := 0.0
 var _shot: AuraShot
 var _shots: Array[AuraShot] = []
 var _thrust_time := 0.0
+## THRUST_TIME at this throw's tempo (windup()).
+var _thrust_dur := THRUST_TIME
 var _aim_yaw := NAN
 var _held_frames := 0
 var _amount := 1.0
@@ -76,12 +78,19 @@ func begin(charge: float) -> void:
 	_amount = clampf(charge, 0.0, 1.0)
 	_held_frames = 0
 	_shot = AuraShot.create(scene_root(), player, _power())
+	_shot.tint = aura_tint()
 	_shot.hold_at(_hands.palm_point(AuraShotModel.radius(_charge)), _charge)
 	_shot.dress(property)
 	if concealment > 0.0 or visibility() < 0.999:
 		refresh_visibility()
 	_sync_hands()
 	_hands.set_overlay(true)
+
+
+## Seconds left of the cooldown between balls (the input buffer holds a
+## press through it).
+func ready_in() -> float:
+	return _cooldown
 
 
 ## Override: a press while something of this carrier is out (a mine sets off).
@@ -93,7 +102,8 @@ func hold(delta: float) -> void:
 	if _state != State.GATHERING:
 		return
 	_held_frames += 1
-	var rate := AuraShotModel.charge_rate(_power()) * lerpf(0.7, 1.4, param(&"gather"))
+	# A master's ball fills sooner (windup at this use's tempo).
+	var rate := AuraShotModel.charge_rate(_power()) * lerpf(0.7, 1.4, param(&"gather")) / windup(1.0)
 	_charge = minf(1.0, _charge + rate * delta)
 
 
@@ -131,9 +141,9 @@ func tick(delta: float) -> void:
 				_shot.hold_at(_hands.palm_point(AuraShotModel.radius(_charge)), _charge)
 		State.THRUST:
 			_thrust_time += delta
-			if _thrust_time < THRUST_TIME * 0.5:
+			if _thrust_time < _thrust_dur * 0.5:
 				_hands.face_yaw(_aim_yaw)
-			if _thrust_time >= THRUST_TIME:
+			if _thrust_time >= _thrust_dur:
 				_state = State.IDLE
 	_sync_hands()
 	if _state == State.IDLE and _hands.overlay_on and _hands.at_rest():
@@ -221,12 +231,15 @@ func _fire() -> void:
 	_shot.speed_scale *= HatsuProperty.speed_scale(property)
 	_shot.reached.connect(_on_reached.bind(_charge))
 	_shot.fire(direction)
+	# The tell: the ball leaves the palms in a crisp flash of its colour.
+	cast_flash(from, 0.35 + 0.3 * _charge)
 	NenSfx.shot_fired(_shot, _charge * _power())
 	HatsuSfx.carrier(self, &"form", _shot, _charge)
 	_shots.append(_shot)
 	_shot = null
 	_state = State.THRUST
 	_thrust_time = 0.0
+	_thrust_dur = windup(THRUST_TIME)
 	_cooldown = COOLDOWN
 	_aim_yaw = atan2(direction.x, direction.z)
 	var force := _charge * minf(potency, 1.3)
@@ -271,7 +284,7 @@ func _on_reached(target: Node3D, point: Vector3, normal: Vector3, direction: Vec
 func _sync_hands() -> void:
 	_hands.gathering = _state == State.GATHERING
 	_hands.charge = _charge
-	_hands.thrust_u = _thrust_time / THRUST_TIME if _state == State.THRUST else -1.0
+	_hands.thrust_u = _thrust_time / _thrust_dur if _state == State.THRUST else -1.0
 
 
 func _exit_tree() -> void:

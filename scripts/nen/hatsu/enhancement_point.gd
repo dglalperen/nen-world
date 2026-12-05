@@ -8,17 +8,25 @@ extends Node3D
 ## bursts it: the knot is gone at once in a flash and a spray of smoke.
 ## Follows the fist's rendered position (no physics interpolation), idle when
 ## there is nothing to show.
+##
+## Drawn in the ability's colour (HatsuTint): `tint` left AUTO resolves from
+## the node it is added under (a technique: its host carrier's or its
+## design's colour; a carrier: its aura_tint()) and follows a design edit.
+## The glow's heart still burns near white (energy blooms it); the knot and
+## the inflowing wisps carry the colour.
 
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
-## Enhancement's warm white, as SurgeVisual.
+## Enhancement's warm white (HatsuTint.TYPE_COLORS), when nothing says otherwise.
 const TINT := Color(1.0, 0.94, 0.84)
+## Seconds between checks that an AUTO colour still matches its owner.
+const TINT_CHECK := 0.5
 const FIST := 1
 
 var player: Player
 ## Which fist it pools in (0 = left, 1 = right) and its colour: set before
 ## add_child (the Strike carrier lights both fists with them).
 var fist := FIST
-var tint := TINT
+var tint := HatsuTint.AUTO
 ## Where it sits instead of the fist (a `func() -> Vector3`, world), and its
 ## size (1 = a fist's knot): the Body carrier gathers a larger one at the chest.
 var anchor := Callable()
@@ -34,11 +42,15 @@ var _knot_mat: ParticleProcessMaterial
 var _inflow: GPUParticles3D
 var _inflow_mat: ParticleProcessMaterial
 var _light: OmniLight3D
+var _auto_tint := false
+var _tint_check := 0.0
 
 
 func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	top_level = true
+	_auto_tint = tint.a <= 0.0
+	tint = _owner_tint() if _auto_tint else Color(tint, 1.0)
 	var visual := player.get_node_or_null("AuraVisual") as AuraVisual
 	var noise: Texture3D = visual.noise if visual else null
 	_glow_mat = ShaderMaterial.new()
@@ -66,6 +78,31 @@ func _ready() -> void:
 	_light.shadow_enabled = false
 	add_child(_light)
 	set_process(false)
+
+
+## The ability's colour from the node this hangs under (see class comment).
+func _owner_tint() -> Color:
+	var owner_node := get_parent()
+	var c := HatsuTint.of(owner_node) if owner_node else HatsuTint.of_user(player)
+	return Color(c, 1.0)
+
+
+## Re-colours everything to `c` (a host may call it; it stops following
+## the owner's colour).
+func set_tint(c: Color) -> void:
+	_auto_tint = false
+	_apply_tint(Color(c, 1.0))
+
+
+func _apply_tint(c: Color) -> void:
+	if c.is_equal_approx(tint) or _glow_mat == null:
+		tint = c
+		return
+	tint = c
+	_glow_mat.set_shader_parameter("color", c)
+	_knot_mat.color = Color(c, 0.5)
+	_inflow_mat.color = Color(HatsuTint.haze(c), 0.55)
+	_light.light_color = c
 
 
 ## The glow's material (for a property to dress).
@@ -96,6 +133,11 @@ func discharge(at: Vector3, strength: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if _auto_tint:
+		_tint_check -= delta
+		if _tint_check <= 0.0:
+			_tint_check = TINT_CHECK
+			_apply_tint(_owner_tint())
 	_flash = maxf(0.0, _flash - delta * 4.0)
 	_shown = lerpf(_shown, charge, 1.0 - exp(-12.0 * delta))
 	var at: Vector3
@@ -174,7 +216,7 @@ func _build_inflow() -> void:
 	_inflow_mat.scale_min = 0.4
 	_inflow_mat.scale_max = 1.0
 	_inflow_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.4, 1.0), Vector2(1, 0.15)])
-	_inflow_mat.color = Color(tint, 0.55)
+	_inflow_mat.color = Color(HatsuTint.haze(tint), 0.55)
 	_inflow_mat.color_ramp = AuraVisual.fade_ramp()
 	_inflow = GPUParticles3D.new()
 	_inflow.amount = 40

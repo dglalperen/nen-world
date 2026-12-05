@@ -76,7 +76,37 @@ func _ready() -> void:
 # --- Who Oboro is (SparringPartner hooks) ----------------------------------------------
 
 func _make_profile(_for_level: int) -> OpponentTier.Profile:
-	return MentorProfile.profile(bout_phase)
+	return _cunning(MentorProfile.profile(bout_phase))
+
+
+## Oboro in the information war: thirty years of reading people. Learns your
+## Hatsu fastest of anyone and answers what it knows in full; looks with Gyo
+## the moment you go quiet; in the VEIL phase fakes a tell you have learnt.
+## No probing (the TEST phase is the probe) and no per-cast cloak (the
+## phase's veil hides everything, OboroHatsu.hide).
+static func _cunning(p: OpponentTier.Profile) -> OpponentTier.Profile:
+	p.probe_time = 0.0
+	p.cloak_chance = 0.0
+	p.learns = 1.4
+	p.counters_known = 1.0
+	p.gyo_quiet = 0.7
+	p.save_best = 0.6
+	p.prefers_unseen = 0.6
+	p.hatsu_feint = 0.3 if p.hatsu_chance > 0.0 else 0.0
+	return p
+
+
+func knowledge_id() -> String:
+	return "oboro"
+
+
+func knowledge_kind() -> StringName:
+	return &"mentor"
+
+
+func _base_cloak() -> float:
+	var veil := hatsu as OboroHatsu
+	return veil.hide if veil else 0.0
 
 
 func _make_hatsu() -> OpponentHatsu:
@@ -129,7 +159,7 @@ func set_bout_phase(p: int) -> void:
 		return
 	bout_phase = p as MentorProfile.Phase
 	var max_h := profile.max_health if profile else 240.0
-	profile = MentorProfile.profile(bout_phase)
+	profile = _cunning(MentorProfile.profile(bout_phase))
 	profile.max_health = max_h
 	brain.profile = profile
 	notebook.she_used_in = notebook.she_used_in or profile.uses_in
@@ -149,7 +179,7 @@ func start_bout(who: Node3D) -> void:
 	wells_sprung = 0
 	lanterns = 0
 	bout_phase = BoutPhase.TEST
-	profile = MentorProfile.profile(bout_phase)
+	profile = _cunning(MentorProfile.profile(bout_phase))
 	brain.profile = profile
 	(hatsu as OboroHatsu).hide = 0.0
 	super(who)

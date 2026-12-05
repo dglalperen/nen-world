@@ -59,12 +59,13 @@ At zero health a player **yields** (`NetYield`): they kneel, bow, and get up wit
 ## Hatsu between players (`NetHatsu`)
 
 - **Designs** travel in the player's profile (`HatsuDesign.to_dict()`, including its colour). A puppet re-applies the design when its `design_key` changes.
-- **Uses** are replayed on the puppet, so everyone sees the carrier.
+- **Uses** are replayed on the puppet: press, release, go and feint, with the move index. Everyone sees the carrier and the tell. A cast under In is cloaked on other screens by the snapshot's In strength, and only Gyo reveals it.
 - **Contacts:**
   - The caster decides what a contact reached.
   - The machine that owns the target applies the effect (`NetEffect`, `_effect`).
   - Compel steering streams on its own channel (`_compel`).
 - **Lasting effects** are mirrored for everyone (`_fx`).
+- **Knowledge of other players** (what you've seen of their Hatsu) is recorded per session as `peer:<name>` and never saved.
 
 ## The shared world (`NetWorld`)
 

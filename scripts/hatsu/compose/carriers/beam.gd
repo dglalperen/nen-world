@@ -20,6 +20,9 @@ enum State { IDLE, WIND, FIRE, END }
 
 const WIND_TIME := 0.32
 const END_TIME := 0.4
+## WIND_TIME / END_TIME at this use's tempo (windup()): set as it begins.
+var _wind_time := WIND_TIME
+var _end_time := END_TIME
 ## Ray growth speed (m/s) and the fastest sweep (rad/s) at sweep 1.
 const GROW_SPEED := 75.0
 const TURN_MAX := 6.0
@@ -35,7 +38,6 @@ const BURST_TIME := 0.7
 const LINE_SHADER := preload("res://shaders/hatsu_manipulation_line.gdshader")
 const SMOKE_SHADER := preload("res://shaders/hatsu_emission_trail.gdshader")
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
-const TINT := Color(0.88, 0.95, 1.0)
 const SEGMENTS := 24
 ## Glowing knots that run out along the ray (they keep it readable head-on,
 ## where a ribbon is edge-on to the eye).
@@ -109,6 +111,8 @@ func begin(_charge: float) -> void:
 		return
 	_used = true
 	_state = State.WIND
+	_wind_time = windup(WIND_TIME)
+	_end_time = windup(END_TIME)
 	_t = 0.0
 	_held = true
 	_held_frames = 0
@@ -119,8 +123,10 @@ func begin(_charge: float) -> void:
 	if is_instance_valid(_orb):
 		_orb.discard()
 	_orb = AuraShot.create(scene_root(), player, _power())
+	_orb.tint = aura_tint()
 	_orb.dress(property)
 	_orb.hold_at(_palm_world(), 0.0)
+	cast_flash(_palm_world(), 0.45)
 	HatsuSfx.carrier(self, &"form")
 	set_overlay(true)
 	refresh_visibility()
@@ -147,8 +153,8 @@ func tick(delta: float) -> void:
 		State.WIND:
 			face(_aim_dir())
 			if is_instance_valid(_orb):
-				_orb.hold_at(_palm_world(), smoothstep(0.0, WIND_TIME, _t) * 0.7)
-			if _t >= WIND_TIME:
+				_orb.hold_at(_palm_world(), smoothstep(0.0, _wind_time, _t) * 0.7)
+			if _t >= _wind_time:
 				_open()
 		State.FIRE:
 			_fire_time += delta
@@ -157,9 +163,9 @@ func tick(delta: float) -> void:
 			if (not _held and _held_frames > 0) or _fire_time >= limit or nen.aura.reserve <= 0.5:
 				_stop()
 		State.END:
-			_tail = minf(1.0, _tail + delta / END_TIME)
+			_tail = minf(1.0, _tail + delta / _end_time)
 			_draw(delta)
-			if _t >= END_TIME:
+			if _t >= _end_time:
 				_state = State.IDLE
 				_hide()
 	if _state == State.IDLE and _w < 0.01:
@@ -300,10 +306,10 @@ func _step_fire(delta: float) -> void:
 			touch(_end_target, _end, _end_normal, _direction, _strength, hit.collider, hit.shape)
 		end_pulse()
 	_burst_clock -= delta
-	if _end_hit and _burst_clock <= 0.0:
+	if _end_hit and _burst_clock <= 0.0 and seen():
 		_burst_clock = 0.35
 		AuraShotBurst.spawn(scene_root(), _end, _end_normal, 0.35 + 0.35 * param(&"width"),
-			AuraShotBurst.Kind.TARGET if _end_target else AuraShotBurst.Kind.SURFACE, 0.35 + 0.4 * _strength)
+			AuraShotBurst.Kind.TARGET if _end_target else AuraShotBurst.Kind.SURFACE, 0.35 + 0.4 * _strength, aura_tint())
 	_sound_clock -= delta
 	if _sound_clock <= 0.0:
 		_sound_clock = 0.3
@@ -357,25 +363,30 @@ func _palm_world() -> Vector3:
 
 # --- Look ---------------------------------------------------------------------------
 
+## Colours (HatsuTint, the move's colour): the ray's line burns near white
+## with a breath of the colour (core), the smoke round it carries the colour,
+## the outer haze and the light it throws are paler (haze). dress() applies
+## the property's temper first; the shade each layer wants is set after it.
 func _build() -> void:
 	var noise := _noise()
+	var tint := aura_tint()
 	_core_mat = ShaderMaterial.new()
 	_core_mat.shader = LINE_SHADER
-	_core_mat.set_shader_parameter("tint", TINT)
 	_core_mat.set_shader_parameter("energy", 2.4)
 	_core_mat.render_priority = 3
 	dress(_core_mat)
+	_core_mat.set_shader_parameter("tint", HatsuTint.core(tint))
 	_smoke_mat = ShaderMaterial.new()
 	_smoke_mat.shader = SMOKE_SHADER
 	_smoke_mat.set_shader_parameter("noise_tex", noise)
-	_smoke_mat.set_shader_parameter("color", TINT)
 	_smoke_mat.set_shader_parameter("energy", 1.35)
 	_smoke_mat.render_priority = 2
 	dress(_smoke_mat)
+	_smoke_mat.set_shader_parameter("color", tint)
 	_haze_mat = ShaderMaterial.new()
 	_haze_mat.shader = SMOKE_SHADER
 	_haze_mat.set_shader_parameter("noise_tex", noise)
-	_haze_mat.set_shader_parameter("color", TINT)
+	_haze_mat.set_shader_parameter("color", HatsuTint.haze(tint))
 	_haze_mat.set_shader_parameter("energy", 0.9)
 	_haze_mat.render_priority = 1
 	_haze = EcRibbon.instance(self, _haze_mat)
@@ -396,7 +407,7 @@ func _build() -> void:
 	_shed_mat.scale_min = 0.7
 	_shed_mat.scale_max = 1.6
 	_shed_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.3, 1.0), Vector2(1, 1.6)])
-	_shed_mat.color = Color(TINT, 0.3)
+	_shed_mat.color = Color(HatsuTint.haze(tint), 0.3)
 	_shed_mat.color_ramp = AuraVisual.fade_ramp()
 	_shed_mat.turbulence_enabled = true
 	_shed_mat.turbulence_noise_strength = 1.4
@@ -429,7 +440,7 @@ func _build() -> void:
 	_splash_mat.scale_min = 0.6
 	_splash_mat.scale_max = 1.4
 	_splash_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.3, 1.0), Vector2(1, 1.8)])
-	_splash_mat.color = Color(TINT, 0.45)
+	_splash_mat.color = Color(tint, 0.45)
 	_splash_mat.color_ramp = AuraVisual.fade_ramp()
 	_splash = GPUParticles3D.new()
 	_splash.amount = 70
@@ -445,7 +456,7 @@ func _build() -> void:
 
 	_end_glow_mat = ShaderMaterial.new()
 	_end_glow_mat.shader = GLOW_SHADER
-	_end_glow_mat.set_shader_parameter("color", TINT)
+	_end_glow_mat.set_shader_parameter("color", HatsuTint.rim(tint))
 	_end_glow_mat.set_shader_parameter("noise_tex", noise)
 	_end_glow_mat.set_shader_parameter("energy", 2.6)
 	_end_glow_mat.set_shader_parameter("core", 0.14)
@@ -463,6 +474,7 @@ func _build() -> void:
 	add_child(_end_glow)
 
 	_bead_mat = _end_glow_mat.duplicate() as ShaderMaterial
+	_bead_mat.set_shader_parameter("color", HatsuTint.core(tint))
 	_bead_mat.set_shader_parameter("core", 0.22)
 	_bead_mat.set_shader_parameter("halo", 0.3)
 	_bead_mat.set_shader_parameter("energy", 2.0)
@@ -478,13 +490,13 @@ func _build() -> void:
 		_beads.append(bead)
 
 	_end_light = OmniLight3D.new()
-	_end_light.light_color = TINT
+	_end_light.light_color = HatsuTint.haze(tint)
 	_end_light.omni_range = 3.0
 	_end_light.omni_attenuation = 1.3
 	_end_light.top_level = true
 	add_child(_end_light)
 	_palm_light = OmniLight3D.new()
-	_palm_light.light_color = TINT
+	_palm_light.light_color = HatsuTint.haze(tint)
 	_palm_light.omni_range = 2.2
 	_palm_light.omni_attenuation = 1.4
 	_palm_light.top_level = true

@@ -13,6 +13,32 @@ extends Node3D
 ## changes how it moves and looks: read `property` and HatsuProperty.
 ##
 ## CONTRACT (main agent). Keep these members; add freely.
+##
+## COLOUR (HatsuTint). Every carrier draws in its ability's colour:
+##   aura_tint() -> Color      the move's colour (its own "tint", else the
+##                             design's chosen colour, else derived from the
+##                             property and type). Cached; reset_tint() after
+##                             a design edit.
+##   cast_flash(at, size)      the crisp cast tell in that colour (call it in
+##                             begin, where the move visibly starts), and a
+##                             pulse on the caster's aura (HatsuTint.note_cast).
+## Contacts made through reach() (and EcCarrier._emit / BtCarrier.touch) are
+## stamped with the colour (HatsuTint.of_contact) and get a coloured impact
+## accent (HatsuFlash.impact) on their first touch.
+##
+## CLOAK (for casting under In, agent A / B). Hide a carrier from viewers
+## who can't see it:
+##   set_cloak(amount: float)  0 = plainly visible, 1 = hidden to the naked
+##                             eye. It is the carrier's `concealment`: the
+##                             carrier joins the "in_hidden" group, so
+##                             GyoVision's set_gyo_reveal(t) reads it back for
+##                             a viewer with Gyo, and every mesh, ribbon,
+##                             light and shot it spawned fades with it (EC and
+##                             BT bases, hosted forms through their technique).
+##                             Its cast flash and impact accents are skipped
+##                             while an onlooker sees less than NenFx.SEE_MIN.
+##   cloak() -> float          the amount set.
+##   visibility() -> float     0..1 what an onlooker sees now (In, Gyo, mist).
 
 ## Reached something. ComposedHatsu applies the move's effects to it.
 signal contact(contact: HatsuContact)
@@ -82,6 +108,76 @@ func status_text() -> String:
 ## `concealment` changed: fade for the naked eye, join "in_hidden" (Gyo).
 func on_concealment_changed() -> void:
 	pass
+
+
+## 0..1 what an onlooker sees of it now (EcCarrier / BtCarrier refine it
+## with Gyo and the property's faintness).
+func visibility() -> float:
+	return 1.0 - clampf(concealment, 0.0, 1.0)
+
+
+## Hides the carrier from viewers who can't see it (0 visible .. 1 hidden):
+## the In of a cast made under In. See CLOAK in the class comment.
+func set_cloak(amount: float) -> void:
+	var a := clampf(amount, 0.0, 1.0)
+	if absf(a - concealment) < 0.0005 and (a > 0.0) == is_in_group(&"in_hidden"):
+		return
+	concealment = a
+	on_concealment_changed()
+
+
+func cloak() -> float:
+	return concealment
+
+
+# --- Colour ------------------------------------------------------------------------
+
+var _tint := HatsuTint.AUTO
+## Target instance id -> msec of its last impact accent (one per beat, not
+## one per dwell pulse).
+var _accented := {}
+## Seconds between two impact accents on one target.
+const ACCENT_GAP := 0.3
+
+
+## The move's colour (HatsuTint.of_move inside the user's design).
+func aura_tint() -> Color:
+	if _tint.a <= 0.0:
+		_tint = HatsuTint.of_move(move, HatsuTint.design_of_user(player) if player else null)
+	return _tint
+
+
+## Forget the cached colour (the design's colour was changed while it lived).
+func reset_tint() -> void:
+	_tint = HatsuTint.AUTO
+
+
+## The cast tell at `at` (world) in the move's colour, `size` m across, and
+## a flare on the caster's aura. Call where the move visibly begins.
+func cast_flash(at: Vector3, size := 0.5) -> void:
+	var c := aura_tint()
+	if player:
+		HatsuTint.note_cast(player, c, 0.7)
+	if has_meta(&"hatsu_echo"):
+		size *= 0.7
+	HatsuFlash.cast(self, at, c, size, visibility())
+
+
+## Stamps a contact with the colour and gives its first touch an accent.
+## Called by every contact builder (reach, EcCarrier._emit, BtCarrier.touch)
+## before the contact is emitted.
+func dress_contact(c: HatsuContact) -> void:
+	c.set_meta(&"hatsu_tint", aura_tint())
+	if c.target == null or not is_inside_tree():
+		return
+	var key := c.target.get_instance_id()
+	var now := Time.get_ticks_msec()
+	if not c.first and now - int(_accented.get(key, -100000)) < int(ACCENT_GAP * 4000.0):
+		return # A lasting hold: an accent on first touch and now and then, not every pulse.
+	if now - int(_accented.get(key, -100000)) < int(ACCENT_GAP * 1000.0):
+		return
+	_accented[key] = now
+	HatsuFlash.impact(self, c.point, c.normal, aura_tint(), clampf(c.strength, 0.35, 1.0) * visibility())
 
 
 # --- Aim of another user (net, AI) ------------------------------------------------
@@ -166,5 +262,64 @@ func reach(target: Node3D, point: Vector3, normal: Vector3, direction: Vector3, 
 	c.strength = strength
 	c.move = move
 	c.potency = potency
+	dress_contact(c)
 	contact.emit(c)
 	return c
+
+
+# --- Casting in a fight (agent A: ComposedHatsu, NenController) ---------------------
+# TEMPO. ComposedHatsu sets `tempo` from the user's mastery of the move
+#   (HatsuParts.carrier_tempo: 0.8 clumsy .. 1 as written .. 1.35 mastered)
+#   before every begin(). A carrier with a windup of its own (a beam's wind,
+#   a field's slam, the body's gather, a shot's thrust) runs it through
+#   windup(seconds), so a master's forms sooner and a novice's later.
+# READY. ready_in() says how long until begin() would act again (a shot's
+#   cooldown, a relay's recharge); ComposedHatsu holds a press that long in
+#   its buffer (HatsuParts.CAST_BUFFER) instead of losing it.
+# TRAPS. A carrier of a trap move (HatsuParts.is_trap: a mine, anything set
+#   to go off when someone comes close) is in the TRAP_GROUP while it is in
+#   the tree; En reads trap_points() (NenController.en_traps).
+
+## Group of every carrier whose move is a trap (see TRAPS above).
+const TRAP_GROUP := &"hatsu_trap"
+
+## How fast this carrier's own windup runs (1 = as written). Set by the user's technique.
+var tempo := 1.0
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_ENTER_TREE and not move.is_empty() and HatsuParts.is_trap(move):
+		add_to_group(TRAP_GROUP)
+
+
+## `seconds` of windup at this carrier's tempo.
+func windup(seconds: float) -> float:
+	return seconds / clampf(tempo, 0.5, 2.0)
+
+
+## Seconds until begin() would act again (0 = now). Override where a
+## carrier refuses a press while it cools down.
+func ready_in() -> float:
+	return 0.0
+
+
+## Where this trap lies in the world (En senses these). By default the
+## nodes it spawned outside itself (its `_concealable()`, if it has one:
+## an armed mine's ball), else its own position while it is out.
+func trap_points() -> PackedVector3Array:
+	var out := PackedVector3Array()
+	# Shot-built traps (the mine) keep their balls in `_shots`: the armed ones lie in wait.
+	var shots: Variant = get(&"_shots")
+	if shots is Array:
+		for shot: Variant in shots:
+			if is_instance_valid(shot) and shot is Node3D and (shot as Node3D).is_inside_tree() \
+					and (not (shot as Object).has_method(&"is_armed") or (shot as Object).call(&"is_armed")):
+				out.append((shot as Node3D).global_position)
+		return out
+	if has_method(&"_concealable"):
+		for node: Variant in call(&"_concealable"):
+			if node is Node3D and is_instance_valid(node) and (node as Node3D).is_inside_tree():
+				out.append((node as Node3D).global_position)
+	if out.is_empty() and is_active() and is_inside_tree():
+		out.append(global_position)
+	return out

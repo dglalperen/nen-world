@@ -14,6 +14,9 @@ extends Control
 ##   dearest is marked and says why ("far from your type ×1.80").
 ##
 ## The builder sets the public fields every frame; the panel eases toward them.
+## The smoke in the vessel and the line between the halves take the
+## ability's colour (`aura_color`, HatsuTint); the text stays the panel's
+## pale aura white so it reads the same whatever colour is chosen.
 
 const SIZE := Vector2(370, 800)
 const VESSEL_RECT := Rect2(38, 116, 78, 262)
@@ -33,6 +36,8 @@ uniform float pending = 0.0;
 uniform float over = 0.0;
 uniform float headroom = 0.16;
 uniform float time_s = 0.0;
+// The ability's colour (HatsuTint): the smoke's hue; its churn whitens it.
+uniform vec3 aura = vec3(0.86, 0.93, 1.0);
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
 	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -61,9 +66,9 @@ void fragment() {
 	// Wisps rising off the surface.
 	float wisps = fbm(vec2(x * 4.0, y * 6.0 - time_s * 0.6)) * exp(-max(y - surface, 0.0) * 14.0) * (1.0 - body);
 	wisps *= smoothstep(1.0, 0.85, r) * step(0.01, fill);
-	vec3 aura = vec3(0.86, 0.93, 1.0);
 	vec3 hot = vec3(0.95, 0.32, 0.24);
-	vec3 col = aura * (0.62 + 0.5 * churn);
+	// Dense churn runs toward white (aura is light), the thin smoke keeps the hue.
+	vec3 col = mix(aura, vec3(1.0), churn * 0.35) * (0.62 + 0.5 * churn);
 	col = mix(col, hot * (0.7 + 0.5 * churn), over * smoothstep(0.2, 1.0, y));
 	float alpha = body * (0.55 + 0.4 * churn) * (1.0 - walls * 0.5) + wisps * 0.35;
 	// Scarred capacity: dark red hatching across the top that nothing fills.
@@ -101,6 +106,8 @@ var section_line := ""
 var rows: Array = []
 ## Shown when there are no rows.
 var empty_line := ""
+## The ability's colour (HatsuTint.of_design): the vessel's smoke. Eased.
+var aura_color := HatsuInk.AURA
 
 var ink: HatsuInk
 var _vessel: ColorRect
@@ -111,6 +118,7 @@ var _was_over := false
 var _time := 0.0
 ## Eased widths of the rows' cost bars.
 var _bars := {}
+var _shown_color := HatsuInk.AURA
 
 
 func _ready() -> void:
@@ -160,6 +168,8 @@ func _process(delta: float) -> void:
 	_vessel_material.set_shader_parameter("scar", scar / cap)
 	_vessel_material.set_shader_parameter("pending", scar_pending / cap)
 	_vessel_material.set_shader_parameter("time_s", _time)
+	_shown_color = _shown_color.lerp(aura_color, 1.0 - exp(-6.0 * delta))
+	_vessel_material.set_shader_parameter("aura", Vector3(_shown_color.r, _shown_color.g, _shown_color.b))
 	var most := 0.01
 	for row: Dictionary in rows:
 		most = maxf(most, float(row.get("memory", 0.0)))
@@ -256,7 +266,7 @@ func _draw_rows() -> void:
 	for i in 31:
 		var k := i / 30.0
 		points.append(Vector2(26 + (SIZE.x - 52) * k, top + sin(k * 6.0 + _time * 0.6) * 0.8))
-		colors.append(Color(aura, 0.3 * sin(k * PI)))
+		colors.append(Color(_shown_color, 0.4 * sin(k * PI)))
 	draw_polyline_colors(points, colors, 1.4, true)
 	var title_size := 19
 	while title_size > 14 and ink.width(ink.bold, section_title, title_size) > SIZE.x - 60:

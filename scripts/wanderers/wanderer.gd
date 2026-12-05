@@ -140,6 +140,16 @@ func _make_profile(for_level: int) -> OpponentTier.Profile:
 	return WandererIdentity.season(p, identity, for_level) if identity else p
 
 
+## Who they are in the knowledge book: the seed is the person, so a wanderer
+## who comes back is remembered (and remembers you).
+func knowledge_id() -> String:
+	return "wanderer:%d" % identity.seed if identity else "wanderer:0"
+
+
+func knowledge_kind() -> StringName:
+	return &"wanderer"
+
+
 func _make_hatsu() -> OpponentHatsu:
 	var h := WandererHatsu.new()
 	if identity:

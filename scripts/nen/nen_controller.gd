@@ -56,6 +56,23 @@ extends Node
 ## others at the user's affinity for them. F2 cycles the user's own type
 ## (a debug stand-in until onboarding decides it).
 ##
+## Direct casting (a composed Hatsu, ComposedHatsu.cast_press): every move
+## has its own input, so using one is a single press.
+## - Keyboard: 1 / 2 / 3 cast moves 1-3 (tap = a press, held = charge, aim
+##   or hold, per the move's trigger); V uses the last move used.
+## - Pad, with two or more moves: d-pad left held is the Hatsu modifier;
+##   with it held, the strike / kick / step buttons (X / Y / B) cast moves
+##   1 / 2 / 3 (and are swallowed: no blow, no step). A tap of d-pad left
+##   alone uses the last move; held past PAD_HOLD with no face button it
+##   becomes that move held (a charge). One move: d-pad left is as before.
+## Only one Hatsu input is held at a time: a new one lets go of the last.
+## Stunned, the press waits (ComposedHatsu buffers it) instead of vanishing.
+##
+## En feels traps: while En is spread, other users' trap carriers within
+## it (HatsuCarrier.TRAP_GROUP, mines and anything lying in wait) are in
+## `en_traps`, and `en_traps_changed` tells the HUD (a ping on new ones).
+## En feels aura, so In doesn't hide them from it.
+##
 ## Progression: the techniques and live stats come from `progress` (the
 ## Progress autoload's NenProgress, re-read when it is replaced). Live stats
 ## are `progress.derive_stats(base)` copied into the shared NenStats in place,
@@ -84,6 +101,8 @@ signal progress_changed(progress: NenProgress)
 signal awakened(path: int)
 ## The user's own Hatsu was made, changed or cleared (null).
 signal design_changed(design: HatsuDesign)
+## En now feels this many traps of others (positions in `en_traps`).
+signal en_traps_changed(count: int)
 signal ken_changed(on: bool)
 ## Ken's endurance ran out and it fell back to Ten.
 signal ken_broke
@@ -121,6 +140,12 @@ const HATSU_SCRIPTS := {
 }
 ## The technique for a design composed from parts (HatsuParts), whatever its category.
 const COMPOSED_SCRIPT := "res://scripts/nen/hatsu/composed.gd"
+## Pad: d-pad left held this long (s) with no face button uses the last move held.
+const PAD_HOLD := 0.3
+## Pad: the actions whose pad buttons cast moves 1..3 while the modifier is held.
+const PAD_CAST_ACTIONS: Array[StringName] = [&"attack", &"kick", &"dodge"]
+## Seconds between En's looks for traps.
+const EN_TRAP_EVERY := 0.15
 
 @export var stats: NenStats
 @export_group("Ren burst")
@@ -141,6 +166,20 @@ var hatsu_category: int = NenType.Type.ENHANCER
 var type_known := false
 var _techniques := {}
 var _hatsu_held := false
+## Which move the held Hatsu input drives (-1: the hatsu input, the last move).
+var _held_cast := -1
+## Pad modifier (see the header): d-pad left is down as a modifier, since
+## when (s), whether a face button cast with it, and face casts queued by
+## _input for the next physics frame ([index, pressed]).
+var hatsu_pad_modifier := false
+var _pad_mod_for := 0.0
+var _pad_mod_used := false
+var _pad_casts: Array[Array] = []
+## A pad face button that is casting (its release ends the cast): action -> move.
+var _pad_cast_held := {}
+## Traps of others En feels now (world positions), and the look's clock.
+var en_traps := PackedVector3Array()
+var _en_trap_clock := 0.0
 ## Turn off to drive the techniques from code (tests, AI).
 var read_input := true
 var _body: CharacterBody3D
@@ -245,6 +284,62 @@ func _unhandled_input(event: InputEvent) -> void:
 		_bias_steps -= 1
 
 
+## The pad's Hatsu modifier (see the header) reads events: whether the hatsu
+## press came from a pad, and the face buttons pressed while it is held.
+## Those are released from the InputMap at once (Input.action_release), so
+## no strike, kick or step reads them; the release of the button ends the cast.
+func _input(event: InputEvent) -> void:
+	if not read_input or not (event is InputEventJoypadButton or event is InputEventJoypadMotion):
+		return
+	if event.is_echo():
+		return
+	if event.is_action(&"hatsu"):
+		if event.is_pressed() and _pad_modifier_applies():
+			hatsu_pad_modifier = true
+			_pad_mod_for = 0.0
+			_pad_mod_used = false
+		return
+	for i in PAD_CAST_ACTIONS.size():
+		var action := PAD_CAST_ACTIONS[i]
+		if not event.is_action(action):
+			continue
+		if event.is_pressed() and hatsu_pad_modifier and not _pad_cast_held.has(action):
+			Input.action_release(action)
+			_pad_cast_held[action] = i
+			_pad_mod_used = true
+			_pad_casts.append([i, true])
+			_swallow_face(action)
+		elif not event.is_pressed() and _pad_cast_held.has(action):
+			_pad_cast_held.erase(action)
+			_pad_casts.append([i, false])
+		return
+
+
+## True while `action`'s pad button belongs to the Hatsu chord (the modifier
+## is held, or the button is still casting): PlayerCombat throws no blow for it.
+func pad_swallows(action: StringName) -> bool:
+	return hatsu_pad_modifier or _pad_cast_held.has(action)
+
+
+## Whatever the face button already reached before the chord took it is
+## undone: a strike press waiting in the sequencer's buffer, the step key's
+## tap or hold (no step, no sprint).
+func _swallow_face(action: StringName) -> void:
+	var body := _body as Player
+	if body == null:
+		return
+	if body.combat and body.combat.seq.current == null:
+		body.combat.seq.cancel()
+	if action == &"dodge" and body.moves:
+		body.moves.step_key.consume()
+
+
+## The modifier only means something with a composed Hatsu of two moves or more.
+func _pad_modifier_applies() -> bool:
+	return hatsu != null and is_instance_valid(hatsu) and hatsu.has_method(&"cast_press") \
+		and hatsu.call(&"move_count") > 1 and knows(T.HATSU)
+
+
 func _physics_process(delta: float) -> void:
 	_clock += delta
 	if _stats_dirty:
@@ -263,6 +358,7 @@ func _physics_process(delta: float) -> void:
 	aura.strain = move_toward(aura.strain, 0.0, delta * 0.7)
 	_step_ren_fatigue(delta)
 	_report_training(delta)
+	_sense_traps(delta)
 
 
 ## Nodes open and held (Ten or Ren), not exhausted: advanced techniques work.
@@ -357,19 +453,51 @@ func reveal_type() -> void:
 
 
 ## Input-independent Hatsu controls, for tests and scripted sequences.
+## The hatsu input: the selected (last used) move.
 func hatsu_press() -> void:
-	if not knows(T.HATSU):
-		refuse(T.HATSU)
-		return
-	if hatsu and hatsu.available() and not _hatsu_held:
-		_hatsu_held = true
-		hatsu.press()
+	_hatsu_down(-1)
 
 
 func hatsu_release() -> void:
 	if hatsu and _hatsu_held:
 		_hatsu_held = false
+		_held_cast = -1
 		hatsu.release()
+
+
+## Direct cast of move `index` of a composed Hatsu (keys 1..3, the pad's
+## chord, AI and tests). Lets go of any other held Hatsu input first.
+func hatsu_cast(index: int) -> void:
+	_hatsu_down(index)
+
+
+## The input of move `index` came up (only if it is the one held).
+func hatsu_cast_release(index: int) -> void:
+	if _hatsu_held and _held_cast == index:
+		hatsu_release()
+
+
+## True while move `index`'s own input (or, with -1, the hatsu input) is held.
+func hatsu_input_held(index := -1) -> bool:
+	return _hatsu_held and _held_cast == index
+
+
+func _hatsu_down(index: int) -> void:
+	if not knows(T.HATSU):
+		refuse(T.HATSU)
+		return
+	if hatsu == null or not hatsu.available():
+		return
+	if _hatsu_held:
+		if _held_cast == index:
+			return
+		hatsu_release()
+	_hatsu_held = true
+	_held_cast = index
+	if index >= 0 and hatsu.has_method(&"cast_press"):
+		hatsu.call(&"cast_press", index)
+	else:
+		hatsu.press()
 
 
 func _step_hatsu(delta: float) -> void:
@@ -550,7 +678,10 @@ func _read_input() -> void:
 		flow.ko_held = false
 		flow.gyo = false
 		return
-	if effects and not effects.can_act() and Input.is_action_just_pressed("hatsu"):
+	# Stunned: a composed Hatsu keeps the press in its buffer (it starts if
+	# the body is free again in time); a classic one just doesn't hear it.
+	var composed: bool = hatsu != null and is_instance_valid(hatsu) and hatsu.has_method(&"cast_press")
+	if effects and not effects.can_act() and Input.is_action_just_pressed("hatsu") and not composed:
 		return
 	var taken := _read_advanced_input()
 	if Input.is_action_just_pressed("zetsu") and not taken.has("zetsu") and _allowed(T.ZETSU):
@@ -560,25 +691,25 @@ func _read_input() -> void:
 			AuraState.Mode.TEN: aura.set_mode(AuraState.Mode.LEAK)
 			AuraState.Mode.LEAK: aura.set_mode(AuraState.Mode.TEN)
 
-	# With a composed Hatsu of several moves selected, 1-3 pick its moves
-	# (4-6 still switch category in free training).
-	var moves_on_keys: bool = hatsu != null and is_instance_valid(hatsu) and hatsu.has_method(&"select_move") and hatsu.move_count() > 1
+	# With a composed Hatsu selected, 1-3 cast its moves directly (see the
+	# header); 4-6 still switch category in free training, and 1-6 do with
+	# a classic technique.
 	for i in NenType.LIST_ORDER.size():
-		if Input.is_action_just_pressed("hatsu_select_%d" % (i + 1)) and _allowed(T.HATSU):
-			if moves_on_keys and i < HatsuParts.MAX_MOVES:
-				if i < hatsu.move_count():
-					hatsu.select_move(i)
-				continue
+		var action := "hatsu_select_%d" % (i + 1)
+		if composed and i < HatsuParts.MAX_MOVES:
+			if Input.is_action_just_pressed(action) and i < hatsu.call(&"move_count"):
+				hatsu_cast(i)
+			elif Input.is_action_just_released(action):
+				hatsu_cast_release(i)
+			continue
+		if Input.is_action_just_pressed(action) and _allowed(T.HATSU):
 			select_hatsu(NenType.LIST_ORDER[i])
 	# Debug type switch: free training only.
 	if Input.is_action_just_pressed("nen_type_cycle") and progress.sandbox:
 		var index := NenType.LIST_ORDER.find(nen_type)
 		set_nen_type(NenType.LIST_ORDER[(index + 1) % NenType.LIST_ORDER.size()])
 		reveal_type()
-	if Input.is_action_just_pressed("hatsu"):
-		hatsu_press()
-	elif Input.is_action_just_released("hatsu"):
-		hatsu_release()
+	_read_hatsu_input()
 
 	# Ryu split: guard + Gyo / En (the d-pad on a pad) or guard + wheel.
 	var split := Input.is_action_pressed("guard") and knows(T.RYU)
@@ -626,6 +757,73 @@ func _read_input() -> void:
 			aura.ren_drive = ren * (1.0 - REN_FATIGUE_SAG * ren_fatigue)
 		else:
 			aura.set_mode(AuraState.Mode.TEN)
+
+
+## The hatsu input and the pad's modifier chord (see the header).
+func _read_hatsu_input() -> void:
+	var delta := get_physics_process_delta_time()
+	# Face buttons pressed with the modifier: cast (or let go of) their move.
+	var casts := _pad_casts.duplicate()
+	_pad_casts.clear()
+	for entry: Array in casts:
+		var index: int = entry[0]
+		if entry[1]:
+			if hatsu and is_instance_valid(hatsu) and hatsu.has_method(&"cast_press") and index < int(hatsu.call(&"move_count")):
+				hatsu_cast(index)
+		else:
+			hatsu_cast_release(index)
+	if hatsu_pad_modifier:
+		if not _pad_modifier_applies():
+			hatsu_pad_modifier = false
+			return
+		_pad_mod_for += delta
+		if Input.is_action_just_released("hatsu") or not Input.is_action_pressed("hatsu"):
+			hatsu_pad_modifier = false
+			if hatsu_input_held(-1):
+				hatsu_release() # The held last move (PAD_HOLD) ends.
+			elif not _pad_mod_used and _pad_mod_for < PAD_HOLD:
+				# A tap alone: the last move, at once.
+				hatsu_press()
+				hatsu_release()
+			return
+		if not _pad_mod_used and _pad_mod_for >= PAD_HOLD and not _hatsu_held:
+			# Held with no face button: the last move, held (a charge).
+			_pad_mod_used = true
+			hatsu_press()
+		return
+	if Input.is_action_just_pressed("hatsu"):
+		hatsu_press()
+	elif Input.is_action_just_released("hatsu"):
+		if hatsu_input_held(-1):
+			hatsu_release()
+
+
+## En's look for traps (see the header): other users' trap carriers within
+## the sphere. A new one pings quietly.
+func _sense_traps(delta: float) -> void:
+	_en_trap_clock -= delta
+	if _en_trap_clock > 0.0:
+		return
+	_en_trap_clock = EN_TRAP_EVERY
+	var found := PackedVector3Array()
+	var radius := flow.en_radius
+	if radius > 0.5 and _body and _body.is_inside_tree():
+		var centre := _body.global_position + Vector3.UP
+		for node in _body.get_tree().get_nodes_in_group(HatsuCarrier.TRAP_GROUP):
+			var c := node as HatsuCarrier
+			if c == null or c.player == _body:
+				continue
+			for point in c.trap_points():
+				if point.distance_to(centre) <= radius:
+					found.append(point)
+	if found.size() == en_traps.size():
+		en_traps = found
+		return
+	var more := found.size() > en_traps.size()
+	en_traps = found
+	en_traps_changed.emit(found.size())
+	if more and _body is Player and not (_body as Player).remote:
+		NenSfx.play(&"en_ping_nen", _body, -4.0, 0.8)
 
 
 # --- Progression ----------------------------------------------------------------
@@ -776,6 +974,9 @@ func _spawn_progress_ui() -> void:
 		var read := RyuSplitRead.new()
 		read.name = "RyuSplitRead"
 		root.add_child(read)
+	# What the player reads of a target (agent B's TargetRead), present for
+	# any fight, not only once a sparring partner has spawned.
+	TargetRead.ensure(get_tree())
 
 
 # --- Training: what gameplay teaches --------------------------------------------

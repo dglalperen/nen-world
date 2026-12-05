@@ -26,6 +26,7 @@ func _initialize() -> void:
 	_test_describe()
 	_test_presets()
 	_test_classic_untouched()
+	_test_casting_tables()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -305,6 +306,31 @@ func _test_classic_untouched() -> void:
 	_check(not d.is_composed() and d.validate(T.EMITTER).is_empty(), "a classic design still validates")
 	_check(is_equal_approx(d.capacity_used(T.EMITTER), HatsuForms.capacity_cost(&"shot", d.params)),
 		"a classic design is priced by its form")
+
+
+## The fight-casting tables (HatsuParts "Casting in a fight") name real
+## parts, and leave a move as written untouched.
+func _test_casting_tables() -> void:
+	var ok := true
+	for id in P.RYU_OFFENCE + P.RYU_DEFENCE:
+		ok = ok and P.EFFECTS.has(id)
+	_check(ok, "the Ryu lean's offence and defence lists name real effects")
+	var shared := false
+	for id in P.RYU_OFFENCE:
+		shared = shared or id in P.RYU_DEFENCE
+	_check(not shared, "no effect is both offence and defence")
+	ok = true
+	for id in P.SHU_CARRIERS:
+		ok = ok and P.CARRIERS.has(id) and P.CARRIERS[id] in [T.CONJURER, T.MANIPULATOR]
+	_check(ok, "Shu reaches only conjured carriers and the props threads move")
+	ok = true
+	for id: StringName in P.CARRIERS:
+		var move := P.make_move("T", id, [])
+		ok = ok and P.is_trap(move) == (P.reach(id) == P.Reach.TRAP)
+	_check(ok, "every trap-reach carrier counts as a trap on a press, and only those")
+	_check(is_equal_approx(P.carrier_tempo(P.MASTERY_BASE), 1.0) and is_equal_approx(P.ryu_gain(&"impact", 0.0, 1.0), 1.0)
+		and is_equal_approx(P.shu_gain(&"weapon", 0.0), 1.0), "a move as written, no lean, no Shu: every casting factor is 1")
+	_check(P.cast_tell(1.0) < P.cast_tell(0.0) and P.CAST_BUFFER <= 0.2, "a master's tell is shorter; the buffer stays short")
 
 
 func _mentions(problems: Array[String], text: String) -> bool:

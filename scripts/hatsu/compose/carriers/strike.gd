@@ -7,8 +7,9 @@ extends BtCarrier
 ## The look, in beats:
 ## - Ignition (anticipation): the fists come together before the chest,
 ##   knuckles meeting, the shoulders hunch round them; then they are torn
-##   apart to the sides and light on the instant (a flash and a knot of white
-##   smoke on each, wisps drawn in), with a fine shake through the arms.
+##   apart to the sides and light on the instant (a cast flash in the
+##   ability's colour and a knot of smoke on each, wisps drawn in), with a
+##   fine shake through the arms.
 ## - Armed: each fist carries a churning knot (One Point's look, smaller, in
 ##   the property's dress) that thins as charges are spent; a fast fist drags
 ##   a wake of smoke behind it.
@@ -28,7 +29,6 @@ const FADE_TIME := 0.45
 const BLOW_COST := 3.2
 ## A fist moving faster than this (m/s) drags a wake.
 const WAKE_SPEED := 2.5
-const TINT := Color(1.0, 0.95, 0.88)
 
 enum Phase { IDLE, IGNITE, ARMED, FADE }
 
@@ -145,6 +145,12 @@ func _ignite() -> void:
 	_level = 1.0
 	for fist in _fists:
 		fist.flash(0.9 * shown() * visibility())
+	# The tell, in the ability's colour, on both fists as they light.
+	if player.combat:
+		for side in 2:
+			cast_flash(player.combat.fist_position(side), 0.42)
+	else:
+		cast_flash(player.global_position + Vector3.UP * 1.2 + player.visual.global_basis.z * 0.35, 0.55)
 	player.camera_rig.add_trauma(0.08)
 	player.camera_rig.kick_fov(1.5)
 	NenSfx.play(&"ko_full", player, NenSfx.strength_db(shown(), 6.0) - 4.0, 1.1)
@@ -211,12 +217,12 @@ func _ensure_visuals() -> void:
 		var fist := OnePointVisual.new()
 		fist.player = player
 		fist.fist = side
-		fist.tint = TINT
+		fist.tint = aura_tint()
 		fist.size = 0.85
 		add_child(fist)
-		HatsuProperty.dress(fist.glow_material(), property)
+		HatsuProperty.dress(fist.glow_material(), property, aura_tint())
 		if property != &"plain":
-			var detail := HatsuProperty.make_detail(fist, property, 0.1)
+			var detail := HatsuProperty.make_detail(fist, property, 0.1, aura_tint())
 			if detail:
 				_details.append(detail)
 		_fists.append(fist)
@@ -240,7 +246,7 @@ func _make_wake() -> GPUParticles3D:
 	process.scale_min = 0.6
 	process.scale_max = 1.2
 	process.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.5), Vector2(0.3, 1.0), Vector2(1, 1.6)])
-	process.color = Color(TINT, 0.38)
+	process.color = Color(HatsuTint.haze(aura_tint()), 0.38)
 	process.color_ramp = AuraVisual.fade_ramp()
 	process.angle_min = 0.0
 	process.angle_max = 360.0

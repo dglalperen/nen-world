@@ -230,11 +230,16 @@ func _test_property_math() -> void:
 	_check(P.sticks(&"adhesive") and not P.sticks(&"plain") and not P.sticks(&"edged"), "only adhesive sticks")
 	_check(P.visibility(&"mist") < 0.5, "mist is hard to see")
 	_check(is_equal_approx(P.speed_scale(&"nonsense"), 1.0), "an unknown property acts as plain")
-	var all_white := true
+	# Rule changed on purpose (per-Hatsu colour, HatsuTint): a property now
+	# gives the ability a real colour (elastic violet-pink, heavy amber...),
+	# but always luminous smoke, never a dark stain or neon. The plain aura
+	# itself stays the house white.
+	var all_luminous := true
 	for id: StringName in HatsuParts.PROPERTIES:
 		var c := P.tint(id)
-		all_white = all_white and c.r > 0.8 and c.g > 0.8 and c.b > 0.85
-	_check(all_white, "every property keeps the aura near white")
+		all_luminous = all_luminous and HatsuTint.luma(c) >= HatsuTint.MIN_LUMA - 1e-4 and c.s <= HatsuTint.MAX_SAT + 1e-4
+	_check(all_luminous, "every property's colour stays luminous smoke")
+	_check(P.tint(&"plain").is_equal_approx(NenFx.AURA_WHITE), "plain keeps the house white")
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(1, 1, 1, 1)
 	P.dress(m, &"mist")

@@ -181,10 +181,32 @@ func _compact_items() -> Array:
 	if _knows(T.EN):
 		items.append(["hold " + s.hint(&"en"), "En"])
 	if _knows(T.HATSU):
-		items.append([s.hint(&"hatsu"), "Hatsu"])
+		var moves := _hatsu_moves()
+		if moves > 1:
+			items.append([_cast_hint(moves), "Hatsu moves"])
+		items.append([s.hint(&"hatsu"), "Hatsu (last move)" if moves > 1 else "Hatsu"])
 	if items.is_empty() or (_nen and not _nen.progress.sandbox and not _nen.progress.awakened):
 		items.append([s.hint(&"journal"), "journal"])
 	return _with_toggle(items)
+
+
+## Moves of the selected composed Hatsu (0 for a classic technique).
+func _hatsu_moves() -> int:
+	if _nen == null or _nen.hatsu == null or not is_instance_valid(_nen.hatsu) or not _nen.hatsu.has_method(&"cast_press"):
+		return 0
+	return int(_nen.hatsu.call(&"move_count"))
+
+
+## The direct-cast inputs as one hint: "1–3" on keys, "D-pad ←+X/Y/B" on a pad.
+func _cast_hint(moves: int) -> String:
+	var n := clampi(moves, 1, 3)
+	var s := Settings
+	if _pad() and moves > 1:
+		var faces: Array[String] = []
+		for i in n:
+			faces.append(s.hint(NenController.PAD_CAST_ACTIONS[i]))
+		return "%s+%s" % [s.hint(&"hatsu"), "/".join(faces)]
+	return s.hint(&"hatsu_select_1") if n == 1 else "%s–%s" % [s.hint(&"hatsu_select_1"), s.hint(&"hatsu_select_%d" % n)]
 
 
 func _with_toggle(items: Array) -> Array:
@@ -246,10 +268,21 @@ func _full_list() -> Array:
 	if not nen.is_empty():
 		groups.append(["NEN", nen])
 	var hatsu: Array = []
-	if _knows(T.HATSU): hatsu.append([s.hint(&"hatsu"), "use Hatsu"])
+	var moves := _hatsu_moves()
+	if _knows(T.HATSU):
+		if moves > 0:
+			hatsu.append([_cast_hint(moves), "cast a move directly (tap, or hold to charge / aim)"])
+			hatsu.append([s.hint(&"hatsu"), "the last move used"])
+			if moves > 1:
+				hatsu.append([_guard_hint() + "+" + s.hint(&"hatsu"), "next move (no cast)"])
+			hatsu.append([_guard_hint() + "+" + _cast_hint(moves), "feint a move (only its tell)"])
+		else:
+			hatsu.append([s.hint(&"hatsu"), "use Hatsu"])
 	if sandbox:
-		if not pad:
+		if not pad and moves == 0:
 			hatsu.append(["%s–%s" % [s.hint(&"hatsu_select_1"), s.hint(&"hatsu_select_6")], "try other types"])
+		elif not pad:
+			hatsu.append(["%s–%s" % [s.hint(&"hatsu_select_4"), s.hint(&"hatsu_select_6")], "try other types"])
 		hatsu.append([s.hint(&"nen_type_cycle"), "change type (debug)"])
 		hatsu.append(["hold " + s.hint(&"ren"), "at the glass of water: learn your type"])
 	if not hatsu.is_empty():

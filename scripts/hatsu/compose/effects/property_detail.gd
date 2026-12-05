@@ -11,10 +11,13 @@ extends Node3D
 ##             like a burr's (round 3)
 ## A child of the carrier's aura geometry: it follows it, in its frame
 ## (edged glints run round its local Y axis). `strength` fades it (0..1).
+## Drawn in the ability's colour (`tint`, set by make_detail from HatsuTint;
+## the property's own default when left unset): strands and arcs in the
+## colour, glints white-hot at their core with the colour round them.
 
 var property: StringName = &"plain"
 var radius := 0.3
-var tint := NenFx.AURA_WHITE
+var tint := HatsuTint.AUTO
 var strength := 1.0
 
 var _mesh: ImmediateMesh
@@ -56,7 +59,9 @@ static func _sphere_point() -> Vector3:
 
 
 func _ready() -> void:
-	tint = HatsuProperty.tint(property)
+	if tint.a <= 0.0:
+		tint = HatsuProperty.tint(property)
+	tint = Color(tint.r, tint.g, tint.b, 1.0)
 	match property:
 		&"elastic":
 			_ribbons(1.7, 0.18)
@@ -77,11 +82,11 @@ func _ready() -> void:
 				_ends.append(v.normalized())
 		&"edged":
 			for i in 2:
-				_glints.append(NenFx.glow(self, tint, radius * 0.5, 3.4))
+				_glints.append(NenFx.glow(self, HatsuTint.core(tint), radius * 0.5, 3.4))
 			_ribbons(3.0, 0.2)
 		&"electric":
 			_ribbons(3.2, 0.25)
-			_glints.append(NenFx.glow(self, tint, radius * 2.4, 1.2))
+			_glints.append(NenFx.glow(self, HatsuTint.haze(tint), radius * 2.4, 1.2))
 		&"heavy":
 			var dense := Color(tint.r * 0.82, tint.g * 0.82, tint.b * 0.86)
 			_particles = NenFx.wisps(self, dense, {"radius": radius * 0.8, "direction": Vector3.DOWN, "spread": 25.0,

@@ -122,6 +122,29 @@ class Profile:
 	## Get-up when floored: chance of a kip-up (skilled) and of a roll-away.
 	var kip_up := 0.0
 	var roll_away := 0.2
+	## The information war (HatsuKnowledge, KnowledgeWatch). A novice is
+	## honest and readable: every one of these is 0 for it.
+	## Seconds at the start of a bout it keeps its own Hatsu back and probes
+	## (measures, feints, waits) to see yours first.
+	var probe_time := 0.0
+	## Chance a Hatsu move is cast under In (cloaked: only Gyo sees it).
+	var cloak_chance := 0.0
+	## Chance it fakes a Hatsu tell (begins the name, breaks it off, hits the
+	## opening) once you know that move's tell.
+	var hatsu_feint := 0.0
+	## Chance it keeps its strongest move back until you have committed (a
+	## whiff, a broken guard, a cast of your own, a recovery).
+	var save_best := 0.0
+	## Chance per decision it looks with Gyo when you go quiet or it suspects
+	## something laid under In.
+	var gyo_quiet := 0.0
+	## How strongly it prefers moves you haven't seen yet (surprise).
+	var prefers_unseen := 0.0
+	## How fast it learns your Hatsu (HatsuKnowledge.acuity): a reader's skill.
+	var learns := 1.0
+	## How fully it turns what it knows of your Hatsu into answers (reacting
+	## to a known tell, breaking a known hold sooner).
+	var counters_known := 0.0
 
 
 static func progress_for(level: int) -> NenProgress:
@@ -201,4 +224,20 @@ static func profile_from(p: NenProgress, level: int) -> Profile:
 	out.tech_chance = lerpf(0.1, 0.85, control)
 	out.kip_up = [0.0, 0.25, 0.6][tier]
 	out.roll_away = [0.15, 0.35, 0.3][tier]
+	cunning(out)
 	return out
+
+
+## The information war by tier: a novice honest and readable, a steady
+## fighter starting to use what it learns, an adept who hides its Hatsu,
+## probes yours first, baits with false tells and saves its best.
+static func cunning(out: Profile) -> void:
+	var tier := out.level
+	out.probe_time = [0.0, 3.0, 7.0][tier]
+	out.cloak_chance = [0.0, 0.0, 0.55][tier] if out.uses_in else 0.0
+	out.hatsu_feint = [0.0, 0.12, 0.3][tier]
+	out.save_best = [0.0, 0.3, 0.85][tier]
+	out.gyo_quiet = [0.0, 0.2, 0.55][tier]
+	out.prefers_unseen = [0.0, 0.35, 0.8][tier]
+	out.learns = lerpf(0.5, 1.2, out.read_chance)
+	out.counters_known = [0.15, 0.6, 1.0][tier]

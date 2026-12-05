@@ -24,6 +24,7 @@ func _initialize() -> void:
 	_test_conditions_catalog()
 	_test_preconditions()
 	_test_vows_broken()
+	_test_color_saved()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -235,6 +236,40 @@ func _test_vows_broken() -> void:
 	_check(C.penalty(&"vow_no_gyo", 0).penalty == C.Penalty.SEAL
 		and C.penalty(&"vow_no_gyo", 1).penalty == C.Penalty.BURNOUT
 		and C.penalty(&"vow_no_gyo", 2).penalty == C.Penalty.LOSS, "vow levels are their penalties")
+
+
+## The ability's colour (HatsuTint) is saved with the design; an old save
+## without one derives it; per-move colours ride beside the moves; JSON
+## (net profiles, save files) keeps it.
+func _test_color_saved() -> void:
+	var old := HatsuDesign.composed("Haru's Taffy", [HatsuParts.make_move("Stretch", &"tether", [&"pull"], &"elastic")])
+	var plain := old.to_dict()
+	_check(not plain.has("color"), "an unchosen colour is not written (old format stays as it was)")
+	var loaded := HatsuDesign.from_dict(plain)
+	_check(loaded.color.a == 0.0, "a save without a colour loads as derived (AUTO)")
+	var derived := loaded.aura_color()
+	_check(derived.r > derived.g and derived.b > derived.g, "the derived colour of an elastic design is violet-pink (%s)" % derived)
+	old.color = Color(0.56, 0.92, 0.86)
+	var data := old.to_dict()
+	_check(str(data.get("color", "")) == "#" + Color(0.56, 0.92, 0.86).to_html(false), "a chosen colour is saved as #rrggbb")
+	var back := HatsuDesign.from_dict(data)
+	_check(back.color.is_equal_approx(Color(Color(0.56, 0.92, 0.86).to_html(false))), "the chosen colour loads back")
+	_check(back.to_dict() == data, "a design with a colour round-trips")
+	var json: Dictionary = JSON.parse_string(JSON.stringify(data))
+	_check(HatsuDesign.from_dict(json).color.is_equal_approx(back.color), "the colour survives JSON (saves, net profiles)")
+	old.moves.append(HatsuParts.make_move("Snap", &"shot", [&"impact"], &"plain"))
+	old.moves[1]["tint"] = Color(1.0, 0.72, 0.38)
+	var with_move := old.to_dict()
+	_check(with_move.has("move_tints") and str(with_move.move_tints[0]) == "" and str(with_move.move_tints[1]).begins_with("#"),
+		"a move's own colour is saved beside the moves")
+	var mback := HatsuDesign.from_dict(with_move)
+	_check(mback.moves[1].has("tint") and not mback.moves[0].has("tint"), "a move's own colour loads back onto that move only")
+	_check(HatsuTint.of_move(mback.moves[1], mback).is_equal_approx(HatsuTint.luminous(mback.moves[1].tint)),
+		"a move's own colour wins over the design's")
+	_check(HatsuTint.of_move(mback.moves[0], mback).is_equal_approx(HatsuTint.luminous(mback.color)),
+		"a move without one takes the design's")
+	var junk := HatsuDesign.from_dict({"name": "X", "color": "not a colour", "move_tints": 5})
+	_check(junk.color.a == 0.0, "a broken colour in saved data falls back to derived")
 
 
 func _mentions(problems: Array[String], text: String) -> bool:

@@ -43,6 +43,12 @@ extends Node3D
 ##   feet shed a few dense focus licks (SPLIT_FOCUS), and each step of the
 ##   split gives a soft whoosh. Another player's puppet draws its lean only
 ##   as far as the local player's Gyo reads it (as OpponentAura does).
+## - A Hatsu in its colour (HatsuTint.activity): while a move is gathered
+##   (charge) or out, and in a short flare as it is cast, the outer smoke
+##   leans toward the ability's colour in rising bands (AuraFlame.set_hatsu)
+##   and the wisps, focus licks and body light follow; the skin-near core
+##   stays light. It drains back to the white aura as the move ends. A cast
+##   hidden under In shows its colour only as far as the looker's Gyo reads.
 ## - Children for the techniques: KoVisual (fist), GyoVisual (eyes), EnSense
 ##   (the sphere and what it feels) and KenVisual.
 
@@ -157,6 +163,14 @@ var _awaken_time := -1.0
 var _split_seen := 1.0
 var _bias_heard := 0.0
 var _awaken_strength := 0.0
+## The Hatsu colour the smoke leans toward now, how far (eased), and the
+## timer that re-reads it (10 Hz: it changes with the move, not per frame).
+var hatsu_tint := Color(0.92, 0.96, 1.0)
+var hatsu_lean := 0.0
+var _hatsu_target := 0.0
+var _hatsu_read := 0.0
+## Most the wisps and light take of the colour (the flame takes it all).
+const HATSU_WISP_SHARE := 0.6
 
 
 func _ready() -> void:
@@ -236,7 +250,11 @@ func _process(delta: float) -> void:
 	flame.wild = clampf(_unsteady * 1.2, 0.0, 0.8)
 	# Leaking aura isn't held in a sheath: only a faint, ragged outline.
 	flame.opacity = 0.4 if aura.mode == AuraState.Mode.LEAK else 1.0
+	_update_hatsu_tint(delta)
+	flame.set_hatsu(hatsu_tint, _hatsu_target)
 	flame.update(delta)
+	hatsu_lean = flame.hatsu_shown
+	var smoke_color := aura_color.lerp(hatsu_tint, hatsu_lean * HATSU_WISP_SHARE)
 
 	var output := clampf(shown / ceiling, 0.0, 1.0)
 	# Leaking aura isn't held: it wanders off in every direction instead of rising in a sheath.
@@ -251,7 +269,7 @@ func _process(delta: float) -> void:
 		# An unsteady Ten frays: wisps escape sideways like a slow leak.
 		_wisp_material.spread = 160.0 if leaking else lerpf(15.0, 110.0, _unsteady)
 		_wisp_material.initial_velocity_max = 0.6 if leaking else lerpf(0.35, 0.55, _unsteady)
-		_wisp_material.color = Color(aura_color, 0.4 if leaking else clampf(shown * 0.06, 0.0, 0.15))
+		_wisp_material.color = Color(smoke_color, 0.4 if leaking else clampf(shown * 0.06, 0.0, 0.15))
 		if ken_look > 0.01:
 			# Ken holds its aura close: slow, short-lived, hugging the body.
 			_wisp_material.gravity = _wisp_material.gravity.lerp(Vector3(0.0, 0.35, 0.0), ken_look)
@@ -267,7 +285,7 @@ func _process(delta: float) -> void:
 			wisp.global_position = bone_position(_wisp_bones[i])
 
 	# A concentrated fist or foot spews dense, churning aura.
-	_focus_material.color = Color(aura_color, clampf(0.35 + 0.2 * shown, 0.0, 0.8))
+	_focus_material.color = Color(smoke_color, clampf(0.35 + 0.2 * shown, 0.0, 0.8))
 	_focus_material.gravity = Vector3(0.0, 0.8 + 0.5 * shown, 0.0)
 	var offence := maxf(nen.flow.bias_applied, 0.0) * _split_seen
 	for i in _focus_wisps.size():
@@ -283,6 +301,7 @@ func _process(delta: float) -> void:
 	# The body light dims with the torso's share (Ko pulls it into the fist).
 	_light.light_energy = maxf(0.0, shown - 0.7) * 0.6 * clampf(_region_tip[AuraFlow.Region.TORSO], 0.0, 1.0) * in_visibility
 	_light.global_position = bone_position(_wisp_bones[1])
+	_light.light_color = smoke_color
 
 	var ren_power := aura.ren_power if aura.mode == AuraState.Mode.REN else 0.0
 	_ground_dust.emitting = shown > 2.0 and player.is_on_floor() and not aura.ken
@@ -438,6 +457,27 @@ func _in_veil(delta: float) -> float:
 	en_visibility = lerpf(en_visibility, en_target, 1.0 - exp(-10.0 * delta))
 	# Not cut off as in Zetsu: a thin skin of it always stays.
 	return lerpf(0.1, 1.0, in_visibility)
+
+
+## Reads what the user's Hatsu is doing (HatsuTint.activity) a few times a
+## second: its colour and how far the smoke should lean. Under In the lean
+## shows only as far as the looker sees the ability (NenFx.concealment_of),
+## and Specialization's colour shimmers (opal, not a rainbow).
+func _update_hatsu_tint(delta: float) -> void:
+	_hatsu_read -= delta
+	if _hatsu_read <= 0.0:
+		_hatsu_read = 0.1
+		var user: Object = player if player else nen
+		var act := HatsuTint.activity(user)
+		hatsu_tint = act.color
+		var seen := 1.0
+		if player:
+			var c := NenFx.concealment_of(player)
+			if c.x > 0.0:
+				seen = lerpf(c.y, 1.0, clampf(viewer_gyo(), 0.0, 1.0))
+		_hatsu_target = float(act.amount) * seen
+		if _hatsu_target > 0.0 and nen and nen.hatsu and HatsuTint.iridescent(nen.hatsu.category):
+			hatsu_tint = HatsuTint.shimmer(hatsu_tint, _time)
 
 
 ## Gyo of whoever is looking at this body (strength x clarity): the user's

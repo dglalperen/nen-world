@@ -31,6 +31,8 @@ const LINES := {
 	&"counter_field": ["I'm not stepping in that.", "Keep your field."],
 	&"counter_ranged": ["Same angle again?", "I've seen that one."],
 	&"counter_guard": ["Guard up after you swing!", "There's the gap."],
+	&"read_you": ["Saw that one coming.", "You did that last time too.", "I know that one now."],
+	&"remember_you": ["I remember how you fight.", "I've been thinking about your last bout."],
 	&"hit_hard": ["Ow. Good one.", "That one I felt."],
 	&"yield": ["I yield. That was good.", "Enough, enough. You win."],
 	&"won": ["Breathe. Then again.", "Rest a moment."],

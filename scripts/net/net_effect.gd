@@ -30,10 +30,13 @@ var first := true
 var potencies := PackedFloat32Array()
 
 
-## A design's key: a hash over its moves (what effects index into), sent in
-## the caster's profile and with every effect.
+## A design's key: a hash over its moves (what effects index into) and its
+## colours, sent in the caster's profile and with every effect. Puppets
+## rebuild a design only when the key changes, so a change of colour alone
+## must change it too (else other players kept the old colour).
 static func design_key_of(design_data: Dictionary) -> int:
-	return hash(var_to_str(design_data.get("moves", []))) & 0x7FFFFFFF
+	return hash(var_to_str([design_data.get("moves", []), design_data.get("color", ""),
+		design_data.get("move_tints", [])])) & 0x7FFFFFFF
 
 
 ## The potencies of `move` from a move_potencies() dictionary, as a list.

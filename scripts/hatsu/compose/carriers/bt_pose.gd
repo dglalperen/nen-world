@@ -56,3 +56,27 @@ static func ease_out(t: float) -> float:
 static func tremor(w: float, rate := 1.0) -> float:
 	var t := Time.get_ticks_msec() * 0.001 * rate
 	return (sin(t * 47.0) + 0.6 * sin(t * 71.0 + 1.3)) * 0.35 * w
+
+
+## Where a user's hand is drawn now (0 = left, 1 = right), for a cast tell:
+## the fist from its PlayerCombat, else a point before the chest on that
+## side (a partner or puppet without one).
+static func hand_point(user: Node3D, side: int) -> Vector3:
+	if user == null:
+		return Vector3.ZERO
+	var combat: Variant = user.get(&"combat")
+	if combat is Object and is_instance_valid(combat) and (combat as Object).has_method(&"fist_position"):
+		return (combat as Object).call(&"fist_position", side)
+	var body: Variant = user.get(&"visual")
+	var basis: Basis = (body as Node3D).global_basis if body is Node3D else user.global_basis
+	var left := basis.x * (0.22 if side == 0 else -0.22)
+	return user.global_position + Vector3.UP * 1.2 + basis.z * 0.35 + left
+
+
+## Before the chest between the hands (a two-handed cast, a self carrier).
+static func chest_point(user: Node3D) -> Vector3:
+	if user == null:
+		return Vector3.ZERO
+	var body: Variant = user.get(&"visual")
+	var basis: Basis = (body as Node3D).global_basis if body is Node3D else user.global_basis
+	return user.global_position + Vector3.UP * 1.3 + basis.z * 0.3

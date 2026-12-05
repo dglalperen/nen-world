@@ -31,6 +31,9 @@ func _initialize() -> void:
 	await _test_launch_and_tumble()
 	await _test_wall_splat()
 	await _test_own_flare()
+	await _test_knowledge_on_the_player()
+	await _test_counter_window()
+	await _test_false_tell_and_cloak()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	_world.queue_free()
 	await process_frame
@@ -227,5 +230,165 @@ func _test_own_flare() -> void:
 	_check(pose.ren_flare > 0.5 or float(p.get(&"_flare_pose")) > 0.0, "the open-chest flare pose shows")
 	p.set(&"opponent", null)
 	target.queue_free()
+	p.queue_free()
+	await _frames(2)
+
+
+## A stand-in for the local player in the knowledge tests: in group
+## "player", with a step that can be put mid-dodge (PlayerMoves duck-typed).
+class Fake extends CharacterBody3D:
+	var moves := FakeMoves.new()
+	func _ready() -> void:
+		add_to_group(&"player")
+
+
+class FakeMoves extends RefCounted:
+	var state := 0
+	var invuln := false
+	func invulnerable() -> bool:
+		return invuln
+
+
+func _knowing_partner() -> Array:
+	var p := await _partner(2)
+	var who := Fake.new()
+	_world.add_child(who)
+	who.global_position = Vector3(0, 0, 2.0)
+	p.set(&"opponent", who)
+	var watch: RefCounted = p.get(&"watch")
+	watch.set(&"book", HatsuKnowledge.Book.new()) # never the player's file
+	watch.begin(who)
+	return [p, who, watch]
+
+
+## KnowledgeWatch on her silk landing on the player: an unknown move in full,
+## a known one braced, a dodge step clear of it only once it is known, an
+## armed Cocoon they never saw laid +15 %, and a bout counted in the book.
+func _test_knowledge_on_the_player() -> void:
+	var got: Array = await _knowing_partner()
+	var p: Node3D = got[0]
+	var who: Fake = got[1]
+	var watch: RefCounted = got[2]
+	var hatsu: OpponentHatsu = p.get(&"hatsu")
+	_check(watch.active and watch.you.bouts == 1 and watch.mine.bouts == 1, "a bout begins both records (you of her, her of you)")
+	_check((p.get(&"brain") as OpponentBrain).knowledge == watch.mine, "her brain reads her record of your Hatsu")
+	var line_i := hatsu.index_of(OpponentHatsu.LINE)
+	var contact := HatsuContact.new()
+	contact.target = who
+	contact.caster = p
+	contact.move = hatsu.design.moves[line_i]
+	var unknown := float(p.call(&"hatsu_factor_on", contact, line_i))
+	_check(unknown > 0.98, "Spindle Line unknown: it lands all but in full (only a first bout's familiarity: %.3f)" % unknown)
+	who.moves.state = 1
+	watch.step(DT)
+	_check(float(p.call(&"hatsu_factor_on", contact, line_i)) > 0.0, "a dodge step outside its i-frames doesn't beat an unknown move")
+	who.moves.state = 0
+	watch.step(0.3) # Past the step's grace.
+	watch.you.gyo_read(contact.move, 3.0, 1.0)
+	var braced := float(p.call(&"hatsu_factor_on", contact, line_i))
+	_check(braced < 0.85 and braced >= 0.79, "read in full: braced against it (%.2f)" % braced)
+	who.moves.state = 1
+	watch.step(DT)
+	_check(float(p.call(&"hatsu_factor_on", contact, line_i)) == 0.0 and watch.read_dodges == 1, "known: the whole step is clear of it (wider i-frames)")
+	who.moves.state = 0
+	watch.step(0.3)
+	var cocoon_i := hatsu.index_of(OpponentHatsu.COCOON)
+	var aura: AuraState = p.get(&"aura")
+	aura.reserve = aura.stats.reserve_max
+	_check(hatsu.use(OpponentHatsu.COCOON), "Cocoon is armed")
+	var trap := hatsu.trap_ids[cocoon_i]
+	_check(trap != 0 and watch.you.traps.has(trap) and watch.you.trap_known(trap), "armed in plain sight: the player knows it lies there")
+	var c2 := HatsuContact.new()
+	c2.target = who
+	c2.caster = p
+	c2.move = hatsu.design.moves[cocoon_i]
+	var open := float(p.call(&"hatsu_factor_on", c2, cocoon_i))
+	_check(open > 0.97 and open <= 1.0, "a Cocoon they saw armed lands plain (%.2f)" % open)
+	hatsu.disarm(OpponentHatsu.COCOON)
+	await _frames(1)
+	hatsu.cloak = 0.9
+	(hatsu._cooldown as Array)[cocoon_i] = 0.0
+	_check(hatsu.use(OpponentHatsu.COCOON), "armed again, under In")
+	var hidden_trap := hatsu.trap_ids[cocoon_i]
+	_check(hidden_trap != trap and not watch.you.trap_known(hidden_trap), "laid under In: a fresh trap the player doesn't know")
+	var sprung := float(p.call(&"hatsu_factor_on", c2, cocoon_i))
+	_check(sprung > open * 1.1, "springs on someone who never saw it: +15 %% (%.2f)" % sprung)
+	hatsu.cloak = 0.0
+	hatsu.cancel()
+	p.call(&"reset_to", Vector3.ZERO, 0.0)
+	_check(not watch.active, "the bout's end closes the watch")
+	who.queue_free()
+	p.queue_free()
+	await _frames(2)
+
+
+## A clean light blow breaks a tell the player knows (the counter window);
+## an unknown tell needs a real hit to break.
+func _test_counter_window() -> void:
+	var got: Array = await _knowing_partner()
+	var p: Node3D = got[0]
+	var who: Fake = got[1]
+	var watch: RefCounted = got[2]
+	var hatsu: OpponentHatsu = p.get(&"hatsu")
+	var light := _strike(4.0, Vector3(0, 0, -1))
+	light.attacker = who
+	_check(bool(p.call(&"use_hatsu", OpponentHatsu.LINE)), "she begins the name")
+	await _frames(2)
+	p.call(&"take_strike", light)
+	_check(int(p.get(&"act")) == _act.HATSU_TELL, "unknown: a light blow doesn't break her tell")
+	p.call(&"_cancel_move")
+	await _frames(30)
+	watch.you.gyo_read(hatsu.move_of(OpponentHatsu.LINE), 3.0, 1.0)
+	(hatsu._cooldown as Array)[hatsu.index_of(OpponentHatsu.LINE)] = 0.0
+	_check(bool(p.call(&"use_hatsu", OpponentHatsu.LINE)), "she begins it again")
+	await _frames(2)
+	_check(float(p.call(&"hatsu_tell_progress")) >= 0.0 and not (p.call(&"telling_move") as Dictionary).is_empty(), "the tell is exposed for the glyph")
+	var light2 := _strike(4.0, Vector3(0, 0, -1))
+	light2.attacker = who
+	p.call(&"take_strike", light2)
+	_check(int(p.get(&"act")) == _act.STAGGER, "known: the same light blow breaks the tell (the counter window)")
+	_check(int(hatsu.uses.get(OpponentHatsu.LINE, 0)) == 0, "and the line never goes out")
+	p.call(&"reset_to", Vector3.ZERO, 0.0)
+	who.queue_free()
+	p.queue_free()
+	await _frames(2)
+
+
+## A false tell: the name begun and broken off, no move spent. A cast under
+## In teaches the player nothing of what it is, but her spoken name still
+## gives away the rule (Spoken Name).
+func _test_false_tell_and_cloak() -> void:
+	var got: Array = await _knowing_partner()
+	var p: Node3D = got[0]
+	var who: Fake = got[1]
+	var watch: RefCounted = got[2]
+	var hatsu: OpponentHatsu = p.get(&"hatsu")
+	_check(bool(p.call(&"_start_hatsu", OpponentHatsu.LINE, true, false)), "a false tell begins")
+	var broke := false
+	for i in 90:
+		await physics_frame
+		if int(p.get(&"act")) != _act.HATSU_TELL:
+			broke = true
+			break
+	_check(broke and int(hatsu.uses.get(OpponentHatsu.LINE, 0)) == 0, "it is broken off before the name ends; nothing goes out")
+	_check(watch.you.tells == 1 and watch.you.feints == 1, "the player saw a tell come to nothing")
+	p.call(&"_cancel_move")
+	await _frames(40)
+	(hatsu._cooldown as Array)[hatsu.index_of(OpponentHatsu.LINE)] = 0.0
+	(p.get(&"aura") as AuraState).reserve = (p.get(&"aura") as AuraState).stats.reserve_max
+	_check(bool(p.call(&"_start_hatsu", OpponentHatsu.LINE, false, true)), "a cast under In begins")
+	_check(hatsu.cloak > 0.3, "the cast is cloaked (%.2f)" % hatsu.cloak)
+	var fired := false
+	for i in 120:
+		await physics_frame
+		if int(hatsu.uses.get(OpponentHatsu.LINE, 0)) > 0:
+			fired = true
+			break
+	var line := hatsu.move_of(OpponentHatsu.LINE)
+	_check(fired, "the cloaked line goes out")
+	_check(watch.you.facet(line, HatsuKnowledge.Facet.CARRIER) == 0.0, "eyes without Gyo learn nothing of what it is")
+	_check(watch.you.facet(line, HatsuKnowledge.Facet.CONDITIONS) > 0.0, "but her spoken name gives the rule away (In hides aura, not a voice)")
+	p.call(&"reset_to", Vector3.ZERO, 0.0)
+	who.queue_free()
 	p.queue_free()
 	await _frames(2)

@@ -15,6 +15,13 @@ func _technique_path() -> String:
 	return "res://scripts/nen/hatsu/transmutation.gd"
 
 
+## The tell: the colour cracks over both fists as they charge.
+func _begin(charge: float) -> void:
+	super(charge)
+	for side in 2:
+		cast_flash(BtPose.hand_point(player, side), 0.36)
+
+
 ## Latched (charged, a Riposte): the fists stay charged until a blow discharges.
 func _latch_time() -> float:
 	return 6.0

@@ -23,6 +23,10 @@ extends Control
 ## Long Hatsu status (vows: "Sealed 3:12 · Chant 0.4 s · 2 of 3 uses left")
 ## wraps onto a second line rather than being cut; the keys live in the
 ## control hints at the top, not here.
+##
+## A composed Hatsu gets its moves as slots in a HatsuBar sat just above
+## this panel (made here, so it shares the row's scale): the input of each,
+## its state and cost, In, the Ryu lean and En's traps.
 
 const PANEL_SIZE := Vector2(340, 150)
 const HEX_CENTRE := Vector2(76, 72)
@@ -59,6 +63,9 @@ var _last_type := -1
 var _kanji_font := SystemFont.new()
 var _refused := 0.0
 const COLOR_SEAL := Color(0.86, 0.25, 0.2)
+## The composed Hatsu's move slots, above this panel (see the header).
+var hatsu_bar: HatsuBar
+const BAR_GAP := 8.0
 
 
 func _ready() -> void:
@@ -86,6 +93,11 @@ func _process(delta: float) -> void:
 				_refused = 1.0)
 		_last_type = _nen.nen_type
 		_known = 1.0 if _nen.type_known else 0.0
+		hatsu_bar = HatsuBar.new()
+		hatsu_bar.name = "HatsuBar"
+		add_child(hatsu_bar)
+		hatsu_bar.position = Vector2(0.0, -HatsuBar.PANEL_SIZE.y - BAR_GAP)
+		hatsu_bar.bind(_nen)
 		_ring = float(_nen.hatsu_category)
 		_ring_ready = true
 	_time += delta

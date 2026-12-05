@@ -18,6 +18,12 @@ func _technique_path() -> String:
 	return "res://scripts/nen/hatsu/specialization.gd"
 
 
+## The tell: the colour flares at the chest as the kept path is called up.
+func _begin(charge: float) -> void:
+	super(charge)
+	cast_flash(BtPose.chest_point(player), 0.5)
+
+
 func _tick(delta: float) -> void:
 	super(delta)
 	var travelling := float(technique.get("_travel_t")) >= 0.0

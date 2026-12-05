@@ -28,6 +28,11 @@ static func part_params() -> Array[Dictionary]:
 	]
 
 
+## The shaper's min_shape_time / set_time as written (scaled per use by windup()).
+var _base_shape_time := 0.18
+var _base_set_time := 0.45
+
+
 func _ready() -> void:
 	_shaper = ConjurationShaper.new()
 	_shaper.name = "Shaper"
@@ -37,11 +42,14 @@ func _ready() -> void:
 	_shaper.deliver = _on_reached
 	_shaper.manifested.connect(refresh_visibility)
 	_shaper.property = property
+	_shaper.tint = aura_tint()
 	_shaper.rise_scale = HatsuProperty.speed_scale(property)
 	_shaper.push_scale = HatsuProperty.impact_scale(property)
 	add_child(_shaper)
 	_configure(_shaper)
 	_shaper.potency = potency
+	_base_shape_time = _shaper.min_shape_time
+	_base_set_time = _shaper.set_time
 
 
 ## Override: the form and its tuning.
@@ -61,7 +69,14 @@ func begin(_charge: float) -> void:
 	_used = true
 	_held_frames = 0
 	_shaper.potency = potency
+	# The shape clears and sets at this use's tempo (windup()): a master's sooner.
+	_shaper.min_shape_time = windup(_base_shape_time)
+	_shaper.set_time = windup(_base_set_time)
 	_shaper.press()
+	# The tell: the hands flash in the construct's colour as shaping starts.
+	if player:
+		var forward: Vector3 = player.visual.global_basis.z if player.get(&"visual") is Node3D else -player.global_basis.z
+		cast_flash(player.global_position + Vector3.UP * 1.15 + forward * 0.4, 0.5)
 
 
 func hold(delta: float) -> void:

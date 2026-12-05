@@ -6,7 +6,9 @@ extends Node3D
 ## - sticky strands drawn out between the surface and a lifting palm or sole:
 ##   they sag while slack, neck down as they stretch, then snap and recoil,
 ## - a faint puff of aura where a limb slaps onto the surface.
-## Everything is subtle: the aura is white smoke with a slight pearl tint.
+## Everything is subtle: smoke in the ability's colour (HatsuTint; the plain
+## Transmutation shade is a pearl white). `tint` left AUTO resolves from the
+## technique it hangs under, re-read as a fresh cling begins.
 
 const FILM_SHADER := preload("res://shaders/hatsu_transmutation_film.gdshader")
 const STRAND_SHADER := preload("res://shaders/hatsu_transmutation_strand.gdshader")
@@ -27,7 +29,8 @@ const SURFACE_OFFSET := 0.006
 
 ## Supplies the limbs' current positions while strands are attached.
 var gait: ClingGait
-var tint := Color(1.0, 0.97, 0.9)
+var tint := HatsuTint.AUTO
+var _auto_tint := true
 ## 0..1 scale on everything (the technique's power).
 var strength := 1.0
 
@@ -69,6 +72,8 @@ func _ready() -> void:
 	top_level = true
 	global_transform = Transform3D.IDENTITY
 	_rng.randomize()
+	_auto_tint = tint.a <= 0.0
+	tint = _owner_tint() if _auto_tint else Color(tint, 1.0)
 	_film_material = ShaderMaterial.new()
 	_film_material.shader = FILM_SHADER
 	_film_material.set_shader_parameter("tint", tint)
@@ -85,7 +90,30 @@ func _ready() -> void:
 	set_process(false)
 
 
+## The colour of the technique this hangs under.
+func _owner_tint() -> Color:
+	var owner_node := get_parent()
+	return Color(HatsuTint.of(owner_node), 1.0) if owner_node else NenFx.AURA_WHITE
+
+
+## Re-colours the films, strands and puffs.
+func set_tint(c: Color) -> void:
+	tint = Color(c, 1.0)
+	if _film_material == null:
+		return
+	_film_material.set_shader_parameter("tint", tint)
+	_strand_material.set_shader_parameter("tint", tint)
+	for puff in _puffs:
+		var m := puff.process_material as ParticleProcessMaterial
+		if m:
+			m.color = Color(HatsuTint.haze(tint), 0.35)
+
+
 func on_planted(limb: int, anchor: Vector3, normal: Vector3) -> void:
+	if _auto_tint and not is_processing():
+		var c := _owner_tint()
+		if not c.is_equal_approx(tint):
+			set_tint(c)
 	var film := Film.new()
 	film.position = anchor
 	film.normal = normal
@@ -291,7 +319,7 @@ func _build_puffs() -> void:
 		material.scale_min = 0.6
 		material.scale_max = 1.3
 		material.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.3, 1.0), Vector2(1, 1.5)])
-		material.color = Color(tint, 0.35)
+		material.color = Color(HatsuTint.haze(tint), 0.35)
 		material.color_ramp = AuraVisual.fade_ramp()
 		material.turbulence_enabled = true
 		material.turbulence_noise_strength = 1.2

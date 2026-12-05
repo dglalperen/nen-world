@@ -15,11 +15,20 @@ extends Node3D
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
 ## Specialization's accent, as Foresight's screen: a cold lilac white.
 const TINT := Color(0.9, 0.86, 1.0)
+
 const BAND_HEIGHT := 1.0
 const BAND_WIDTH := 0.07
 const ARRIVE_TIME := 0.6
 
 var player: Player
+## The trace's colour (HatsuTint): AUTO resolves from the technique (or its
+## host carrier) it hangs under, re-read each time the path is first shown,
+## so a design edit shows on the next use. Specialization shimmers: the
+## band's hue drifts a little along its length (HatsuTint.shimmer).
+var tint := HatsuTint.AUTO
+var _auto_tint := true
+var _shown_tint := TINT
+var _iridescent := false
 var _path: Array[Dictionary] = []
 var _strength := 0.0
 ## -1 while only shown; 0..1 along the path while travelling back.
@@ -41,6 +50,8 @@ func _ready() -> void:
 	top_level = true
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	global_transform = Transform3D.IDENTITY
+	_auto_tint = tint.a <= 0.0
+	_shown_tint = _owner_tint() if _auto_tint else Color(tint, 1.0)
 	_band_mat = StandardMaterial3D.new()
 	_band_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_band_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -58,7 +69,7 @@ func _ready() -> void:
 	var visual := player.get_node_or_null("AuraVisual") as AuraVisual
 	_ghost_glow_mat = ShaderMaterial.new()
 	_ghost_glow_mat.shader = GLOW_SHADER
-	_ghost_glow_mat.set_shader_parameter("color", TINT)
+	_ghost_glow_mat.set_shader_parameter("color", HatsuTint.core(_shown_tint))
 	_ghost_glow_mat.set_shader_parameter("noise_tex", visual.noise if visual else null)
 	_ghost_glow_mat.set_shader_parameter("core", 0.12)
 	_ghost_glow_mat.set_shader_parameter("halo", 0.45)
@@ -83,21 +94,51 @@ func _ready() -> void:
 	_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_ring_mat.albedo_color = Color(TINT, 0.0)
+	_ring_mat.albedo_color = Color(HatsuTint.rim(_shown_tint), 0.0)
 	_ring = MeshInstance3D.new()
 	_ring.mesh = torus
 	_ring.material_override = _ring_mat
 	_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_ring)
 	_light = OmniLight3D.new()
-	_light.light_color = TINT
+	_light.light_color = _shown_tint
 	_light.omni_range = 3.0
 	add_child(_light)
 	clear()
 
 
+## The colour of the technique this hangs under.
+func _owner_tint() -> Color:
+	var owner_node := get_parent()
+	var c := HatsuTint.of(owner_node) if owner_node else HatsuTint.of_user(player)
+	var category: Variant = owner_node.get(&"category") if owner_node else null
+	_iridescent = category != null and HatsuTint.iridescent(int(category))
+	return Color(c, 1.0)
+
+
+## Re-colours the band, ghost, wake, ring and light.
+func set_tint(c: Color) -> void:
+	_shown_tint = Color(c, 1.0)
+	tint = _shown_tint
+	if _ghost_glow_mat == null:
+		return
+	_ghost_glow_mat.set_shader_parameter("color", HatsuTint.core(_shown_tint))
+	_ring_mat.albedo_color = Color(HatsuTint.rim(_shown_tint), _ring_mat.albedo_color.a)
+	_light.light_color = _shown_tint
+	for p: GPUParticles3D in [_ghost, _wake]:
+		var m := p.process_material as ParticleProcessMaterial
+		if m:
+			m.color = Color(HatsuTint.haze(_shown_tint), m.color.a)
+
+
 ## Shows the path (newest sample first) at `strength` 0..1+.
 func show_path(path: Array[Dictionary], strength: float) -> void:
+	if _auto_tint and _strength <= 0.0:
+		var c := _owner_tint()
+		if not c.is_equal_approx(_shown_tint):
+			var keep_auto := _auto_tint
+			set_tint(c)
+			_auto_tint = keep_auto
 	_path = path
 	_strength = strength
 	_travel = -1.0
@@ -206,6 +247,8 @@ func _draw_band() -> void:
 	for k in points.size() - 1:
 		var a := points[k]
 		var b := points[k + 1]
+		# Specialization's opal play: the hue drifts a little along the band.
+		var band := HatsuTint.shimmer(_shown_tint, t * 0.6 + float(k) * 0.12) if _iridescent else _shown_tint
 		var along := (b - a)
 		var s0 := float(at[k]) / float(count - 1)
 		var s1 := float(at[k + 1]) / float(count - 1)
@@ -220,7 +263,7 @@ func _draw_band() -> void:
 		var uvs := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
 		var alphas := [a0, a0, a1, a1]
 		for i: int in [0, 1, 2, 0, 2, 3]:
-			_band_mesh.surface_set_color(Color(TINT, clampf(alphas[i], 0.0, 1.0)))
+			_band_mesh.surface_set_color(Color(band, clampf(alphas[i], 0.0, 1.0)))
 			_band_mesh.surface_set_uv(uvs[i])
 			_band_mesh.surface_add_vertex(quad[i])
 	_band_mesh.surface_end()
@@ -258,7 +301,7 @@ func _smoke_column() -> GPUParticles3D:
 	process.scale_min = 0.7
 	process.scale_max = 1.3
 	process.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.35, 1.0), Vector2(1, 1.3)])
-	process.color = Color(TINT, 0.36)
+	process.color = Color(HatsuTint.haze(_shown_tint), 0.36)
 	process.color_ramp = AuraVisual.fade_ramp()
 	process.angle_min = 0.0
 	process.angle_max = 360.0
@@ -294,7 +337,7 @@ func _wake_particles() -> GPUParticles3D:
 	process.scale_min = 0.6
 	process.scale_max = 1.2
 	process.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.5), Vector2(0.3, 1.0), Vector2(1, 1.4)])
-	process.color = Color(TINT, 0.4)
+	process.color = Color(HatsuTint.haze(_shown_tint), 0.4)
 	process.color_ramp = AuraVisual.fade_ramp()
 	var particles := GPUParticles3D.new()
 	particles.amount = 120

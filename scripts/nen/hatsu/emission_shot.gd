@@ -43,7 +43,8 @@ const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
 const TRAIL_SHADER := preload("res://shaders/hatsu_emission_trail.gdshader")
 ## Seconds a point of the smoke stream lives.
 const TRAIL_LIFE := 0.34
-## Emission's accent: white aura with the faintest cool cast.
+## Emission's accent: white aura with the faintest cool cast (the house
+## look of a ball nobody coloured; see `tint`).
 const TINT := Color(0.86, 0.94, 1.0)
 ## The haze shell's size relative to the core.
 const HAZE_SCALE := 1.55
@@ -56,6 +57,16 @@ const HIT_RADIUS_SHARE := 0.75
 const MAX_QUERY_RESULTS := 8
 
 var phase := Phase.HELD
+## The ball's colour (HatsuTint). Left AUTO, it takes its shooter's Hatsu
+## colour when it enters the tree (the classic Aura Shot: the design's colour,
+## else Emission's bright shade); a composed carrier sets aura_tint() after
+## create(). The inner core burns near white, the haze shell, glow, inflow
+## and trail carry the colour, the light and loose smoke are paler.
+var tint := HatsuTint.AUTO:
+	set(value):
+		tint = value
+		if is_node_ready():
+			_apply_tint()
 var charge := 0.0
 var power := 1.0
 var shooter: Node3D
@@ -198,6 +209,29 @@ func _ready() -> void:
 	_query.shape = _sphere
 	_query.exclude = _excluded()
 	_apply_size(0.0)
+	if tint.a <= 0.0:
+		tint = HatsuTint.of_user(shooter) if shooter else TINT
+	_apply_tint()
+
+
+## Every colour of the ball from `tint` (HatsuTint's core / haze for the
+## inner core and the soft smoke).
+func _apply_tint() -> void:
+	var c := Color(tint.r, tint.g, tint.b) if tint.a > 0.0 else TINT
+	if _core_mat == null:
+		return
+	_core_mat.set_shader_parameter("color", HatsuTint.core(c))
+	_haze_mat.set_shader_parameter("color", c)
+	_glow_mat.set_shader_parameter("color", c)
+	_light.light_color = HatsuTint.haze(c)
+	_inflow_mat.color = Color(c, _inflow_mat.color.a)
+	_smoke_mat.color = Color(HatsuTint.haze(c), _smoke_mat.color.a)
+	(_trail.material_override as ShaderMaterial).set_shader_parameter("color", c)
+
+
+## The ball's colour as a Color (the house white while unset).
+func shown_tint() -> Color:
+	return Color(tint.r, tint.g, tint.b) if tint.a > 0.0 else TINT
 
 
 ## Held: called every frame by the technique with the palms' point and charge.
@@ -224,7 +258,7 @@ func fire(direction: Vector3) -> void:
 	_smoke_mat.initial_velocity_min = 0.4
 	_smoke_mat.initial_velocity_max = 1.4
 	_smoke_mat.gravity = Vector3(0, 0.6, 0)
-	_smoke_mat.color = Color(TINT, 0.28)
+	_smoke_mat.color = Color(HatsuTint.haze(shown_tint()), 0.28)
 	_smoke.lifetime = 0.6
 
 
@@ -234,7 +268,7 @@ func dissipate() -> void:
 	if phase == Phase.SPENT:
 		return
 	AuraShotBurst.spawn(get_parent(), global_position, -_direction, maxf(_shown_radius, 0.05),
-		AuraShotBurst.Kind.FIZZLE, 0.4 * _fade)
+		AuraShotBurst.Kind.FIZZLE, 0.4 * _fade, shown_tint())
 	NenSfx.play(&"shot_fizzle", global_position, NenSfx.strength_db(_fade, 8.0))
 	_spend()
 
@@ -351,14 +385,14 @@ func _impact(hit: Dictionary) -> void:
 		if shooter and shooter.get(&"combat") != null:
 			shooter.combat.struck.emit(target, result)
 			shooter.combat.hit_stop(lerpf(0.035, 0.075, size))
-		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade)
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade, shown_tint())
 	elif rigid:
 		rigid.apply_impulse(_direction * impulse, point - rigid.global_position)
 		if shooter and shooter.get(&"combat") != null:
 			shooter.combat.struck.emit(rigid, null)
-		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade)
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.TARGET, _fade, shown_tint())
 	else:
-		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade)
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade, shown_tint())
 	_camera_feedback(point, size)
 	NenSfx.shot_landed(point, size * _fade, target != null or rigid != null)
 	landed.emit(result)
@@ -378,11 +412,11 @@ func _deliver_impact(hit: Dictionary, target: Node3D, rigid: RigidBody3D) -> voi
 		_arm(point, normal)
 		return
 	if who:
-		AuraShotBurst.spawn(get_parent(), point, normal, size * (0.6 if stick else 1.0), AuraShotBurst.Kind.TARGET, _fade)
+		AuraShotBurst.spawn(get_parent(), point, normal, size * (0.6 if stick else 1.0), AuraShotBurst.Kind.TARGET, _fade, shown_tint())
 		if shooter and shooter.get(&"combat") != null:
 			shooter.combat.hit_stop(lerpf(0.035, 0.075, size))
 	else:
-		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade)
+		AuraShotBurst.spawn(get_parent(), point, normal, size, AuraShotBurst.Kind.SURFACE, _fade, shown_tint())
 	_camera_feedback(point, size)
 	NenSfx.shot_landed(point, size * _fade, who != null)
 	if who:
@@ -411,13 +445,15 @@ func _step_stuck(delta: float) -> void:
 	_light.light_energy = (0.2 + 0.4 * _launch_charge) * (1.0 - _stuck_time / CLING_TIME)
 
 
-## Composed: tints the ball for the move's property and adds its detail.
+## Composed: the property's temper on the ball (its pace, mist's faintness)
+## and its living detail, in the ball's colour (set `tint` first).
 func dress(property: StringName) -> void:
 	if property == &"plain":
 		return
-	HatsuProperty.dress(_core_mat, property)
-	HatsuProperty.dress(_haze_mat, property)
-	HatsuProperty.make_detail(self, property, AuraShotModel.RADIUS_MAX)
+	HatsuProperty.dress(_core_mat, property, shown_tint())
+	HatsuProperty.dress(_haze_mat, property, shown_tint())
+	_apply_tint() # dress() coloured both alike; the core leans white again.
+	HatsuProperty.make_detail(self, property, AuraShotModel.RADIUS_MAX, shown_tint())
 
 
 ## Share of the launch density left: over distance for a shot (stretched by
@@ -484,7 +520,7 @@ func _arm(point: Vector3, normal: Vector3) -> void:
 	_trail_points.clear()
 	_trail_times.clear()
 	NenSfx.play(&"shot_fizzle", point, -6.0, 0.7)
-	AuraShotBurst.spawn(get_parent(), point, _armed_normal, 0.35, AuraShotBurst.Kind.FIZZLE, 0.3)
+	AuraShotBurst.spawn(get_parent(), point, _armed_normal, 0.35, AuraShotBurst.Kind.FIZZLE, 0.3, shown_tint())
 
 
 func _step_armed(delta: float) -> void:
@@ -576,8 +612,8 @@ func detonate() -> void:
 			if deliver:
 				reached.emit(rigid, rigid.global_position, -out, out, falloff, collider, hit.shape)
 	var size := clampf(blast_radius / 3.0, 0.5, 1.0)
-	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.TARGET, 1.0)
-	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.SURFACE, 0.9)
+	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.TARGET, 1.0, shown_tint())
+	AuraShotBurst.spawn(get_parent(), at, _armed_normal, size, AuraShotBurst.Kind.SURFACE, 0.9, shown_tint())
 	if shooter:
 		# Duck-typed: a Player has a camera rig and combat; a wanderer or Tsumugi may not.
 		var rig: Variant = shooter.get(&"camera_rig")

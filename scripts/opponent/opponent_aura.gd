@@ -47,6 +47,9 @@ const SPLIT_READ_GAIN := 1.6
 const SPLIT_VAGUE_GLOW := 0.18
 
 var _viewer: Player
+## The fighter it belongs to (its parent), whose Hatsu colours the flame.
+var _owner_body: Node3D
+var _tint_read := 0.0
 
 var _bone_region := PackedInt32Array()
 var _bone_depth := PackedFloat32Array()
@@ -96,6 +99,7 @@ func _process(delta: float) -> void:
 	super._process(delta)
 	intensity = owner_intensity
 	_update_flow(delta)
+	_update_hatsu_tint(delta)
 	var shown := _shown + _boost
 	var visible_aura := _sight_shown > 0.01
 	# Wisps follow their region: a drained limb stops smoking.
@@ -122,6 +126,33 @@ func _process(delta: float) -> void:
 		for i in _eye_glow.size():
 			var side := 1.0 if i == 0 else -1.0
 			_eye_glow[i].global_position = head * Vector3(3.2 * side, 9.5, 9.0)
+
+
+## The flame leans toward the fighter's Hatsu colour while a move is
+## gathered or out (HatsuTint.activity, as AuraVisual does for the player),
+## and while the name is spoken (its tell). A cast under In leans only as far
+## as the local player's Gyo sees it (OpponentHatsu.shown_through_cloak).
+func _update_hatsu_tint(delta: float) -> void:
+	_tint_read -= delta
+	if _tint_read > 0.0 or flame == null:
+		return
+	_tint_read = 0.1
+	if _owner_body == null:
+		_owner_body = get_parent() as Node3D
+	var hatsu: Variant = _owner_body.get(&"hatsu") if _owner_body else null
+	if not (hatsu is OpponentHatsu) or (hatsu as OpponentHatsu).design == null:
+		flame.set_hatsu(AURA_COLOR, 0.0)
+		return
+	var h := hatsu as OpponentHatsu
+	var act := HatsuTint.activity(_owner_body)
+	var amount := float(act.get("amount", 0.0))
+	var color: Color = act.get("color", HatsuTint.of_design(h.design))
+	if _owner_body.has_method(&"hatsu_tell_progress"):
+		var u := float(_owner_body.call(&"hatsu_tell_progress"))
+		if u >= 0.0:
+			amount = maxf(amount, 0.3 + 0.5 * u)
+			color = HatsuTint.of_design(h.design)
+	flame.set_hatsu(color, amount * h.shown_through_cloak())
 
 
 ## Relative density at a bone as drawn (root and tip blended by depth,

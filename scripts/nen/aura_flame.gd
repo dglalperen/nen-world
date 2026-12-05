@@ -58,6 +58,14 @@ var surge := 0.0
 ## 0..1: aura nobody is holding steady (an awakening's gush, a novice's
 ## guttering Ten): taller, faster, ragged tongues that sway wide.
 var wild := 0.0
+## The Hatsu colour the outer smoke leans toward while a move is gathered
+## or out, and how far (0..1). Owners set `hatsu_target` / `hatsu_color`
+## each frame (set_hatsu); the flame eases toward it so the colour flows in
+## and drains back to white, never snaps.
+var hatsu_color := Color(0.92, 0.96, 1.0)
+var hatsu_target := 0.0
+## Shown blend (eased toward hatsu_target in update()).
+var hatsu_shown := 0.0
 
 var rig: Skeleton3D
 var flame_material: ShaderMaterial
@@ -70,6 +78,11 @@ var _last_hips := Vector3.ZERO
 var _sent_ken := -1.0
 var _sent_surge := -1.0
 var _sent_wild := -1.0
+var _sent_hatsu := -1.0
+var _sent_hatsu_color := Color(-1, -1, -1)
+## Seconds for the Hatsu colour to flow in, and to drain back to white.
+const HATSU_IN := 0.12
+const HATSU_OUT := 0.45
 var _color := Color(0.92, 0.96, 1.0)
 var _hips := -1
 var _hips_at := Vector3.ZERO
@@ -113,12 +126,29 @@ func setup(source_skeleton: Skeleton3D, noise: Texture3D, color: Color) -> void:
 	rig.skeleton_updated.connect(_on_skeleton_updated)
 
 
+## Eases the shown Hatsu lean: in quickly (the tell reads at once), out
+## slowly (the colour drains from the smoke). Snaps to exactly 0 at the end
+## (is_equal_approx's 1e-5 floor would otherwise leave it hanging).
+func _ease_hatsu(delta: float) -> void:
+	var rate := 1.0 / (HATSU_IN if hatsu_target > hatsu_shown else HATSU_OUT)
+	hatsu_shown = lerpf(hatsu_shown, hatsu_target, 1.0 - exp(-rate * delta))
+	if hatsu_shown < 0.002 and hatsu_target <= 0.0:
+		hatsu_shown = 0.0
+
+
+## The Hatsu colour to lean toward (`amount` 0..1; 0 lets it drain to white).
+func set_hatsu(color: Color, amount: float) -> void:
+	hatsu_color = Color(color.r, color.g, color.b)
+	hatsu_target = clampf(amount, 0.0, 1.0)
+
+
 func _find(bone_name: String) -> int:
 	return rig.find_bone("mixamorig_" + bone_name)
 
 
 ## The look for this frame (bone positions follow in _on_skeleton_updated).
 func update(delta: float) -> void:
+	_ease_hatsu(delta)
 	if rig == null:
 		return
 	var shows := intensity * opacity > 0.004
@@ -134,6 +164,11 @@ func update(delta: float) -> void:
 	if not shows:
 		return
 	var m := flame_material
+	if absf(hatsu_shown - _sent_hatsu) > 0.003 or (hatsu_shown > 0.0 and hatsu_color != _sent_hatsu_color):
+		_sent_hatsu = hatsu_shown
+		_sent_hatsu_color = hatsu_color
+		m.set_shader_parameter("hatsu_mix", hatsu_shown)
+		m.set_shader_parameter("hatsu_color", hatsu_color)
 	m.set_shader_parameter("intensity", intensity)
 	m.set_shader_parameter("ren_ceiling", ren_ceiling)
 	m.set_shader_parameter("opacity", opacity)

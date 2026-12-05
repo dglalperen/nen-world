@@ -45,6 +45,25 @@ extends RefCounted
 ## - An opening (broken guard, whiff) is launched (Move.LAUNCH) and juggled
 ##   with air blows (Move.AIR) up to profile.juggle_hits while they're up.
 
+##
+## The information war (HatsuKnowledge; the numbers by tier in
+## OpponentTier.cunning, by temper in WandererIdentity._season_cunning):
+## - It keeps its own knowledge of the opponent's Hatsu (`knowledge`, fed by
+##   KnowledgeWatch) and answers a tell it knows: steps off a thrown line,
+##   backs out of a field, guards a blow-borne move, braces in Ren against a
+##   hold (tell_reflex). A tell it has seen come to nothing often (a bluffer)
+##   it believes less.
+## - It knows which of its own moves the opponent has seen (`shown`, the
+##   opponent's record of it): an adept prefers what they haven't seen,
+##   saves its strongest for a moment they have committed, and once they
+##   know a tell it begins the name and breaks it off (Plan.feint_hatsu) to
+##   bait the dodge.
+## - It opens with probes: for profile.probe_time it keeps its Hatsu back
+##   (unless they commit), feints more, and waits to see theirs.
+## - It looks with Gyo when they go quiet, or when something of theirs may be
+##   lying hidden (a trap laid where it couldn't see, a move cast under In).
+## - A known hold it breaks sooner and more surely (break_hold).
+
 enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO, HATSU, FLARE }
 enum Move { JAB, HEAVY, KICK, FEINT, LOW_KICK, HIGH_KICK, GRAB, LAUNCH, AIR }
 enum Reflex { NONE, GUARD, SLIP, PARRY, CHECK, FLARE }
@@ -118,6 +137,21 @@ class Seen:
 	var bias := 0.0
 	## Off their feet from its own launch (a juggle window), right now.
 	var airborne := false
+	## A tell of their Hatsu is showing right now, the move (if it reads which
+	## one), and how well it knows that move (HatsuKnowledge.edge, 0 unknown).
+	var their_tell := false
+	var their_tell_move: Dictionary = {}
+	var their_tell_known := 0.0
+	## Seconds since they last threw a blow or a Hatsu.
+	var quiet := 0.0
+	## Something of theirs may be lying hidden: traps laid it doesn't know
+	## about, a cast under In it couldn't read (0..1).
+	var suspect := 0.0
+	## They have used their Hatsu this bout.
+	var shown_hatsu := false
+	## Committed: in their own cast, recovering from a blow, whiffed, guard
+	## broken. The moment for a saved move.
+	var committed := false
 
 
 ## Its own state.
@@ -139,6 +173,12 @@ class Own:
 	var flare_ready := false
 	## Air blows it has landed on their current launch.
 	var juggle := 0
+	## Its strongest move (OpponentHatsu.strongest), how well the opponent
+	## knows each of its moves (id -> HatsuKnowledge.edge), and the ones whose
+	## tell they would recognise (id -> true).
+	var hatsu_best: StringName = &""
+	var hatsu_known := {}
+	var hatsu_tell_known := {}
 
 
 class Plan:
@@ -164,12 +204,20 @@ class Plan:
 	var armour := false
 	## The heavy is held as a charged heavy (a long, coiled wind-up).
 	var charge := false
+	## Action.HATSU: the name is begun and broken off, a false tell (bait).
+	var feint_hatsu := false
+	## Action.HATSU: cast under In (cloaked).
+	var cloak := false
 
 
 var profile: OpponentTier.Profile
 var rng := RandomNumberGenerator.new()
 ## What it has noticed this bout (null = nothing): turns habits against them.
 var notebook: OpponentNotebook
+## What it knows of their Hatsu (KnowledgeWatch.mine), and what they know of
+## its own (KnowledgeWatch.you: the moves it has shown them). Null = nothing.
+var knowledge: HatsuKnowledge
+var shown: HatsuKnowledge
 
 
 func _init(profile_: OpponentTier.Profile = null, seed_ := -1) -> void:
@@ -239,6 +287,13 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.action = Action.GYO
 		plan.reason = "in hides it"
 		return plan
+	# They've gone quiet, or something of theirs may lie hidden: look.
+	if not me.gyo and me.reserve > 0.3 and profile.gyo_quiet > 0.0 \
+			and (seen.quiet > 2.5 or seen.suspect > 0.0 or seen.in_strength > 0.12) \
+			and rng.randf() < profile.gyo_quiet * (0.5 + 0.5 * maxf(seen.suspect, clampf((seen.quiet - 2.5) / 3.0, 0.0, 1.0))):
+		plan.action = Action.GYO
+		plan.reason = "something hidden" if seen.suspect > 0.0 else "they went quiet"
+		return plan
 	# A strong Ren: respect it.
 	if seen.ren > 0.45:
 		if seen.distance < outside + 0.4:
@@ -304,6 +359,13 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.action = Action.HATSU
 		plan.hatsu = hatsu
 		plan.reason = "hatsu %s" % hatsu
+		# They know this tell: show it, break it off, and hit the dodge.
+		if bool(me.hatsu_tell_known.get(hatsu, false)) and rng.randf() < profile.hatsu_feint:
+			plan.feint_hatsu = true
+			plan.reason = "false tell %s" % hatsu
+		elif rng.randf() < profile.cloak_chance * (1.0 - 0.5 * float(me.hatsu_known.get(hatsu, 0.0))):
+			# Hidden while it matters: a move they don't know yet, cast under In.
+			plan.cloak = true
 		return plan
 	# Their field is up and she is just outside it: wait at its edge rather
 	# than walking back in (her line still reaches across).
@@ -341,10 +403,13 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 		plan.move = Move.FEINT
 		plan.reason = "bait parry"
 		return
-	var feint := rng.randf() < profile.feint_chance * (1.6 if seen.ken or seen.guarding else 1.0)
+	var feint_chance := profile.feint_chance * (1.6 if seen.ken or seen.guarding else 1.0)
+	if probing(seen, me):
+		feint_chance += 0.25 # Probing: shows them blows to see what they answer with.
+	var feint := rng.randf() < feint_chance
 	if feint:
 		plan.move = Move.FEINT
-		plan.reason = "feint"
+		plan.reason = "probe" if probing(seen, me) else "feint"
 		return
 	# Through Gyo a leg or the body reads thin: a Ko into the kick there.
 	if read and me.gyo and profile.uses_ko and me.reserve > 0.5 and plan.target != R.HEAD \
@@ -426,12 +491,36 @@ func habit(id: StringName) -> float:
 func choose_hatsu(seen: Seen, me: Own) -> StringName:
 	if me.hatsu_ready.is_empty() or me.since_hatsu < profile.hatsu_gap or seen.health < 0.3:
 		return &""
+	# Probing: its own Hatsu stays back until it has seen theirs (or they commit).
+	if probing(seen, me) and not seen.committed:
+		return &""
+	var pick := _choose_hatsu(seen, me)
+	if pick == &"":
+		return pick
+	# The strongest is kept for when they have committed (while it has others).
+	if pick == me.hatsu_best and me.hatsu_ready.size() > 1 and not seen.committed and rng.randf() < profile.save_best:
+		return &""
+	# A move they already know well is used less; one they haven't seen, gladly.
+	var known := float(me.hatsu_known.get(pick, 0.0))
+	if known > 0.4 and rng.randf() < profile.prefers_unseen * (known - 0.4):
+		return &""
+	return pick
+
+
+## True while it is still probing: early in the bout, before their Hatsu shows.
+func probing(seen: Seen, me: Own) -> bool:
+	return profile.probe_time > 0.0 and me.bout_time < profile.probe_time and not seen.shown_hatsu
+
+
+func _choose_hatsu(seen: Seen, me: Own) -> StringName:
 	if LINE in me.hatsu_ready and seen.distance > profile.reach + 1.2 and seen.distance < me.line_range:
 		var chance := profile.hatsu_chance + 0.35 * habit(&"kites") + 0.2 * habit(&"ranged")
 		if seen.recovering or seen.exhausted:
 			chance += 0.25
-		if me.bout_time < 4.0 and profile.level >= OpponentTier.Level.ADEPT:
-			chance += 0.3 # An opener.
+		if me.bout_time < 4.0 and profile.level >= OpponentTier.Level.ADEPT and profile.probe_time <= 0.0:
+			chance += 0.3 # An opener (a fighter who doesn't probe).
+		if seen.committed and LINE == me.hatsu_best:
+			chance += 0.25 * profile.save_best # The saved move, now they've committed.
 		if seen.guarding:
 			chance *= 0.45 # Ryu on the forearms takes the gum.
 		if seen.ken:
@@ -460,8 +549,33 @@ func counter_after_strike(seen: Seen) -> bool:
 
 
 ## Held by someone's Nen (bind or compel of `strength`): flare Ren to break it?
-func break_hold(strength: float, reserve: float) -> bool:
-	return profile.ren_break > strength and reserve > 0.25 and rng.randf() < 0.6
+## `known` (0..1, HatsuKnowledge.edge of the move holding it): a hold it has
+## read is met with the flare ready, a little stronger and surer.
+func break_hold(strength: float, reserve: float, known := 0.0) -> bool:
+	var k := clampf(known, 0.0, 1.0) * profile.counters_known
+	return profile.ren_break + 0.25 * k > strength and reserve > 0.25 and rng.randf() < 0.6 + 0.3 * k
+
+
+## Their Hatsu tell is showing (`seen.their_tell_move`): what to do about it,
+## if it knows the move (HatsuKnowledge.edge in seen.their_tell_known). A
+## thrown line or shot: step off it; a field or trap: back out; a hold:
+## brace in Ren (FLARE); blows that carry it: guard. Unknown: nothing (the
+## move lands at full surprise). A tell that has often come to nothing is
+## believed less (`knowledge.bluff_rate`).
+func tell_reflex(seen: Seen, flare_ready := false) -> Reflex:
+	if not seen.their_tell or seen.their_tell_move.is_empty() or seen.their_tell_known < HatsuKnowledge.TELL_AT:
+		return Reflex.NONE
+	var believe := 1.0 - (knowledge.bluff_rate() * profile.adapts if knowledge else 0.0)
+	if rng.randf() > profile.counters_known * seen.their_tell_known * believe:
+		return Reflex.NONE
+	var move := seen.their_tell_move
+	for e in HatsuParts.effects_of(move):
+		if StringName(e.get("id", &"")) in [&"bind", &"compel", &"seal"] and flare_ready and seen.distance < FLARE_RANGE:
+			return Reflex.FLARE
+	match HatsuParts.reach(HatsuParts.carrier_of(move)):
+		HatsuParts.Reach.RANGED, HatsuParts.Reach.AREA, HatsuParts.Reach.TRAP, HatsuParts.Reach.CONTROL:
+			return Reflex.SLIP
+	return Reflex.GUARD
 
 
 ## The zone (of `zones`) where their aura is thinnest. Legs read as both legs.

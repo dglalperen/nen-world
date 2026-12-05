@@ -9,8 +9,9 @@ extends BtCarrier
 ## - Gathering (anticipation): the shoulders lift with a breath in, the body
 ##   curls a little round its middle, the hands come in to cup the space in
 ##   front of the solar plexus and the aura is drawn in there from all round
-##   (wisps streaming in, a dense knot of white smoke building, a hot heart
-##   of light; One Point's look at the size of the chest).
+##   (wisps streaming in, a dense knot of smoke building, a hot heart of
+##   light; One Point's look at the size of the chest), all in the
+##   ability's colour (aura_tint()), opened by its cast flash in the hands.
 ## - The pulse: the knot is pushed into the body at once. The chest lifts
 ##   and opens, the arms are thrown down and out with the fingers splayed,
 ##   the head comes up; light runs up the limbs under the skin (SurgeVisual),
@@ -29,8 +30,6 @@ const PULSE_TIME := 0.55
 const SETTLE := 0.45
 ## AP per pulse at the middle of the focus tuning.
 const PULSE_COST := 6.0
-## The knot's colour: Enhancement's warm white.
-const TINT := Color(1.0, 0.95, 0.88)
 
 enum Phase { IDLE, GATHER, PULSE, SETTLE }
 
@@ -69,10 +68,12 @@ func _begin(charge: float) -> void:
 	_pulses_total = 1 + roundi(param(&"pulses") * 3.0)
 	_pulses_left = _pulses_total
 	_pulse_index = 0
-	_gather_time = lerpf(GATHER_SLOW, GATHER_FAST, param(&"gather"))
+	_gather_time = windup(lerpf(GATHER_SLOW, GATHER_FAST, param(&"gather")))
 	_ensure_visuals()
 	_start_gather(_gather_time)
 	_set_overlay(true)
+	# The tell: the colour flares in the cupped hands as the aura is called in.
+	cast_flash(_core_point(), 0.6)
 
 
 func _start_gather(seconds: float) -> void:
@@ -188,14 +189,15 @@ func _ensure_visuals() -> void:
 	_core = OnePointVisual.new()
 	_core.player = player
 	_core.size = 1.7
-	_core.tint = TINT
+	_core.tint = aura_tint()
 	_core.anchor = _core_point
 	add_child(_core)
-	HatsuProperty.dress(_core.glow_material(), property)
+	HatsuProperty.dress(_core.glow_material(), property, aura_tint())
 	if property != &"plain":
-		_detail = HatsuProperty.make_detail(_core, property, 0.22)
+		_detail = HatsuProperty.make_detail(_core, property, 0.22, aura_tint())
 	_surge = SurgeVisual.new()
 	_surge.player = player
+	_surge.tint = aura_tint()
 	add_child(_surge)
 	if concealment > 0.0 or HatsuProperty.visibility(property) < 0.999:
 		on_concealment_changed()

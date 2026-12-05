@@ -148,7 +148,7 @@ static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
 	var property := StringName(str(move.get("property", &"plain")))
 	if property == &"":
 		property = &"plain"
-	var shade := HatsuProperty.tint(property)
+	var shade := HatsuTint.of_contact(contact) # The ability's colour (stamped by its carrier).
 	var target := contact.target
 	var fx := NenEffects.of(target)
 	NenFx.begin_contact(contact)

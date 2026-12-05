@@ -102,6 +102,15 @@ func _is_active() -> bool:
 	return _auto_hold or (technique != null and technique.is_active())
 
 
+## The hosted form's own cooldown, if it keeps one (`_cooldown`, e.g. Rewind's
+## recovery), so the input buffer holds a press through it.
+func ready_in() -> float:
+	if technique == null:
+		return 0.0
+	var c: Variant = technique.get(&"_cooldown")
+	return maxf(0.0, float(c)) if c is float or c is int else 0.0
+
+
 func drain_per_second() -> float:
 	return technique.drain_per_second() if technique else 0.0
 
@@ -155,4 +164,4 @@ func _on_reached(target: Node3D, point: Vector3, normal: Vector3, direction: Vec
 func dress_node(parent: Node3D, radius: float) -> Node3D:
 	if parent == null or property == &"plain":
 		return null
-	return HatsuProperty.make_detail(parent, property, radius)
+	return HatsuProperty.make_detail(parent, property, radius, aura_tint())

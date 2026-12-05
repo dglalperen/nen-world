@@ -415,6 +415,78 @@ static func gallery(nen_type: int) -> Array[Dictionary]:
 	return out
 
 
+# --- Colour ----------------------------------------------------------------------
+# The ability's colour (HatsuTint, HatsuDesign.color): Auto (derived from its
+# moves, so it follows every change of property), one of the curated
+# HatsuTint.PALETTE, or a colour of its own (an older choice that matches no
+# swatch); each fine-tuned by a hue turn and a brightness.
+
+## Choice index: derived from the moves.
+const COLOR_AUTO := -1
+## Choice index: a colour that matches no swatch (kept as it is).
+const COLOR_OWN := -2
+## Fine-tune steps and ranges: hue in turns (-HUE_RANGE..HUE_RANGE),
+## brightness -1 (deeper) .. 1 (toward white).
+const HUE_STEP := 0.02
+const HUE_RANGE := 0.5
+const BRIGHT_STEP := 0.1
+## How close (per channel) a colour must be to a swatch to count as it.
+const SWATCH_MATCH := 0.02
+
+
+## What the builder shows for `design`'s colour: {"index" (COLOR_AUTO,
+## COLOR_OWN or a PALETTE index), "hue", "bright", "own" (the colour for
+## COLOR_OWN)}. A design without a colour (old saves too) reads as Auto.
+static func color_state(design: HatsuDesign) -> Dictionary:
+	var state := {"index": COLOR_AUTO, "hue": 0.0, "bright": 0.0, "own": HatsuTint.AUTO}
+	if design == null or design.color.a <= 0.0:
+		return state
+	var c := HatsuTint.luminous(design.color)
+	for i in HatsuTint.PALETTE.size():
+		var p := HatsuTint.luminous(HatsuTint.PALETTE[i].color)
+		if absf(p.r - c.r) < SWATCH_MATCH and absf(p.g - c.g) < SWATCH_MATCH and absf(p.b - c.b) < SWATCH_MATCH:
+			state.index = i
+			return state
+	state.index = COLOR_OWN
+	state.own = c
+	return state
+
+
+## The colour a choice starts from before the fine-tune: the swatch, the
+## design's derived colour (Auto) or `own`.
+static func color_base(design: HatsuDesign, index: int, own := HatsuTint.AUTO) -> Color:
+	if index >= 0 and index < HatsuTint.PALETTE.size():
+		return HatsuTint.luminous(HatsuTint.PALETTE[index].color)
+	if index == COLOR_OWN and own.a > 0.0:
+		return HatsuTint.luminous(own)
+	return HatsuTint.default_for_design(design)
+
+
+## Writes a choice to `design.color` and returns the colour it now shows.
+## Auto untouched by the fine-tune stays AUTO (alpha 0), so it keeps
+## following the moves; Auto fine-tuned becomes a colour of its own.
+static func apply_color(design: HatsuDesign, index: int, hue := 0.0, bright := 0.0, own := HatsuTint.AUTO) -> Color:
+	if design == null:
+		return NenFx.AURA_WHITE
+	hue = clampf(hue, -HUE_RANGE, HUE_RANGE)
+	bright = clampf(bright, -1.0, 1.0)
+	var tuned := absf(hue) > 0.0005 or absf(bright) > 0.0005
+	if index == COLOR_AUTO and not tuned:
+		design.color = HatsuTint.AUTO
+		return HatsuTint.of_design(design)
+	var base := color_base(design, index, own)
+	var c := HatsuTint.tune(base, hue, bright) if tuned else base
+	design.color = Color(c.r, c.g, c.b, 1.0)
+	return design.color
+
+
+## A choice's name: "Auto", a swatch's name, or "Your own".
+static func color_name(index: int) -> String:
+	if index >= 0 and index < HatsuTint.PALETTE.size():
+		return String(HatsuTint.PALETTE[index].name)
+	return "Your own" if index == COLOR_OWN else "Auto"
+
+
 # --- Navigation ------------------------------------------------------------------
 
 ## The index of the rectangle in `rects` (Array of Rect2) that lies next in

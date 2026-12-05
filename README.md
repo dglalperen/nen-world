@@ -122,7 +122,8 @@ Two layouts: keyboard + mouse, or a controller. Every combat and Nen input sits 
 | Jump / step (hold: sprint) | Space / Shift | A / B |
 | Lock on | MMB | R3 |
 | Ten / Zetsu / Ren / Ko | T / C / R / X | L3 / hold d-pad right / RT / LB |
-| Gyo / En / Hatsu | G / B / V | D-pad up / down / left |
+| Gyo / En | G / B | D-pad up / down |
+| Cast Hatsu move 1 / 2 / 3 (last move) | 1 / 2 / 3 (V) | Hold d-pad left + X / Y / B (tap d-pad left) |
 | Ryu split | Guard + mouse wheel | Guard + d-pad up / down |
 | Ken / In / Shu | Guard + Ren / Zetsu / Ten | Guard + Ren / Zetsu / Ten |
 | Journal / menu | Tab / Esc | View / Menu |

@@ -72,6 +72,13 @@ func _initialize() -> void:
 	_test_brain_launches_openings()
 	_test_brain_armours_through_lights()
 	_test_temper_seasons_round6()
+	_test_cunning_by_tier()
+	_test_brain_probes_first()
+	_test_brain_saves_its_best()
+	_test_brain_fakes_known_tells()
+	_test_brain_looks_when_quiet()
+	_test_brain_answers_known_tells()
+	_test_brain_breaks_known_holds()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -916,3 +923,145 @@ func _test_temper_seasons_round6() -> void:
 		"a gruff wanderer walks through lights and charges more than a weary one")
 	_check(weary.flare_chance < gruff.flare_chance and weary.kip_up == 0.0, "a weary one rarely flares and never kips up")
 	_check(playful.launch_chance > weary.launch_chance and playful.kip_up > gruff.kip_up, "a playful one loves the air game")
+
+
+# --- The information war (HatsuKnowledge) --------------------------------------------
+
+func _test_cunning_by_tier() -> void:
+	var p := [OpponentTier.profile(LV.NOVICE), OpponentTier.profile(LV.STEADY), OpponentTier.profile(LV.ADEPT)]
+	var n: OpponentTier.Profile = p[0]
+	_check(n.probe_time == 0.0 and n.cloak_chance == 0.0 and n.hatsu_feint == 0.0 and n.save_best == 0.0 and n.gyo_quiet == 0.0 \
+		and n.prefers_unseen == 0.0, "a novice is honest: no probing, no In casts, no false tells, nothing saved")
+	_check(p[1].probe_time < p[2].probe_time and p[1].save_best < p[2].save_best and p[1].hatsu_feint < p[2].hatsu_feint,
+		"an adept probes longer, saves more, fakes more tells than a steady fighter")
+	_check(p[2].cloak_chance > 0.3 and p[1].cloak_chance == 0.0, "only an adept with In casts under it")
+	_check(p[0].learns < p[2].learns and p[0].counters_known < p[2].counters_known, "a trained reader learns faster and answers more of what it knows")
+
+
+func _test_brain_probes_first() -> void:
+	var brain := OpponentBrain.new(OpponentTier.profile(LV.ADEPT), 31)
+	var seen := _seen(4.0)
+	var me := _hatsu_own([LINE] as Array[StringName])
+	me.bout_time = 2.0
+	var early := _count(brain, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.HATSU)
+	_check(early == 0, "an adept keeps its Hatsu back while it probes (%d)" % early)
+	seen.committed = true
+	var punish := _count(brain, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.HATSU)
+	_check(punish > 0, "unless they commit (%d)" % punish)
+	seen.committed = false
+	seen.shown_hatsu = true
+	var shown := _count(brain, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.HATSU)
+	_check(shown > 0, "or once they have shown theirs (%d)" % shown)
+	var novice := OpponentBrain.new(OpponentTier.profile(LV.STEADY), 32)
+	novice.profile.probe_time = 0.0
+	var me2 := _hatsu_own([LINE] as Array[StringName])
+	me2.bout_time = 2.0
+	_check(_count(novice, _seen(4.0), me2, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.HATSU) > 0,
+		"a fighter who doesn't probe throws it at once")
+
+
+func _test_brain_saves_its_best() -> void:
+	var brain := OpponentBrain.new(OpponentTier.profile(LV.ADEPT), 33)
+	var me := _hatsu_own([LINE, COCOON] as Array[StringName])
+	me.hatsu_best = LINE
+	var seen := _seen(4.0)
+	seen.shown_hatsu = true
+	var calm := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.hatsu == LINE)
+	seen.committed = true
+	var opened := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.hatsu == LINE)
+	_check(opened > calm * 2, "its strongest move waits for them to commit (%d vs %d)" % [opened, calm])
+	seen.committed = false
+	me.hatsu_known = {LINE: 1.0}
+	var known := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.hatsu == LINE)
+	me.hatsu_best = &""
+	var unsaved_known := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.hatsu == LINE)
+	me.hatsu_known = {}
+	var unsaved_fresh := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.hatsu == LINE)
+	_check(unsaved_known < unsaved_fresh, "a move they know well is used less than a fresh one (%d vs %d)" % [unsaved_known, unsaved_fresh])
+	_check(known <= calm + 5, "and a known best move is saved no less")
+
+
+func _test_brain_fakes_known_tells() -> void:
+	var brain := OpponentBrain.new(OpponentTier.profile(LV.ADEPT), 34)
+	var seen := _seen(4.0)
+	seen.shown_hatsu = true
+	var me := _hatsu_own([LINE] as Array[StringName])
+	var none := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.feint_hatsu)
+	me.hatsu_tell_known = {LINE: true}
+	var fakes := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.feint_hatsu)
+	var real := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.HATSU and not pl.feint_hatsu)
+	_check(none == 0 and fakes > 0 and real > fakes, "a tell they know is sometimes faked, mostly real (%d fake, %d real)" % [fakes, real])
+	me.hatsu_tell_known = {}
+	var cloaked := _count(brain, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.cloak)
+	_check(cloaked > 0, "a move they don't know is sometimes cast under In (%d)" % cloaked)
+	var honest := OpponentBrain.new(OpponentTier.profile(LV.STEADY), 35)
+	_check(_count(honest, seen, me, 400, func(pl: OpponentBrain.Plan) -> bool: return pl.cloak) == 0, "a steady fighter without In never cloaks a cast")
+
+
+func _test_brain_looks_when_quiet() -> void:
+	var adept := OpponentBrain.new(OpponentTier.profile(LV.ADEPT), 36)
+	var novice := OpponentBrain.new(OpponentTier.profile(LV.NOVICE), 37)
+	var seen := _seen(3.0)
+	var me := _own(0.2)
+	me.reserve = 1.0
+	var busy := _count(adept, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.GYO)
+	seen.quiet = 6.0
+	var quiet := _count(adept, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.GYO)
+	_check(quiet > busy + 20, "they go quiet: an adept looks with Gyo (%d vs %d)" % [quiet, busy])
+	seen.quiet = 0.0
+	seen.suspect = 1.0
+	var suspect := _count(adept, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.GYO)
+	_check(suspect > busy + 20, "something laid where it couldn't see: it looks (%d)" % suspect)
+	seen.quiet = 6.0
+	_check(_count(novice, seen, me, 300, func(pl: OpponentBrain.Plan) -> bool: return pl.action == Action.GYO) == 0, "a novice doesn't think to look")
+
+
+func _test_brain_answers_known_tells() -> void:
+	var brain := OpponentBrain.new(OpponentTier.profile(LV.ADEPT), 38)
+	var shot := HatsuParts.make_move("Pebble", &"shot", [&"impact"])
+	var chain := HatsuParts.make_move("Hook", &"tether", [&"bind"])
+	var seen := _seen(5.0)
+	seen.their_tell = true
+	seen.their_tell_move = shot
+	seen.their_tell_known = 0.0
+	var unknown := 0
+	for i in 200:
+		if brain.tell_reflex(seen) != OpponentBrain.Reflex.NONE:
+			unknown += 1
+	_check(unknown == 0, "an unknown tell gets no answer: it lands at full surprise")
+	seen.their_tell_known = 1.0
+	var slips := 0
+	for i in 200:
+		if brain.tell_reflex(seen) == OpponentBrain.Reflex.SLIP:
+			slips += 1
+	_check(slips > 150, "a known shot's tell: it steps off the line (%d/200)" % slips)
+	seen.their_tell_move = chain
+	seen.distance = 1.8
+	var flares := 0
+	for i in 200:
+		if brain.tell_reflex(seen, true) == OpponentBrain.Reflex.FLARE:
+			flares += 1
+	_check(flares > 150, "a known bind up close: Ren ready to burst it (%d/200)" % flares)
+	var k := HatsuKnowledge.new("adept", "you")
+	for i in 6:
+		k.tell_seen(true)
+	k.tell_seen(false)
+	brain.knowledge = k
+	seen.their_tell_move = shot
+	var believed := 0
+	for i in 200:
+		if brain.tell_reflex(seen) != OpponentBrain.Reflex.NONE:
+			believed += 1
+	_check(believed < slips * 0.4, "a bluffer's tells are believed far less (%d)" % believed)
+
+
+func _test_brain_breaks_known_holds() -> void:
+	var brain := OpponentBrain.new(OpponentTier.profile(LV.STEADY), 39)
+	var unknown := 0
+	var known := 0
+	for i in 400:
+		if brain.break_hold(0.8, 1.0, 0.0):
+			unknown += 1
+		if brain.break_hold(0.8, 1.0, 1.0):
+			known += 1
+	_check(unknown == 0 and known > 150, "a hold just past its Ren is broken only once it is known (%d vs %d)" % [known, unknown])

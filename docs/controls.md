@@ -26,8 +26,8 @@ The design rule is that **your right hand stays on the mouse or the right stick*
 | **Ten** (toggle) | T |
 | **Gyo** | G |
 | **En** | B |
-| **Hatsu** (use the selected move) | V |
-| Hatsu move 1 / 2 / 3 | 1 / 2 / 3 |
+| **Cast Hatsu move 1 / 2 / 3** (tap: press · hold: charge, aim, hold) | 1 / 2 / 3 |
+| **Hatsu** (the last move used) | V |
 | Throw (held object) | K |
 | Journal | Tab |
 | Pause / settings | Esc |
@@ -49,7 +49,8 @@ The design rule is that **your right hand stays on the mouse or the right stick*
 | **Ren** | RT |
 | **Gyo** | D-pad up |
 | **En** | D-pad down |
-| **Hatsu** | D-pad left |
+| **Hatsu** (tap: the last move used) | D-pad left |
+| **Cast Hatsu move 1 / 2 / 3** | Hold d-pad left + X / Y / B |
 | Interact (tap) / **Zetsu** (hold) | D-pad right |
 | **Ten** | L3 |
 | Lock on | R3 |
@@ -76,7 +77,9 @@ These have no button of their own. They're read from context, so both devices ge
 | Strike or kick in the air | Air strike / stomp |
 | Strike out of a step or sprint | Dash-in strike (sprinting kick: flying kick) |
 | Jump / step while getting up | Kip-up / roll away |
-| Double tap Hatsu, or guard + Hatsu | Next Hatsu move |
+| Guard + Hatsu (pad: guard + tap d-pad left) | Step to the next Hatsu move without casting |
+| Guard + 1 / 2 / 3 (pad: guard + hold d-pad left + X / Y / B) | **Feint** that move: only its tell, for 2 AP |
+| D-pad left held (no face button) | Hold or charge the last Hatsu move |
 
 ## Rebinding
 

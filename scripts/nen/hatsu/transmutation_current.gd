@@ -8,14 +8,24 @@ extends Node3D
 ## bright, branching bolt from the fist into the target, and on from there to
 ## any second target the current jumps to. Everything is drawn into one
 ## ImmediateMesh of camera-facing strips, re-built each frame while visible.
+##
+## Colour (HatsuTint): the ability's colour, re-read from the technique or
+## carrier it hangs under each time it wakes (a design edit shows on the next
+## charge). Electricity needs a hue: an ability whose colour is the plain
+## white takes the electric property's pale blue instead.
 
-## Transmutation's accent: a cold electric white with a blue cast.
+## Transmutation's accent: a cold electric white with a blue cast (the old
+## fixed colour; kept for reference by other scripts).
 const TINT := Color(0.82, 0.9, 1.0)
 const BOLT_TIME := 0.18
 ## Seconds between re-forming the crawling arcs (they flicker, not slide).
 const RESHAPE := 0.045
 
 var player: Player
+## The arcs' colour (HatsuTint.AUTO: resolve from the owner at each wake).
+var tint := HatsuTint.AUTO
+var _auto_tint := true
+var _shown_tint := TINT
 ## 0..1+ how charged the fists are (set by the technique each tick).
 var charge := 0.0
 var _mesh := ImmediateMesh.new()
@@ -36,6 +46,8 @@ func _ready() -> void:
 	top_level = true
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	global_transform = Transform3D.IDENTITY
+	_auto_tint = tint.a <= 0.0
+	_shown_tint = _owner_tint() if _auto_tint else Color(tint, 1.0)
 	_material = StandardMaterial3D.new()
 	_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -50,7 +62,7 @@ func _ready() -> void:
 	_view.extra_cull_margin = 20.0
 	add_child(_view)
 	_light = OmniLight3D.new()
-	_light.light_color = TINT
+	_light.light_color = _shown_tint
 	_light.omni_range = 2.4
 	_light.light_energy = 0.0
 	add_child(_light)
@@ -59,7 +71,28 @@ func _ready() -> void:
 
 func wake() -> void:
 	if not is_processing():
+		if _auto_tint:
+			_shown_tint = _owner_tint()
+			_light.light_color = _shown_tint
 		set_process(true)
+
+
+## The colour of the technique or carrier this hangs under (see class comment).
+func _owner_tint() -> Color:
+	var owner_node := get_parent()
+	var c := HatsuTint.of(owner_node) if owner_node else HatsuTint.of_user(player)
+	if HatsuTint.is_white(c):
+		c = HatsuTint.default_for(NenType.Type.TRANSMUTER, &"electric")
+	return Color(c, 1.0)
+
+
+## Sets the arcs' colour (stops following the owner).
+func set_tint(c: Color) -> void:
+	_auto_tint = false
+	tint = Color(c, 1.0)
+	_shown_tint = tint
+	if _light:
+		_light.light_color = tint
 
 
 ## A bolt from `from` to `to` (a discharge, or the current jumping on).
@@ -159,7 +192,9 @@ func _jagged(a: Vector3, b: Vector3, segments: int, jag: float) -> PackedVector3
 func _strip(points: PackedVector3Array, eye: Vector3, width: float, alpha: float) -> void:
 	if points.size() < 2 or alpha <= 0.001:
 		return
-	var color := Color(TINT.r * 1.3, TINT.g * 1.3, TINT.b * 1.5, clampf(alpha, 0.0, 1.0))
+	# Additive: a little over 1 so the strips burn hot, the hue kept.
+	var c := _shown_tint
+	var color := Color(c.r * 1.3, c.g * 1.3, c.b * 1.4, clampf(alpha, 0.0, 1.0))
 	for k in points.size() - 1:
 		var a := points[k]
 		var b := points[k + 1]

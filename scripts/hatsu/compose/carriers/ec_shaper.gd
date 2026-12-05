@@ -36,7 +36,10 @@ var lifetime := 8.0
 var cost := 12.0
 ## AP per second while holding the shape.
 var shaping_drain := 0.8
-var tint := Color(0.88, 0.93, 1.0)
+## The colour of what it shapes (HatsuTint): a composed slab carrier sets its
+## aura_tint() before adding it; left AUTO, the user's Hatsu colour (the
+## classic Condensed Slab: its design's, else Conjuration's solid shade).
+var tint := HatsuTint.AUTO
 var pose_rate := 10.0
 ## Seconds of the push that sets the slab after release.
 var set_time := 0.45
@@ -119,9 +122,13 @@ func concealable() -> Array[Node]:
 
 func _ready() -> void:
 	_overlay = _pose_layer
+	if tint.a <= 0.0:
+		tint = HatsuTint.of_user(player) if player else NenFx.AURA_WHITE
+	tint = Color(tint.r, tint.g, tint.b, 1.0)
 	_preview_material = ShaderMaterial.new()
 	_preview_material.shader = PREVIEW_SHADER
-	_preview_material.set_shader_parameter("tint", tint)
+	# The ghost of where it will stand: the colour, softened.
+	_preview_material.set_shader_parameter("tint", HatsuTint.haze(tint))
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
 	_preview = MeshInstance3D.new()
@@ -287,11 +294,10 @@ func _plan_slab() -> Dictionary:
 	var chest := player.global_position + Vector3.UP * CHEST_HEIGHT
 	var origin := chest
 	var aim: Vector3 = player.visual.global_basis.z
-	var camera := get_viewport().get_camera_3d()
-	if camera:
-		var centre := get_viewport().get_visible_rect().size * 0.5
-		origin = camera.project_ray_origin(centre)
-		aim = camera.project_ray_normal(centre)
+	var ray := _aim_ray()
+	if not ray.is_empty():
+		origin = ray.origin
+		aim = ray.normal
 	var reach := origin.distance_to(chest) + max_range
 	var hit := _ray(origin, origin + aim * reach)
 	var s := _scale()
@@ -378,15 +384,46 @@ func _manifest(p: Dictionary) -> void:
 	manifested.emit()
 
 
+## True while an onlooker sees enough of whoever shapes it (the carrier or
+## technique it hangs under, cast under In) for a one-off aura burst.
+func _seen() -> bool:
+	var host := get_parent()
+	if host and host.has_method(&"visibility"):
+		return float(host.call(&"visibility")) >= NenFx.SEE_MIN
+	return true
+
+
+## The user's aim as {origin, normal} (empty: none, use the body's facing):
+## their aim override (net, AI, lock-on, aim assist) first, then a partner's
+## own hatsu_aim_ray(), then the local camera's ray through the screen
+## centre. As EcCarrier.aim_ray, so lock-on reaches a shaped construct too.
+func _aim_ray() -> Dictionary:
+	if player == null:
+		return {}
+	var override := HatsuCarrier.aim_override(player)
+	if override.is_valid():
+		var eyes := player.global_position + Vector3.UP * 1.55
+		return {"origin": eyes, "normal": HatsuCarrier.user_aim(player, eyes)}
+	if player.has_method(&"hatsu_aim_ray"):
+		var own: Variant = player.call(&"hatsu_aim_ray")
+		if own is Dictionary and (own as Dictionary).has("origin"):
+			return own
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if camera == null:
+		return {}
+	var centre := get_viewport().get_visible_rect().size * 0.5
+	return {"origin": camera.project_ray_origin(centre), "normal": camera.project_ray_normal(centre)}
+
+
 # --- Bulwark ---------------------------------------------------------------------
 
 ## Panels on an arc round the body, centred on the aim's heading, each
 ## standing on the ground below it and facing outward.
 func _plan_bulwark() -> Dictionary:
 	var aim: Vector3 = player.visual.global_basis.z
-	var camera := get_viewport().get_camera_3d()
-	if camera:
-		aim = -camera.global_basis.z
+	var ray := _aim_ray()
+	if not ray.is_empty():
+		aim = ray.normal
 	var heading := atan2(aim.x, aim.z)
 	var s := _scale()
 	var size := BULWARK_PANEL * Vector3(s, s, 1.0)
@@ -416,11 +453,10 @@ func _plan_pillar() -> Dictionary:
 	var chest := player.global_position + Vector3.UP * CHEST_HEIGHT
 	var origin := chest
 	var aim: Vector3 = player.visual.global_basis.z
-	var camera := get_viewport().get_camera_3d()
-	if camera:
-		var centre := get_viewport().get_visible_rect().size * 0.5
-		origin = camera.project_ray_origin(centre)
-		aim = camera.project_ray_normal(centre)
+	var ray := _aim_ray()
+	if not ray.is_empty():
+		origin = ray.origin
+		aim = ray.normal
 	var hit := _ray(origin, origin + aim * (origin.distance_to(chest) + PILLAR_RANGE))
 	var s := _scale()
 	var size := Vector3(PILLAR_WIDTH * s, pillar_height * s, PILLAR_WIDTH * s)
@@ -525,7 +561,8 @@ func _erupt(p: Dictionary) -> void:
 			if deliver.is_valid():
 				deliver.call(rigid, rigid.global_position, Vector3.DOWN, Vector3.UP, clampf(0.4 + 0.3 * force, 0.0, 1.0), collider, hit.shape)
 			rigid.apply_torque_impulse(Vector3(randf_range(-1, 1), 0.0, randf_range(-1, 1)) * rigid.mass * 0.3)
-	AuraShotBurst.spawn(get_tree().current_scene, base + Vector3.UP * 0.02, Vector3.UP, 0.9, AuraShotBurst.Kind.SURFACE, 0.9)
+	if _seen():
+		AuraShotBurst.spawn(get_tree().current_scene, base + Vector3.UP * 0.02, Vector3.UP, 0.9, AuraShotBurst.Kind.SURFACE, 0.9, tint)
 	if player.get(&"camera_rig") != null:
 		var dist: float = player.camera_rig.camera.global_position.distance_to(base)
 		player.camera_rig.add_trauma(clampf(0.4 - dist / 40.0, 0.1, 0.35) + (0.1 if hit_any else 0.0))

@@ -123,6 +123,7 @@ func _emit(target: Node3D, point: Vector3, normal: Vector3, direction: Vector3, 
 	c.potency = potency
 	c.collider = collider
 	c.shape = shape_index
+	dress_contact(c)
 	contact.emit(c)
 	return c
 
@@ -227,17 +228,19 @@ func strength() -> float:
 
 # --- Property -------------------------------------------------------------------
 
-## Styles a material for the move's property (no-op for plain).
+## Styles a material in the move's colour (HatsuTint) and its property's
+## temper. Plain moves are coloured too: a chosen colour has no property.
 func dress(material: Material) -> void:
-	if material and property != &"plain":
-		HatsuProperty.dress(material, property)
+	if material:
+		HatsuProperty.dress(material, property, aura_tint())
 
 
-## The property's living detail on `parent` (arcs, glints...), or null.
+## The property's living detail on `parent` (arcs, glints...), in the move's
+## colour, or null.
 func detail(parent: Node3D, radius: float) -> Node3D:
 	if property == &"plain" or parent == null:
 		return null
-	return HatsuProperty.make_detail(parent, property, radius)
+	return HatsuProperty.make_detail(parent, property, radius, aura_tint())
 
 
 # --- In and visibility ------------------------------------------------------------
@@ -382,9 +385,27 @@ func face(direction: Vector3) -> void:
 		player.aim_yaw = atan2(direction.x, direction.z)
 
 
-## A one-off cloud of aura smoke (dissolving constructs, a field closing).
+## True while an onlooker sees enough of it for one-off flashes and bursts
+## (NenFx.SEE_MIN): a carrier cast under In shows no burst to the naked eye.
+func seen() -> bool:
+	return visibility() >= NenFx.SEE_MIN
+
+
+## puff() as this carrier sees it: thinned by visibility() (In, mist), and
+## not made at all when hidden. One-off puffs go to the scene, outside the
+## carrier's own fade, so they must be faded as they are made.
+func seen_puff(parent: Node, at: Vector3, radius: float, amount: int, lifetime := 1.1, rise := 0.6,
+		alpha := 0.4, tint := NenFx.AURA_WHITE) -> GPUParticles3D:
+	var v := visibility()
+	if v < 0.05 or parent == null:
+		return null
+	return puff(parent, at, radius, amount, lifetime, rise, alpha * v, tint)
+
+
+## A one-off cloud of aura smoke (dissolving constructs, a field closing),
+## in `tint` (pass the carrier's aura_tint(), haze()d for soft smoke).
 static func puff(parent: Node, at: Vector3, radius: float, amount: int, lifetime := 1.1, rise := 0.6,
-		alpha := 0.4) -> GPUParticles3D:
+		alpha := 0.4, tint := NenFx.AURA_WHITE) -> GPUParticles3D:
 	var mat := ParticleProcessMaterial.new()
 	mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
 	mat.emission_sphere_radius = maxf(radius, 0.02)
@@ -398,7 +419,7 @@ static func puff(parent: Node, at: Vector3, radius: float, amount: int, lifetime
 	mat.scale_min = 0.7
 	mat.scale_max = 1.5
 	mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.3, 1.0), Vector2(1, 1.5)])
-	mat.color = Color(0.9, 0.95, 1.0, alpha)
+	mat.color = Color(tint, alpha)
 	mat.color_ramp = AuraVisual.fade_ramp()
 	mat.turbulence_enabled = true
 	mat.turbulence_noise_strength = 1.2

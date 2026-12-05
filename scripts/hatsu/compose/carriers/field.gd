@@ -16,6 +16,9 @@ enum State { IDLE, CAST, SEED, OPEN, CLOSE }
 const CAST_TIME := 0.42
 ## When in the cast the palm meets the ground / the seed leaves the hand.
 const SLAM_AT := 0.3
+## CAST_TIME / SLAM_AT at this use's tempo (windup()): set as it begins.
+var _cast_time := CAST_TIME
+var _slam_at := SLAM_AT
 const SEED_TIME := 0.5
 const GROW_TIME := 0.45
 const CLOSE_TIME := 0.7
@@ -23,7 +26,6 @@ const HEIGHT := 3.2
 const FIELD_SHADER := preload("res://shaders/en_field.gdshader")
 const RING_SHADER := preload("res://shaders/ground_ring.gdshader")
 const GLOW_SHADER := preload("res://shaders/glow_point.gdshader")
-const TINT := Color(0.9, 0.95, 1.0)
 ## Farthest a field can be set down (m).
 const THROW_RANGE := 11.0
 
@@ -86,6 +88,8 @@ func begin(_charge: float) -> void:
 	_used = true
 	_anchored = param(&"anchor") >= 0.5
 	_state = State.CAST
+	_cast_time = windup(CAST_TIME)
+	_slam_at = windup(SLAM_AT)
 	_t = 0.0
 	_radius = 0.0
 	_dwell.clear()
@@ -101,6 +105,8 @@ func begin(_charge: float) -> void:
 		face(_centre - player.global_position)
 	else:
 		_centre = _ground(player.global_position)
+	# The tell: the hands flash in the field's colour as it is cast.
+	cast_flash(player.global_position + Vector3.UP * 1.15 + player.visual.global_basis.z * 0.35, 0.55)
 	HatsuSfx.carrier(self, &"form")
 	set_overlay(true)
 
@@ -112,12 +118,12 @@ func tick(delta: float) -> void:
 		State.CAST:
 			if _anchored:
 				face(_centre - player.global_position)
-			if _t >= SLAM_AT and _t - delta < SLAM_AT:
+			if _t >= _slam_at and _t - delta < _slam_at:
 				if _anchored:
 					_throw_seed()
 				else:
 					_bloom()
-			if _t >= CAST_TIME and _state == State.CAST:
+			if _t >= _cast_time and _state == State.CAST:
 				pass
 		State.SEED:
 			var u := clampf(_t / SEED_TIME, 0.0, 1.0)
@@ -231,7 +237,8 @@ func _bloom() -> void:
 	HatsuSfx.carrier(self, &"open", _centre + Vector3.UP * 0.5)
 	var dist: float = player.camera_rig.camera.global_position.distance_to(_centre) if player.camera_rig.camera else 8.0
 	player.camera_rig.add_trauma(clampf(0.35 - dist / 50.0, 0.08, 0.3))
-	AuraShotBurst.spawn(scene_root(), _centre + Vector3.UP * 0.03, Vector3.UP, 0.8, AuraShotBurst.Kind.SURFACE, 0.8)
+	if seen():
+		AuraShotBurst.spawn(scene_root(), _centre + Vector3.UP * 0.03, Vector3.UP, 0.8, AuraShotBurst.Kind.SURFACE, 0.8, aura_tint())
 	refresh_visibility()
 
 
@@ -243,7 +250,7 @@ func _close() -> void:
 	_rim.emitting = false
 	_inside.emitting = false
 	_dwell.clear()
-	puff(scene_root(), _centre + Vector3.UP * 0.6, _radius * 0.6, 24, 1.4, 0.8, 0.3)
+	seen_puff(scene_root(), _centre + Vector3.UP * 0.6, _radius * 0.6, 24, 1.4, 0.8, 0.3, HatsuTint.haze(aura_tint()))
 	HatsuSfx.carrier(self, &"end", _centre + Vector3.UP)
 
 
@@ -284,8 +291,12 @@ func _place() -> void:
 
 # --- Look ---------------------------------------------------------------------------
 
+## Colours (HatsuTint, the move's colour): the dome's churning smoke and its
+## ground ring carry the colour, the rim smoke and the wisps inside are paler
+## (haze), the seed a thrown field rides on burns near white (core).
 func _build() -> void:
 	var noise := _noise()
+	var tint := aura_tint()
 	_root = Node3D.new()
 	_root.top_level = true
 	_root.visible = false
@@ -294,7 +305,6 @@ func _build() -> void:
 	_dome_mat = ShaderMaterial.new()
 	_dome_mat.shader = FIELD_SHADER
 	_dome_mat.set_shader_parameter("noise_tex", noise)
-	_dome_mat.set_shader_parameter("color", TINT)
 	# Smoke more than glass: the shell's body is churning haze, its rim soft.
 	_dome_mat.set_shader_parameter("base_glow", 0.01)
 	_dome_mat.set_shader_parameter("smoke_glow", 0.095)
@@ -303,6 +313,7 @@ func _build() -> void:
 	_dome_mat.set_shader_parameter("contact_glow", 1.1)
 	_dome_mat.set_shader_parameter("contact_width", 0.4)
 	dress(_dome_mat)
+	_dome_mat.set_shader_parameter("color", tint)
 	var sphere := SphereMesh.new()
 	sphere.radius = 1.0
 	sphere.height = 2.0
@@ -316,7 +327,7 @@ func _build() -> void:
 
 	_ring_mat = ShaderMaterial.new()
 	_ring_mat.shader = RING_SHADER
-	_ring_mat.set_shader_parameter("color", TINT)
+	_ring_mat.set_shader_parameter("color", HatsuTint.rim(tint))
 	_ring_mat.set_shader_parameter("energy", 2.2)
 	_ring_mat.set_shader_parameter("width", 0.06)
 	var plane := PlaneMesh.new()
@@ -347,7 +358,7 @@ func _build() -> void:
 	_rim_mat.scale_min = 0.9
 	_rim_mat.scale_max = 2.6
 	_rim_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.4), Vector2(0.3, 1.0), Vector2(1, 1.5)])
-	_rim_mat.color = Color(TINT, 0.34)
+	_rim_mat.color = Color(HatsuTint.haze(tint), 0.34)
 	_rim_mat.color_ramp = AuraVisual.fade_ramp()
 	_rim_mat.turbulence_enabled = true
 	_rim_mat.turbulence_noise_strength = 1.0
@@ -381,7 +392,7 @@ func _build() -> void:
 	_inside_mat.scale_min = 0.6
 	_inside_mat.scale_max = 1.3
 	_inside_mat.scale_curve = AuraVisual.curve_texture([Vector2(0, 0.3), Vector2(0.4, 1.0), Vector2(1, 1.4)])
-	_inside_mat.color = Color(TINT, 0.18)
+	_inside_mat.color = Color(HatsuTint.haze(tint), 0.18)
 	_inside_mat.color_ramp = AuraVisual.fade_ramp()
 	_inside = GPUParticles3D.new()
 	_inside.amount = 40
@@ -396,7 +407,7 @@ func _build() -> void:
 	_root.add_child(_inside)
 
 	_light = OmniLight3D.new()
-	_light.light_color = TINT
+	_light.light_color = HatsuTint.haze(tint)
 	_light.omni_attenuation = 1.6
 	_light.position = Vector3.UP * 0.4
 	_light.shadow_enabled = false
@@ -406,7 +417,7 @@ func _build() -> void:
 	# The seed a thrown field rides out on.
 	_seed_mat = ShaderMaterial.new()
 	_seed_mat.shader = GLOW_SHADER
-	_seed_mat.set_shader_parameter("color", TINT)
+	_seed_mat.set_shader_parameter("color", HatsuTint.core(tint))
 	_seed_mat.set_shader_parameter("noise_tex", noise)
 	_seed_mat.set_shader_parameter("energy", 3.0)
 	_seed_mat.set_shader_parameter("core", 0.18)
@@ -459,7 +470,7 @@ func _pose_layer(pose: ProceduralPose, delta: float) -> void:
 	var r_root := limb.root_position(LimbIK.Limb.RIGHT_ARM)
 	var l_root := limb.root_position(LimbIK.Limb.LEFT_ARM)
 	var reach := limb.length(LimbIK.Limb.RIGHT_ARM)
-	var u := clampf(_t / SLAM_AT, 0.0, 1.0) if _state == State.CAST else 1.0
+	var u := clampf(_t / _slam_at, 0.0, 1.0) if _state == State.CAST else 1.0
 	if _anchored:
 		# Underhand sweep: back and low, then through and up toward the spot.
 		var to := limb.dir_to_skeleton(_centre - player.global_position)

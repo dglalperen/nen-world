@@ -15,6 +15,11 @@ extends Node3D
 ## - Footfalls while sprinting kick up dust.
 ## - A hard landing cracks the air: a pressure wave, a ring along the ground,
 ##   dust thrown out, loose objects shoved and the camera jolted.
+## - Colour (HatsuTint): the skin glow, the pressure wave's tint and the
+##   ground ring are the ability's colour. `tint` left AUTO resolves from
+##   the node it is added under (the technique: its host carrier's or its
+##   design's colour; a carrier: its aura_tint()) and follows a design edit.
+##   The dust stays dust.
 
 const GLOW_SHADER := preload("res://shaders/hatsu_enhancement_glow.gdshader")
 const SHIMMER_SHADER := preload("res://shaders/hatsu_enhancement_shimmer.gdshader")
@@ -23,6 +28,8 @@ const GROUND_RING_SHADER := preload("res://shaders/ground_ring.gdshader")
 ## Enhancement's accent: a warm white, like metal near heat.
 const TINT := Color(1.0, 0.93, 0.8)
 const DUST := Color(0.66, 0.6, 0.54, 0.6)
+## Seconds between checks that an AUTO colour still matches its owner.
+const TINT_CHECK := 0.5
 const DUST_POOL := 4
 const SHOCK_TIME := 0.38
 const SHOCK_RADIUS := 2.4
@@ -38,6 +45,8 @@ const FOOT_DOWN := 0.09
 const FOOT_UP := 0.16
 
 var player: Player
+## The ability's colour (HatsuTint.AUTO: resolve from the owner, see above).
+var tint := HatsuTint.AUTO
 ## 0..1, set every tick by the technique.
 var surge := 0.0
 ## Set by the technique while sprinting in a surge: feet striking the ground kick dust.
@@ -66,11 +75,15 @@ var _shock_scale := 1.0
 var _busy := 0.0
 ## Footfalls detected so far (for tests).
 var footfall_count := 0
+var _auto_tint := false
+var _tint_check := 0.0
 
 
 func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	top_level = true
+	_auto_tint = tint.a <= 0.0
+	tint = _owner_tint() if _auto_tint else Color(tint, 1.0)
 	var model := player.get_node("Visual/LeanPivot/Model")
 	_skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
 	var visual := player.get_node_or_null("AuraVisual") as AuraVisual
@@ -97,6 +110,31 @@ func _notification(what: int) -> void:
 		_shells.clear()
 
 
+## The ability's colour from the node this hangs under.
+func _owner_tint() -> Color:
+	var owner_node := get_parent()
+	var c := HatsuTint.of(owner_node) if owner_node else HatsuTint.of_user(player)
+	return Color(c, 1.0)
+
+
+## Re-colours the glow, wave and ring to `c` (stops following the owner).
+func set_tint(c: Color) -> void:
+	_auto_tint = false
+	_apply_tint(Color(c, 1.0))
+
+
+func _apply_tint(c: Color) -> void:
+	if c.is_equal_approx(tint) and _shock_mat != null:
+		return
+	tint = c
+	for mat in _glow_materials:
+		mat.set_shader_parameter("tint", c)
+	if _shock_mat:
+		_shock_mat.set_shader_parameter("tint", c)
+	if _ring_mat:
+		_ring_mat.set_shader_parameter("color", HatsuTint.rim(c))
+
+
 ## A short spike of the inner glow (the surge clenching on, a hard landing).
 func flash(amount: float) -> void:
 	_flash = maxf(_flash, amount)
@@ -105,6 +143,11 @@ func flash(amount: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if _auto_tint:
+		_tint_check -= delta
+		if _tint_check <= 0.0:
+			_tint_check = TINT_CHECK
+			_apply_tint(_owner_tint())
 	_flash = maxf(0.0, _flash - delta * 3.0)
 	_busy = maxf(0.0, _busy - delta)
 	var shown := surge
@@ -234,7 +277,7 @@ func _build_shells(model: Node, noise: Texture3D) -> void:
 			continue
 		var glow := ShaderMaterial.new()
 		glow.shader = GLOW_SHADER
-		glow.set_shader_parameter("tint", TINT)
+		glow.set_shader_parameter("tint", tint)
 		glow.set_shader_parameter("noise_tex", noise)
 		glow.render_priority = 6
 		_glow_materials.append(glow)
@@ -291,7 +334,7 @@ func _build_dust() -> void:
 func _build_shock() -> void:
 	_shock_mat = ShaderMaterial.new()
 	_shock_mat.shader = SHOCKWAVE_SHADER
-	_shock_mat.set_shader_parameter("tint", TINT)
+	_shock_mat.set_shader_parameter("tint", tint)
 	_shock_mat.set_shader_parameter("tint_amount", 0.2)
 	var sphere := SphereMesh.new()
 	sphere.radius = 1.0
@@ -307,7 +350,7 @@ func _build_shock() -> void:
 
 	_ring_mat = ShaderMaterial.new()
 	_ring_mat.shader = GROUND_RING_SHADER
-	_ring_mat.set_shader_parameter("color", TINT)
+	_ring_mat.set_shader_parameter("color", HatsuTint.rim(tint))
 	_ring_mat.set_shader_parameter("energy", 2.0)
 	_ring_mat.set_shader_parameter("width", 0.05)
 	var plane := PlaneMesh.new()
