@@ -34,6 +34,11 @@ func _initialize() -> void:
 	await _test_knowledge_on_the_player()
 	await _test_counter_window()
 	await _test_false_tell_and_cloak()
+	await _test_master_heavy_leaves_it_open()
+	await _test_master_predicted_parry()
+	await _test_master_punishes_a_whiff()
+	await _test_master_bites_a_feint()
+	await _test_master_breaks_a_held_guard()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	_world.queue_free()
 	await process_frame
@@ -392,3 +397,199 @@ func _test_false_tell_and_cloak() -> void:
 	who.queue_free()
 	p.queue_free()
 	await _frames(2)
+
+
+# --- MASTER on a real body --------------------------------------------------------------
+
+## A stand-in boxer for the MASTER checks: the partner reads its `combat`
+## (striking, guarding, the strike signals) and hits it through receive_strike.
+class Boxer extends CharacterBody3D:
+	var combat := BoxerCombat.new()
+	func _ready() -> void:
+		add_child(combat)
+
+
+class BoxerCombat extends Node:
+	signal strike_started(move: StrikeMove)
+	signal struck(target: Object, result: DamageModel.Result)
+	signal guard_broken()
+	signal hurt(result: DamageModel.Result)
+	var guarding := false
+	var striking := false
+	var health := 100.0
+	var max_health := 100.0
+	var took := 0
+	func receive_strike(_strike: Strike) -> DamageModel.Result:
+		var r := DamageModel.Result.new()
+		r.blocked = guarding
+		r.damage = 0.0 if guarding else 1.0 # Nobody is beaten here.
+		took += 1
+		return r
+	func on_parried(_by: Node3D) -> void:
+		striking = false
+
+
+## A MASTER partner in a bout against a Boxer `distance` in front of it,
+## past the bow, its own initiative off (autonomous) until a check wants it.
+func _master_bout(distance := 1.3, level := 3) -> Array:
+	var p: Node3D = (load("res://scripts/opponent/sparring_partner.gd") as GDScript).new()
+	p.set(&"max_level", 3)
+	p.set(&"level", level)
+	p.set(&"home", Vector3.ZERO)
+	_world.add_child(p)
+	p.call(&"place", Vector3.ZERO, 0.0)
+	var who := Boxer.new()
+	_world.add_child(who)
+	who.global_position = Vector3(0, 0, distance)
+	var profile: OpponentTier.Profile = p.get(&"profile")
+	profile.hatsu_gap = 999.0
+	p.call(&"start_bout", who)
+	var phase: Dictionary = (load("res://scripts/opponent/sparring_partner.gd") as GDScript).get_script_constant_map()["Phase"]
+	for i in 600:
+		if int(p.get(&"phase")) == phase.FIGHTING:
+			break
+		await physics_frame
+	p.set(&"autonomous", false)
+	p.set(&"_think", 99.0)
+	p.call(&"_cancel_move")
+	p.set(&"act", _act.NONE)
+	who.global_position = Vector3(0, 0, distance)
+	await _frames(2)
+	return [p, who]
+
+
+func _end_bout(p: Node3D, who: Node3D) -> void:
+	p.call(&"reset_to", Vector3.ZERO, 0.0)
+	who.queue_free()
+	p.queue_free()
+	await _frames(2)
+
+
+## Its weakness: its own heavy, missed, holds it in a long recovery in
+## which it raises no defence; an adept's recovery is a blink.
+func _test_master_heavy_leaves_it_open() -> void:
+	var lengths := []
+	for level in [2, 3]:
+		var got: Array = await _master_bout(4.0, level)
+		var p: Node3D = got[0]
+		var who: Boxer = got[1]
+		p.call(&"_start_move", OpponentBrain.Move.HEAVY, AuraFlow.Region.TORSO, false)
+		var recover := 0.0
+		var open := false
+		var defended := false
+		for i in 240:
+			await physics_frame
+			var a := int(p.get(&"act"))
+			if a == _act.RECOVER:
+				if recover == 0.0 and level == 3:
+					# A blow of theirs starts while it stands open.
+					who.global_position = Vector3(0, 0, 1.2)
+					who.combat.strike_started.emit(StrikeMove.jab())
+				recover += DT
+				open = open or bool(p.call(&"heavy_open"))
+			elif recover > 0.0:
+				break
+			defended = defended or a == _act.GUARD or a == _act.SLIP
+		lengths.append(recover)
+		if level == 3:
+			_check(open and not defended, "a master's missed heavy leaves it open, no defence raised in it")
+		await _end_bout(p, who)
+	_check(lengths[1] >= 0.75 and lengths[0] <= 0.35, "its recovery after a missed heavy: %.2f s (an adept's %.2f s)" % [lengths[1], lengths[0]])
+
+
+## A beat it has read: the guard comes up fresh just before the next blow
+## would land, so that blow lands in the parry window.
+func _test_master_predicted_parry() -> void:
+	var got: Array = await _master_bout(1.2)
+	var p: Node3D = got[0]
+	var who: Boxer = got[1]
+	var nb: OpponentNotebook = p.get(&"notebook")
+	p.set(&"bout_time", 10.0) # Room for a history of blows before now.
+	var now := 10.0
+	for i in 6:
+		nb.strike_started(&"jab", now - 3.0 + i * 0.5)
+	(p.get(&"profile") as OpponentTier.Profile).anticipate = 1.0
+	var jab := StrikeMove.jab()
+	who.combat.strike_started.emit(jab)
+	var predict: float = p.get(&"_predict_at")
+	var t0: float = p.get(&"_time")
+	_check(predict > t0 + 0.4 and predict < t0 + 0.65, "on a 0.5 s beat it times a guard for the next blow (in %.2f s)" % (predict - t0))
+	var raised_ok := false
+	for i in 60:
+		await physics_frame
+		var t: float = p.get(&"_time")
+		if int(p.get(&"act")) == _act.GUARD:
+			var guard: GuardState = p.get(&"guard")
+			# The next blow, on the beat, arrives 0.05 s after the guard rises.
+			raised_ok = guard.in_parry_window(t + 0.04)
+			break
+	_check(raised_ok, "the guard is up in time: the next blow on the beat meets the parry window")
+	await _end_bout(p, who)
+
+
+## A heavy whiffed in reach is punished at once, from further than an adept.
+func _test_master_punishes_a_whiff() -> void:
+	var results := []
+	for level in [2, 3]:
+		var got: Array = await _master_bout(2.35, level)
+		var p: Node3D = got[0]
+		var who: Boxer = got[1]
+		who.combat.striking = true
+		who.combat.strike_started.emit(StrikeMove.heavy_straight())
+		await _frames(30)
+		p.set(&"autonomous", true)
+		p.set(&"_think", 99.0)
+		if int(p.get(&"act")) != _act.NONE:
+			p.call(&"_cancel_move")
+			p.set(&"act", _act.NONE)
+		who.combat.striking = false
+		await _frames(2)
+		var a := int(p.get(&"act"))
+		var move := int(p.get(&"_move"))
+		results.append((a == _act.TELL or a == _act.STRIKE) and move in [OpponentBrain.Move.HEAVY, OpponentBrain.Move.HIGH_KICK])
+		await _end_bout(p, who)
+	_check(results[1] and not results[0], "a heavy whiffed 2.35 m off: a master steps in and punishes it, an adept can't reach")
+
+
+## It believes the tells it reads: a blow broken off while its defence was
+## committed leaves it reeling ("FOOLED").
+func _test_master_bites_a_feint() -> void:
+	var got: Array = await _master_bout(1.2)
+	var p: Node3D = got[0]
+	var who: Boxer = got[1]
+	(p.get(&"profile") as OpponentTier.Profile).bites = 1.0
+	who.combat.striking = true
+	who.combat.strike_started.emit(StrikeMove.heavy_straight())
+	await _frames(3)
+	who.combat.striking = false
+	await _frames(2)
+	_check(int(p.get(&"act")) == _act.STAGGER, "a feinted heavy, broken off in the windup: it bites and reels")
+	_check((p.get(&"notebook") as OpponentNotebook).bitten == 1, "the bite is counted (for the debrief)")
+	await _end_bout(p, who)
+
+
+## A guard held on and on in front of it gets a charged heavy or the hands.
+func _test_master_breaks_a_held_guard() -> void:
+	var got: Array = await _master_bout(1.25)
+	var p: Node3D = got[0]
+	var who: Boxer = got[1]
+	who.combat.guarding = true
+	p.set(&"autonomous", true)
+	p.set(&"_think", 0.1)
+	var answer := ""
+	for i in 180:
+		await physics_frame
+		who.global_position = Vector3(0, 0, p.global_position.z + 1.25)
+		var a := int(p.get(&"act"))
+		if a == _act.TELL or a == _act.STRIKE:
+			var move := int(p.get(&"_move"))
+			if move == OpponentBrain.Move.GRAB:
+				answer = "grab"
+			elif move == OpponentBrain.Move.HEAVY and bool(p.get(&"_charge")):
+				answer = "charge"
+			if answer != "":
+				break
+	_check(answer != "", "a guard held three seconds in front of a master gets broken (%s)" % (answer if answer != "" else "nothing"))
+	who.combat.guarding = false
+	await _end_bout(p, who)
+

@@ -20,6 +20,13 @@ extends SparringPartner
 ##         a floor. Oboro's own blow, landed or not, resets the exchange.
 ## Oboro never yields on health and never offers a bout (the chapter starts
 ## it); concede() is the bow at the end.
+##
+## Free rematch (`free_rematch`, the challenge board in free training): the
+## same bout body with no chapter around it. The fighter stages itself: a
+## banner at each phase, the last exchange begun on its own, a whiffed Ko
+## punished, a landed Ko conceded. Its habits come from MentorProfile.rematch
+## at `rematch_level`. The graduation chapter never sets it, so its flow is
+## exactly as it was.
 
 signal phase_changed(phase: int)
 ## A Ko of the opponent's landed on Oboro (charge spent in it).
@@ -53,6 +60,12 @@ var _well_clock := 3.0
 var _exchange_t := 0.0
 var _lantern_side := 1.0
 var _phase_rng := RandomNumberGenerator.new()
+## The challenge board's free rematch (see the class comment).
+var free_rematch := false
+var rematch_level := OpponentTier.Level.ADEPT
+var _ko_pending := false
+var _ko_hits_before := 0
+var _exchange_wait := -1.0
 
 
 func _init() -> void:
@@ -76,7 +89,12 @@ func _ready() -> void:
 # --- Who Oboro is (SparringPartner hooks) ----------------------------------------------
 
 func _make_profile(_for_level: int) -> OpponentTier.Profile:
-	return _cunning(MentorProfile.profile(bout_phase))
+	return _phase_profile(bout_phase)
+
+
+## Oboro's habits for phase `p`: the graduation bout's, or a rematch's at its level.
+func _phase_profile(p: int) -> OpponentTier.Profile:
+	return _cunning(MentorProfile.rematch(p, rematch_level) if free_rematch else MentorProfile.profile(p))
 
 
 ## Oboro in the information war: thirty years of reading people. Learns your
@@ -159,7 +177,7 @@ func set_bout_phase(p: int) -> void:
 		return
 	bout_phase = p as MentorProfile.Phase
 	var max_h := profile.max_health if profile else 240.0
-	profile = _cunning(MentorProfile.profile(bout_phase))
+	profile = _phase_profile(bout_phase)
 	profile.max_health = max_h
 	brain.profile = profile
 	notebook.she_used_in = notebook.she_used_in or profile.uses_in
@@ -168,6 +186,13 @@ func set_bout_phase(p: int) -> void:
 		veil.hide = 0.85 if bout_phase == BoutPhase.VEIL else 0.0
 	_well_clock = 2.5
 	print("[oboro] phase %s (health %.0f/%.0f)" % [MentorProfile.PHASE_NAMES[bout_phase], health, profile.max_health])
+	if free_rematch and in_bout:
+		# No chapter to stage it: the banner, and the exchange after a breath.
+		match bout_phase:
+			BoutPhase.VEIL: hud.banner("隠", "In")
+			BoutPhase.LAST:
+				hud.banner("一合", "one exchange")
+				_exchange_wait = 1.6
 	phase_changed.emit(bout_phase)
 
 
@@ -179,7 +204,9 @@ func start_bout(who: Node3D) -> void:
 	wells_sprung = 0
 	lanterns = 0
 	bout_phase = BoutPhase.TEST
-	profile = _cunning(MentorProfile.profile(bout_phase))
+	_ko_pending = false
+	_exchange_wait = -1.0
+	profile = _phase_profile(bout_phase)
 	brain.profile = profile
 	(hatsu as OboroHatsu).hide = 0.0
 	super(who)
@@ -232,6 +259,31 @@ func _step_fight(delta: float) -> void:
 		_step_wells(delta)
 	if exchange != Exchange.OFF:
 		_step_exchange(delta)
+	if free_rematch:
+		_step_free(delta)
+
+
+## The free rematch stages itself: the last exchange begins after its banner,
+## and a Ko of theirs that found nothing is answered (the chapter's job in
+## the graduation bout).
+func _step_free(delta: float) -> void:
+	if _exchange_wait >= 0.0:
+		_exchange_wait -= delta
+		if _exchange_wait < 0.0 and exchange == Exchange.OFF and bout_phase == BoutPhase.LAST:
+			begin_exchange()
+	var combat: Object = opponent.get(&"combat")
+	if _ko_pending and combat and not bool(combat.get(&"striking")):
+		_ko_pending = false
+		if ko_hits == _ko_hits_before and bout_phase == BoutPhase.LAST:
+			punish()
+			barks.say(&"counter_ko", true)
+
+
+func _on_opponent_strike(move: StrikeMove) -> void:
+	super(move)
+	if free_rematch and phase == Phase.FIGHTING and move and move.kind == StrikeMove.Kind.KO:
+		_ko_pending = true
+		_ko_hits_before = ko_hits
 
 
 ## VEIL: a Moon in the Well by the opponent's path, every few seconds.
@@ -327,12 +379,26 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 			ko_hits += 1
 			print("[oboro] a Ko lands (charge %.2f, %.1f damage)" % [strike.ko_charge, result.damage])
 			ko_landed.emit(strike.ko_charge)
+			if free_rematch:
+				_free_concede()
 	else:
 		# Before the last exchange the bout can't end on health, nor skip a
 		# phase: one big blow moves it on by one at most.
 		var next_below := MentorProfile.VEIL_BELOW if bout_phase == BoutPhase.TEST else MentorProfile.LAST_BELOW
 		health = maxf(health, profile.max_health * (next_below - 0.03))
 	return result
+
+
+## The free rematch's ending: the Ko lands, a breath, then the bow.
+func _free_concede() -> void:
+	hold_still(true)
+	if aura_view:
+		aura_view.burst(0.9)
+	await get_tree().create_timer(1.2).timeout
+	if not is_inside_tree() or phase != Phase.FIGHTING:
+		return
+	hold_still(false)
+	concede()
 
 
 # --- Hatsu aim and safety --------------------------------------------------------------

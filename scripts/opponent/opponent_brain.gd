@@ -63,6 +63,19 @@ extends RefCounted
 ## - It looks with Gyo when they go quiet, or when something of theirs may be
 ##   lying hidden (a trap laid where it couldn't see, a move cast under In).
 ## - A known hold it breaks sooner and more surely (break_hold).
+##
+## MASTER (OpponentTier.master_habits; every branch below is gated on a
+## profile field that is zero for the other tiers, so they are unchanged):
+## - It times a parry into the beat it has read in your blows (anticipates,
+##   OpponentNotebook "rhythm"), and parries a rhythm reactively more often.
+## - A guard held past turtle_read gets a charged heavy (it breaks guards);
+##   past turtle_grab, the hands.
+## - Ko only into an opening (ko_open_only), Ken through your strings
+##   (ken_strings), and your Ryu split read with Gyo is answered hard
+##   (bias_read): your offence lean is hit, your defence lean is grabbed.
+## - Its weaknesses are part of the design: winded below winded_at (no
+##   flares, no Ko, no Ken), and it bites on feints (bites_on_feint), less
+##   once it has seen a few, never not at all.
 
 enum Action { HOLD, CIRCLE, APPROACH, RETREAT, ATTACK, GYO, HATSU, FLARE }
 enum Move { JAB, HEAVY, KICK, FEINT, LOW_KICK, HIGH_KICK, GRAB, LAUNCH, AIR }
@@ -247,6 +260,7 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.circle = -me.circle
 	var outside := profile.outside
 	var reach := profile.reach
+	var winded := is_winded(me)
 
 	# Their Ko: everything else bare. Go now.
 	if seen.ko > 0.12:
@@ -312,7 +326,7 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.reason = "waiting out ren"
 		return plan
 	# Their guard just broke, or their big blow whiffed: open. Hit it now.
-	if (seen.guard_broken or seen.whiffed) and seen.distance < reach + 1.0 \
+	if (seen.guard_broken or seen.whiffed) and seen.distance < reach + profile.punish_reach \
 			and rng.randf() < (0.9 if seen.guard_broken else profile.punish_chance):
 		plan.action = Action.ATTACK
 		plan.target = _thinnest(seen, [R.TORSO, R.HEAD])
@@ -321,14 +335,41 @@ func _decide(seen: Seen, me: Own) -> Plan:
 			plan.move = Move.HIGH_KICK
 			plan.target = R.HEAD
 		plan.reason = "guard broken" if seen.guard_broken else "punish whiff"
+		# A master puts its Ko into the opening (only there: ko_open_only).
+		if profile.ko_open_only and profile.uses_ko and not winded and me.reserve > 0.45 and rng.randf() < 0.5:
+			plan.move = Move.HEAVY
+			plan.target = _thinnest(seen, [R.TORSO, R.HEAD])
+			plan.ko = true
+			plan.reason = "ko the opening"
+			return plan
 		# Launch the open body and follow it up into the air.
 		if profile.juggle_hits > 0 and rng.randf() < profile.launch_chance:
 			plan.move = Move.LAUNCH
 			plan.target = R.HEAD
 			plan.reason = "launch " + plan.reason
 		return plan
-	# Turtling behind a guard: hands go round a guard. Grab it.
-	if seen.turtling and seen.distance < reach + 0.7 and rng.randf() < profile.grab_chance + 0.3 * habit(&"turtles"):
+	# A master reads a held guard sooner: a charged heavy first (it breaks a
+	# guard), the hands once it has been held long; a split leaned to defence
+	# (read with Gyo) is grabbed sooner too.
+	if profile.turtle_grab > 0.0 and seen.turtling:
+		var lean_def := clampf(-seen.bias, 0.0, 1.0) * profile.bias_read
+		if seen.guard_time > profile.turtle_grab and seen.distance < reach + 0.7 \
+				and rng.randf() < profile.grab_chance + 0.3 * habit(&"turtles") + 0.3 * lean_def:
+			plan.action = Action.ATTACK
+			plan.move = Move.GRAB
+			plan.target = R.TORSO
+			plan.reason = "grab the turtle"
+			return plan
+		if seen.distance < reach + 1.2 and rng.randf() < profile.charge_chance + 0.2 * habit(&"turtles"):
+			plan.action = Action.ATTACK
+			plan.move = Move.HEAVY
+			plan.charge = true
+			plan.target = R.TORSO
+			plan.reason = "break the guard"
+			return plan
+	# Turtling behind a guard: hands go round a guard. Grab it. (A master
+	# keeps its hands for a guard held past turtle_grab; 0 below MASTER.)
+	if seen.turtling and seen.guard_time >= profile.turtle_grab and seen.distance < reach + 0.7 and rng.randf() < profile.grab_chance + 0.3 * habit(&"turtles"):
 		plan.action = Action.ATTACK
 		plan.move = Move.GRAB
 		plan.target = R.TORSO
@@ -343,10 +384,18 @@ func _decide(seen: Seen, me: Own) -> Plan:
 		plan.reason = "charge the turtle"
 		return plan
 	# Pressed up close: burst Ren out and shove them off.
-	if seen.pressing and me.flare_ready and seen.distance < FLARE_RANGE and seen.ren < 0.45 \
+	if seen.pressing and me.flare_ready and not winded and seen.distance < FLARE_RANGE and seen.ren < 0.45 \
 			and rng.randf() < profile.flare_chance + 0.25 * habit(&"rushes"):
 		plan.action = Action.FLARE
 		plan.reason = "flare off pressure"
+		return plan
+	# A master holds Ken through a string it can't flare off: the lights
+	# don't move a body in Ren, and the split leans to defence.
+	if profile.ken_strings > 0.0 and seen.pressing and not winded and seen.distance < FLARE_RANGE \
+			and not seen.strike_heavy and me.reserve > 0.35 and rng.randf() < profile.ken_strings:
+		plan.action = Action.CIRCLE
+		plan.armour = true
+		plan.reason = "ken vs string"
 		return plan
 	# Too close: step out (unless it's time to hit).
 	if seen.distance < reach - 0.35:
@@ -412,7 +461,7 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 		plan.reason = "probe" if probing(seen, me) else "feint"
 		return
 	# Through Gyo a leg or the body reads thin: a Ko into the kick there.
-	if read and me.gyo and profile.uses_ko and me.reserve > 0.5 and plan.target != R.HEAD \
+	if read and me.gyo and profile.uses_ko and me.reserve > 0.5 and plan.target != R.HEAD and _ko_allowed(seen, me) \
 			and _zone_density(seen.densities, plan.target) < 0.75 * _mean_density(seen.densities) \
 			and rng.randf() < profile.ko_kick_chance:
 		plan.move = Move.KICK if plan.target == R.TORSO else Move.LOW_KICK
@@ -437,7 +486,7 @@ func _choose_attack(seen: Seen, me: Own, plan: Plan) -> void:
 			# High: a roundhouse to the head now and then (never a novice's).
 			if rng.randf() < profile.kick_share * profile.high_low * 0.5:
 				plan.move = Move.HIGH_KICK
-	plan.ko = plan.move == Move.HEAVY and profile.uses_ko and me.reserve > 0.5 and rng.randf() < 0.35
+	plan.ko = plan.move == Move.HEAVY and profile.uses_ko and me.reserve > 0.5 and _ko_allowed(seen, me) and rng.randf() < 0.35
 	# A heavy into a raised guard is sometimes held as a charged heavy.
 	if plan.move == Move.HEAVY and not plan.ko and seen.guarding and rng.randf() < profile.charge_chance * 0.5:
 		plan.charge = true
@@ -476,6 +525,37 @@ func _add_combo(plan: Plan) -> void:
 	for m in follow:
 		plan.combo.append(m)
 		plan.rhythm.append(rng.randf_range(0.26, 0.42) if rng.randf() < profile.broken_rhythm else rng.randf_range(0.02, 0.09))
+
+
+## A Ko needs the moment: always, below MASTER; for a master only into an
+## opening (they committed, whiffed, broke, are recovering) and never winded.
+func _ko_allowed(seen: Seen, me: Own) -> bool:
+	if not profile.ko_open_only:
+		return true
+	return not is_winded(me) and (seen.committed or seen.recovering or seen.whiffed or seen.guard_broken)
+
+
+## True when its reserve has run low enough to fight winded (MASTER only:
+## the aura it spends is the weakness a learner can make it pay).
+func is_winded(me: Own) -> bool:
+	return profile.winded_at > 0.0 and me.reserve < profile.winded_at
+
+
+## Their blows have come on a beat it has read: does it time a parry into
+## the next one (before it starts)? MASTER only (profile.anticipate).
+func anticipates() -> bool:
+	if profile.anticipate <= 0.0:
+		return false
+	return rng.randf() < profile.anticipate * clampf(habit(&"rhythm"), 0.0, 1.0)
+
+
+## A blow of theirs has started: does it commit a defence to it so fully
+## that, if it is a feint, it reels (MASTER: it believes the tells it reads)?
+## It learns feints a little, never all the way: half of `bites` at worst.
+func bites_on_feint() -> bool:
+	if profile.bites <= 0.0:
+		return false
+	return rng.randf() < profile.bites * (1.0 - 0.5 * clampf(habit(&"feints"), 0.0, 1.0))
 
 
 ## How sure it is of one of their habits, as far as it turns habits against them.
@@ -632,7 +712,8 @@ func reflex(seen: Seen, in_reach: bool, guard_ready := true, flare_ready := fals
 		return Reflex.SLIP if rng.randf() < 0.5 else Reflex.NONE
 	if not guard_ready:
 		return Reflex.SLIP if rng.randf() < 0.6 else Reflex.NONE
-	var parry := profile.parry_chance * (0.6 if seen.strike_heavy else 1.0) + 0.25 * habit(&"repeats")
+	var parry := profile.parry_chance * (0.6 if seen.strike_heavy else 1.0) + 0.25 * habit(&"repeats") \
+		+ profile.rhythm_parry * clampf(habit(&"rhythm"), 0.0, 1.0)
 	if rng.randf() < parry:
 		return Reflex.PARRY
 	# A heavy blow is better not to be there for at all, if there's time.
@@ -675,6 +756,10 @@ func choose_bias(seen: Seen, me: Own, plan: Plan = null) -> float:
 		want -= 0.2
 	# Their lean, as far as it is read: offence against offence is a race.
 	want -= 0.25 * clampf(seen.bias, 0.0, 1.0) * profile.read_chance
+	# A master answers the read lean hard: their offence lean leaves the body
+	# thin, so its own blow goes in heavy; out of a blow it braces for theirs.
+	if profile.bias_read > 0.0 and seen.bias > 0.3:
+		want += (0.4 if attacking else -0.3) * profile.bias_read
 	want *= profile.bias_skill
 	# A little of its own mood, so bouts don't repeat.
 	want += rng.randf_range(-0.08, 0.08) * (1.0 - profile.bias_skill * 0.5)

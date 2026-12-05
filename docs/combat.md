@@ -218,5 +218,58 @@ The opponent AI (`OpponentBrain`, `KnowledgeWatch`) keeps its own knowledge of *
   - weary: uses less of everything
 - **Oboro** is the most cunning of all. The first time any opponent reads you, they remark on it.
 
+### Master level and the challenge board
+
+**Master** (`OpponentTier.Level.MASTER`) sits above Adept. A Master can only be beaten if you use the whole system. It's reached through the challenge board; Tsumugi's own levelling still stops at Adept.
+
+| | Adept | Master |
+|---|---|---|
+| Reaction (s) | 0.17–0.24 | 0.18–0.22 (never frame-perfect) |
+| Tell length | 0.92 | 0.80 |
+| Parry | 0.35 | 0.40, up to +0.5 against a steady rhythm |
+| Punishes a whiff | 80%, +1.0 m reach | 100%, +1.6 m reach |
+| Grab / charged heavy | 0.45 / 0.45 | 0.60 / 0.60 |
+| Ren flare / armour | 0.60 / 0.45 | 0.72 / 0.55 |
+| Hides casts with In | 0.55 | 0.75 |
+| Adapts within a bout | 1.0 | 1.3 |
+| Health / aura reserve | 198 / 175 | 212 / 203 |
+
+**What it does:**
+- **Rhythm parry:** once it hears a steady beat, it times its guard for your *next* blow.
+- **Turtling:** a guard held past 0.6 s gets a charged heavy; past 1.2 s, a grab.
+- **Ko:** only into an opening (a whiff, a broken guard, a recovery).
+- **Against strings:** a Ren flare, then Ken.
+- **Ryu split:** it answers the lean it reads with Gyo.
+- **Feints:** it tells a feint from a real whiff.
+
+**Its weaknesses (find them):**
+- **Recovery:** after its own heavy it stands open for 0.6 s, or 0.85 s on a miss, with no defence.
+- **Aura:** every defence costs AP. Below 28% reserve it's **WINDED**: slower reactions, no flare, no Ko.
+- **Feints:** it believes tells it has read, so it bites on a feint about 80% of the time and reels (**FOOLED**). It only partly learns this within a bout.
+- **Rhythm:** a varied beat defeats the rhythm parry.
+
+**Challenge board** (`scripts/opponent/challenge/`, `tests/test_challenge.gd`): a wooden board with paper slips just south-east of the dojo, by the Hatsu range. It's available in free training only, offline. Walk up and press interact.
+
+| Choice | Options |
+|---|---|
+| Opponent | Tsumugi; five fixed wanderers of different styles: Doosa (calm Enhancer), Otaeaen (proud Conjurer), Maworo (gruff Manipulator), Rebifu (playful Transmuter), Chatsune (curious Specialist); **Oboro** (a free rematch, outside the story) |
+| Level | Novice, Steady, Adept, Master |
+| Modifiers | Their Hatsu unknown, known or fully known to you (your real dossier is untouched); your aura halved |
+
+**Records** (`user://challenges.cfg`) keep wins, losses, best time and fewest hits taken, per opponent and level. A slip gets a red seal once you've beaten that opponent at Master.
+
+**Debrief:** after every challenge bout, a card shows what happened and what to practise.
+- **The numbers:**
+  - clean hits landed and taken
+  - parries on both sides
+  - whiffs punished on both sides
+  - Ko thrown, landed, and hits taken while gathering
+  - time spent in Zetsu or bare
+  - their hidden casts, and how many you missed
+- **What beat you:** the two or three biggest lessons, picked from what actually happened (`ChallengeLessons`). For example: *"They parried 5 blows: your blows came on one beat… Hold half a beat, or feint."* or *"You never used Gyo, and they hid 2 casts under In."*
+- **What you did well:** one line.
+
+**Balance check:** in a headless live sim against Master, a naive scripted player lost 6 of 6 and a good one (parries, punishes the recovery, feints, varies the beat) won 6 of 6.
+
 ### Shared move data
 `OpponentMoves` describes every opponent's blows as data (tell, active frames, recovery, wear, knockback), so the AI and the tests share one definition.

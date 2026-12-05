@@ -114,6 +114,13 @@ const TALK_RANGE := 2.2
 const PLAYER_SPENT := 0.18
 
 @export var level := OpponentTier.Level.NOVICE
+## The highest level set_level allows. Tsumugi trains up to Adept through
+## wins and never past it; only the challenge board (ChallengeBout) lifts the
+## cap to MASTER for one bout, and puts it back after.
+var max_level := OpponentTier.Level.ADEPT
+## Off for a challenge-board bout: a win there doesn't train her up (the
+## board restores her own level afterwards).
+var trains_up := true
 ## Seconds a bout lasts (0: no clock). When it runs out the bout ends on points.
 @export var round_seconds := 0.0
 ## Where it waits between bouts, and the way it faces there.
@@ -366,7 +373,7 @@ func _make_hatsu() -> OpponentHatsu:
 
 ## Sets the partner's training (OpponentTier.Level) and resets its aura.
 func set_level(new_level: int) -> void:
-	level = clampi(new_level, 0, OpponentTier.Level.ADEPT) as OpponentTier.Level
+	level = clampi(new_level, 0, maxi(max_level, 0)) as OpponentTier.Level
 	profile = _make_profile(level)
 	brain = OpponentBrain.new(profile)
 	stats = profile.stats
@@ -462,8 +469,11 @@ func start_bout(who: Node3D) -> void:
 	aura.reserve = stats.reserve_max
 	guard.reset()
 	_whiff_left = 0.0
+	_whiff_at = -10.0
 	_their_guard_time = 0.0
 	_their_guard_broken_left = 0.0
+	_predict_at = -1.0
+	winded = false
 	_connect_opponent(true)
 	hud.show_bout(true)
 	hud.hide_card()
@@ -562,7 +572,7 @@ func end_bout(outcome: String) -> void:
 
 ## It gave the bout: Tsumugi trains up a level (and her Hatsu may grow).
 func _on_yielded(card: Dictionary) -> void:
-	if level >= OpponentTier.Level.ADEPT:
+	if level >= OpponentTier.Level.ADEPT or not trains_up:
 		return
 	var before := level
 	set_level(level + 1)
@@ -733,7 +743,7 @@ func _step_nen(delta: float) -> void:
 		# Ren held as armour (or as the brace against theirs): kept up while
 		# it lasts and the AP allows.
 		_armour_left -= delta
-		if aura.is_exhausted or aura.reserve < stats.reserve_max * 0.12 or _sealed() or not in_bout:
+		if aura.is_exhausted or aura.reserve < stats.reserve_max * 0.12 or _sealed() or not in_bout or winded:
 			_armour_left = 0.0
 		elif aura.mode != AuraState.Mode.REN:
 			if aura.set_mode(AuraState.Mode.REN):
@@ -770,6 +780,13 @@ func _step_nen(delta: float) -> void:
 ## so the blow lands inside the window. Also the timers of what it reads in
 ## the opponent (a whiff, a broken guard) and the Ryu split it leans into.
 func _step_guard(delta: float) -> void:
+	if _predict_at >= 0.0 and _time >= _predict_at:
+		_predict_at = -1.0
+		if (act == Act.NONE or act == Act.GUARD or (act == Act.RECOVER and not heavy_open())) and phase == Phase.FIGHTING:
+			guard.set_guarding(false, _time)
+			_raise_guard(0.4)
+			if profile.reflex_cost > 0.0:
+				aura.spend(profile.reflex_cost)
 	if _parry_at >= 0.0 and _time >= _parry_at:
 		_parry_at = -1.0
 		if act == Act.NONE or act == Act.GUARD or act == Act.RECOVER:
@@ -844,6 +861,7 @@ func _step_fight(delta: float) -> void:
 		return
 	bout_time += delta
 	_since_hatsu += delta
+	_step_winded()
 	if round_seconds > 0.0:
 		round_left -= delta
 		if round_left <= 0.0:
@@ -885,7 +903,7 @@ func _step_fight(delta: float) -> void:
 			_rhythm.clear()
 	_think -= delta
 	if autonomous and (_think <= 0.0 or _plan == null):
-		_think = profile.think * _rng.randf_range(0.8, 1.25)
+		_think = profile.think * _rng.randf_range(0.8, 1.25) * (1.4 if winded else 1.0)
 		_plan = brain.decide(_seen(), _own())
 		_circle = _plan.circle
 		_bias_want = _plan.bias
@@ -918,6 +936,24 @@ func _step_fight(delta: float) -> void:
 			if brain.habit(&"ranged") > 0.5:
 				barks.say(&"counter_ranged")
 	_wish = _neutral_wish(distance) if autonomous else Vector3.ZERO
+
+
+## MASTER: below profile.winded_at of its reserve it fights winded (slower
+## eyes and decisions, no flares, no Ken, no Ko) until it has breathed back
+## above it with a margin. It shows: the aura sags and a word comes up once.
+func _step_winded() -> void:
+	if profile.winded_at <= 0.0:
+		winded = false
+		return
+	var ratio := aura.reserve_ratio
+	if not winded and ratio < profile.winded_at:
+		winded = true
+		notebook.winded += 1
+		NenEffectCaption.spawn(self, global_position + Vector3.UP * 2.05, "WINDED", Color(0.8, 0.86, 0.95))
+		if aura_view:
+			aura_view.burst(0.12)
+	elif winded and ratio > profile.winded_at + 0.12:
+		winded = false
 
 
 func _step_drill(_delta: float) -> void:
@@ -1082,6 +1118,7 @@ func _start_move(move: int, target: int, ko: bool, from_combo := false, charge :
 	act = Act.TELL
 	_act_time = 0.0
 	_resolved = false
+	_missed = false
 	_prev_valid = false
 	_guard_left = 0.0
 	var scale := profile.tell_scale
@@ -1234,7 +1271,7 @@ func _step_act(delta: float) -> void:
 		Act.STRIKE:
 			_step_strike()
 		Act.RECOVER:
-			if _act_time > 0.25:
+			if _act_time > _recover_time:
 				_end_move()
 		Act.FEINT_BACK:
 			if _act_time > (0.16 if _feint_grab else 0.28):
@@ -1290,6 +1327,16 @@ var _whiff_left := 0.0
 var _their_guard_time := 0.0
 var _their_guard_broken_left := 0.0
 var _bias_want := 0.0
+## MASTER habits (OpponentTier.master_habits): when it raises a guard timed
+## into the beat it has read (-1 none), how long its current recovery lasts
+## (its own heavy leaves it open longer), whether its last blow missed, when
+## it last landed one, and whether it is fighting winded right now.
+var _predict_at := -1.0
+var _recover_time := 0.25
+var _missed := false
+var _landed_at := -10.0
+var _whiff_at := -10.0
+var winded := false
 # Grabs: who holds it, its own hold on them, and the throw.
 var _held_by: Node3D
 var _held_t := 0.0
@@ -1513,7 +1560,18 @@ func _step_strike() -> void:
 			return
 		act = Act.RECOVER
 		_act_time = 0.0
+		# Its own heavy commits the body (MASTER: open for heavy_recover, and
+		# longer on a miss); every other blow is back in a quarter second.
+		_recover_time = 0.25
+		if _move == Move.HEAVY or _move == Move.LAUNCH:
+			_recover_time = maxf(0.25, profile.heavy_recover + (profile.whiff_recover if _missed else 0.0))
 		_release_ryu()
+
+
+## True while its own heavy has left it open (MASTER's recovery window): no
+## reflex gets it out of that.
+func heavy_open() -> bool:
+	return act == Act.RECOVER and _recover_time > 0.3
 
 
 ## Did the fist (or the foot, or the hands of a grab) reach the target's body this frame?
@@ -1575,8 +1633,13 @@ func _land(contact: Vector3) -> void:
 	_fill_strike(strike, _move, direction)
 	_fill_round6(strike, player)
 	var result: DamageModel.Result = null
+	# Landed into their whiff (its tell and swing may outlast the window).
+	var into_whiff := _whiff_left > 0.0 or _time - _whiff_at < 1.0
 	if combat and combat.has_method(&"receive_strike"):
 		result = combat.receive_strike(strike)
+	_landed_at = _time
+	if phase == Phase.FIGHTING and into_whiff and result and not result.blocked and result.damage > 0.0:
+		notebook.punished += 1
 	if _move == Move.LAUNCH and result and not result.blocked and result.damage > 0.0:
 		_their_launch_t = 0.0
 		_juggle_hits = 0
@@ -1635,6 +1698,7 @@ func _fill_round6(strike: Strike, player: Node3D) -> void:
 
 
 func _whiff() -> void:
+	_missed = true
 	if _ko:
 		flow.consume_ko()
 	strike_resolved.emit(null, _target, _move)
@@ -2016,13 +2080,22 @@ func _on_opponent_strike(move: StrikeMove) -> void:
 	_their_hit = false
 	if phase != Phase.FIGHTING:
 		return
-	notebook.strike_started(_their_move_id)
+	notebook.strike_started(_their_move_id, bout_time)
 	# Walked straight in from outside and swung first.
 	if opponent and _dist_slow > profile.outside - 0.2 and _flat_distance(opponent.global_position) < profile.reach + 0.9:
 		notebook.rush_seen()
-	# It needs time to see it: the reflex fires after its reaction time.
-	_reflex_in = profile.reaction * _rng.randf_range(0.85, 1.2)
+	# It needs time to see it: the reflex fires after its reaction time
+	# (winded, a master is slower: the aura it spent is gone from its eyes too).
+	_reflex_in = profile.reaction * _rng.randf_range(profile.reaction_jitter.x, profile.reaction_jitter.y) \
+		* (1.5 if winded else 1.0)
 	_reflex_heavy = (move != null and move.heavy) or _their_move_id in OpponentBrain.THEIR_HEAVY
+	# A beat it has read (MASTER): it times a fresh guard into the *next*
+	# blow, so it lands in the parry window if they keep the beat. It lets
+	# this blow be (raising for it would leave no new window, PARRY_REARM).
+	var beat := notebook.beat()
+	if beat > 0.0 and not winded and brain.anticipates():
+		_predict_at = _time + beat + (move.active_start if move else 0.12) - 0.05
+		_reflex_in = -1.0
 
 
 func _on_opponent_struck(_target: Object, _result: Variant) -> void:
@@ -2064,6 +2137,8 @@ func _do_reflex() -> void:
 		return
 	if act == Act.PARRIED or act == Act.HELD or act == Act.GRAB_HOLD:
 		return
+	if heavy_open():
+		return # Its own heavy committed it: the opening a learner looks for.
 	var seen := _seen()
 	seen.striking = true
 	seen.strike_heavy = _reflex_heavy
@@ -2074,6 +2149,9 @@ func _do_reflex() -> void:
 		if level == OpponentTier.Level.NOVICE or reflex == OpponentBrain.Reflex.NONE:
 			return
 		_cancel_move()
+	# Every defence a master makes is paid for: Ryu snapped into the forearm.
+	if reflex != OpponentBrain.Reflex.NONE and profile.reflex_cost > 0.0:
+		aura.spend(profile.reflex_cost)
 	match reflex:
 		OpponentBrain.Reflex.GUARD:
 			_raise_guard(0.55 + (0.25 if _reflex_heavy else 0.0))
@@ -2150,7 +2228,7 @@ func _seen() -> OpponentBrain.Seen:
 		seen.slowed = their_fx.has(&"slow") and their_fx.source_of(&"slow") == self
 	var combat: Object = player.get(&"combat")
 	seen.guard_time = _their_guard_time
-	seen.turtling = _their_guard_time > OpponentBrain.TURTLE_TIME
+	seen.turtling = _their_guard_time > profile.turtle_read
 	seen.guard_broken = _their_guard_broken_left > 0.0
 	seen.whiffed = _whiff_left > 0.0
 	seen.their_move = _their_move_id if _since_their_strike < 0.05 else &""
@@ -2255,6 +2333,10 @@ func _start_hatsu(id: StringName, feint := false, cloaked := false) -> bool:
 
 
 func _hatsu_go() -> void:
+	if phase == Phase.FIGHTING and hatsu.cloak > 0.3:
+		notebook.hidden_casts += 1
+		if watch.active and watch.vis_of_partner() < HatsuKnowledge.HIDDEN_BELOW:
+			notebook.hidden_missed += 1
 	watch.partner_tell_ended(true, 1.0)
 	hatsu.set_spin(0.0)
 	barks.call_name("", -1.0)
@@ -2485,15 +2567,20 @@ func _read_opponent(player: Node3D, distance: float, delta: float) -> void:
 	else:
 		_their_guard_time = 0.0
 	if _their_striking and not striking:
+		# Broken off before its active frame: a feint, not a whiff. A master
+		# knows the difference (the feinter is not stuck in a recovery).
+		var feinted := profile.bites > 0.0 and _time < _their_active_at - 0.01
+		_on_their_blow_ended()
 		_since_their_end = 0.0
 		_their_guard_seen = guarding
 		_after_pending = true
 		_end_distance = distance
 		# A big blow that found nothing: their recovery is the window.
-		if not _their_hit and _their_move_id in OpponentBrain.THEIR_COMMITTED and distance < profile.reach + 1.6:
+		if not _their_hit and not feinted and _their_move_id in OpponentBrain.THEIR_COMMITTED and distance < profile.reach + 1.6:
 			_whiff_left = 0.55
+			_whiff_at = _time
 			notebook.whiff_seen()
-			if autonomous and act == Act.NONE and NenEffects.can_act_of(self) and distance < profile.reach + 0.9 \
+			if autonomous and act == Act.NONE and NenEffects.can_act_of(self) and distance < profile.reach + profile.punish_reach - 0.1 \
 					and _rng.randf() < profile.punish_chance:
 				var high := level >= OpponentTier.Level.STEADY and _rng.randf() < profile.high_low * 0.35
 				_start_move(Move.HIGH_KICK if high else Move.HEAVY, R.HEAD if high else R.TORSO, false)
@@ -2537,6 +2624,34 @@ func _read_opponent(player: Node3D, distance: float, delta: float) -> void:
 		_their_in = hiding
 		_watch_their_hatsu(nen.get(&"hatsu"))
 	notebook.observe(delta, ren, distance > profile.outside + 1.4)
+
+
+## Their blow just stopped: was it broken off before it could land (a feint,
+## not cut short by a blow of its own)? A master that had committed a defence
+## to it (a reflex pending, a guard or a timed parry) may bite: it reels.
+func _on_their_blow_ended() -> void:
+	if phase != Phase.FIGHTING or _their_hit or _time >= _their_active_at - 0.01 or _time - _landed_at < 0.2:
+		return
+	if act == Act.STRIKE or act == Act.STAGGER or act == Act.PARRIED:
+		return
+	var committed := _reflex_in >= 0.0 or _parry_at >= 0.0 or act == Act.GUARD or act == Act.SLIP or act == Act.CHECK
+	var bit := committed and brain.bites_on_feint()
+	notebook.feint_seen(bit)
+	if not bit:
+		return
+	_reflex_in = -1.0
+	_parry_at = -1.0
+	_predict_at = -1.0
+	if act == Act.GUARD:
+		_drop_guard_quiet()
+	elif act != Act.NONE:
+		_cancel_move()
+	act = Act.STAGGER
+	_act_time = 0.0
+	_stagger_time = profile.bite_reel
+	_flinch_vel += Vector3(-60.0, 0.0, 30.0)
+	_head_snap_vel += 60.0
+	NenEffectCaption.spawn(self, global_position + Vector3.UP * 2.05, "FOOLED", Color(0.95, 0.97, 1.0))
 
 
 func _watch_their_hatsu(h: Variant) -> void:
@@ -2695,6 +2810,8 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	if outcome == GuardState.Outcome.BLOCK:
 		blocked = true
 		region = R.LEFT_ARM if act == Act.GUARD else R.LEFT_LEG
+	if phase == Phase.FIGHTING and heavy_open() and not blocked and strike.attacker == opponent:
+		notebook.punished_her += 1
 	var fx := NenEffects.find(self)
 	var defence := flow.density(region) * (fx.defence_scale() if fx else 1.0)
 	var result := DamageModel.resolve(strike.base_damage, strike.attacker_density, defence, strike.strength, blocked)
@@ -2928,7 +3045,7 @@ func _on_landed_from_launch() -> void:
 
 ## A Ren flare could go off now: off cooldown, Ren usable, the AP for it.
 func flare_ready() -> bool:
-	return _time >= _flare_ready_at and not aura.is_exhausted and not _sealed() \
+	return _time >= _flare_ready_at and not aura.is_exhausted and not _sealed() and not winded \
 		and aura.reserve > stats.reserve_max * 0.2 and aura.reserve >= FLARE_COST
 
 

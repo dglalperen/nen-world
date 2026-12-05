@@ -12,7 +12,7 @@ extends Control
 ## - first guard broken: what wears it, what to do instead;
 ## - first strike of the player's that an opponent blocks: grab the turtle;
 ## - free training, by the dojo once the first fighting tip is seen: the
-##   Hatsu range (F3).
+##   Hatsu range (F3); by the challenge board, the board.
 ## The event tips (parry, counter, guard broken, blocked) wait for the moment
 ## that teaches them, from PlayerCombat's signals.
 ## Each shows once (remembered in user://combat_tips.cfg; an autotest run
@@ -26,6 +26,8 @@ const FIGHT_RANGE := 4.5
 ## The dojo mat's centre and how near it the Hatsu range tip comes up.
 const DOJO := Vector3(13.0, 0.0, 10.0)
 const DOJO_RADIUS := 12.0
+## How near the challenge board (ChallengeBoard.SPOT) its tip comes up.
+const BOARD_RADIUS := 7.0
 
 var _player: Player
 var _seen := {}
@@ -186,6 +188,10 @@ func _candidates() -> Array:
 			and _player.global_position.distance_to(DOJO) < DOJO_RADIUS:
 		out.append(["hatsu_range", "Hatsu range", [[Settings.hint(&"hatsu_range"), "try every preset on targets, with live numbers"],
 			[Settings.hint(&"hatsu_range_prev") + " " + Settings.hint(&"hatsu_range_next"), "step designs"]], [&"hatsu_range"]])
+	if nen and nen.progress.sandbox and _seen.has("fight") \
+			and _player.global_position.distance_to(ChallengeBoard.SPOT) < BOARD_RADIUS:
+		out.append(["challenge_board", "Challenge board", [[Settings.hint(&"interact"), "pick an opponent and a level, up to Master"],
+			["", "after each bout, a debrief says what beat you"]], [&"interact"]])
 	if _fight_nearby():
 		out.append(["fight", "Fighting", [[strike, "strike (string them)"], [heavy, "heavy (hold to charge)"],
 			[Settings.hint(&"lock_on"), "lock on"]], [&"lock_on", &"heavy_attack"]])

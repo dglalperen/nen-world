@@ -134,6 +134,47 @@ static func profile(phase: int) -> OpponentTier.Profile:
 	return p
 
 
+## A free-training rematch (the challenge board): Oboro at `level`
+## (OpponentTier.Level). At ADEPT he is the graduation bout's Oboro. Below it
+## he holds back (slower eyes, longer tells, fewer parries and punishes);
+## at MASTER he fights with a master's habits (OpponentTier.master_habits)
+## on top of each phase, its weaknesses included. The last exchange stays
+## Ko against Ko whatever the level: no parries, no grabs there.
+static func rematch(phase: int, level: int) -> OpponentTier.Profile:
+	var p := profile(phase)
+	match level:
+		OpponentTier.Level.NOVICE, OpponentTier.Level.STEADY:
+			var soft := 1.0 if level == OpponentTier.Level.NOVICE else 0.5
+			p.reaction = lerpf(0.3, 0.4, soft)
+			p.guard_chance = lerpf(0.7, 0.55, soft)
+			p.tell_scale = maxf(p.tell_scale, lerpf(1.2, 1.45, soft))
+			p.parry_chance *= lerpf(0.55, 0.25, soft)
+			p.punish_chance = lerpf(0.55, 0.3, soft)
+			p.combo_chance *= lerpf(0.6, 0.3, soft)
+			p.grab_chance *= lerpf(0.6, 0.3, soft)
+			p.charge_chance *= lerpf(0.6, 0.3, soft)
+			p.flare_chance *= lerpf(0.6, 0.3, soft)
+			p.feint_chance *= lerpf(0.6, 0.4, soft)
+			p.bait_chance *= lerpf(0.5, 0.2, soft)
+			p.hatsu_chance *= lerpf(0.75, 0.5, soft)
+			p.hatsu_gap = maxf(p.hatsu_gap, lerpf(8.0, 11.0, soft))
+			p.juggle_hits = mini(p.juggle_hits, 1)
+			p.max_health = lerpf(210.0, 180.0, soft)
+		OpponentTier.Level.MASTER:
+			var keep_last := phase == Phase.LAST
+			OpponentTier.master_habits(p)
+			p.level = OpponentTier.Level.MASTER
+			p.max_health = 260.0
+			if keep_last:
+				p.parry_chance = 0.0
+				p.anticipate = 0.0
+				p.rhythm_parry = 0.0
+				p.grab_chance = 0.0
+				p.ken_strings = 0.0
+				p.tell_scale = 1.45
+	return p
+
+
 ## The phase the bout should be in at a health share (it never goes back).
 static func phase_for(health_share: float, current: int) -> int:
 	var want := Phase.TEST

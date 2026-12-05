@@ -20,7 +20,8 @@ extends RefCounted
 ##   turtles      hides behind a held guard for long stretches
 ##   repeats      throws the same move again and again (readable: parry it)
 ##   whiffs       swings heavies and kicks into the air
-
+##   rhythm       blows come on an even beat (a parry can be timed into it)
+##   feints       blows started and broken off before they land
 ## Ranged reaches of HatsuParts.Reach (the rest by id).
 const R := HatsuParts.Reach
 
@@ -57,6 +58,19 @@ var throws := 0
 ## Their last move ids (newest last) and how many in a row repeat.
 var _last_moves: Array[StringName] = []
 var repeats := 0
+## When their last blows started (bout seconds, newest last), and the blows
+## they began and broke off (feints) and how many of those it bit on.
+var _starts: Array[float] = []
+var feints := 0
+var bitten := 0
+## Her blows that landed in their whiff's recovery (punished), their blows
+## that landed in her own heavy's recovery, her casts under In and how many
+## of those went unseen (no Gyo through it), times she ran winded.
+var punished := 0
+var punished_her := 0
+var hidden_casts := 0
+var hidden_missed := 0
+var winded := 0
 
 
 func reset() -> void:
@@ -85,6 +99,14 @@ func reset() -> void:
 	throws = 0
 	_last_moves.clear()
 	repeats = 0
+	_starts.clear()
+	feints = 0
+	bitten = 0
+	punished = 0
+	punished_her = 0
+	hidden_casts = 0
+	hidden_missed = 0
+	winded = 0
 
 
 ## Every frame of the bout: what they are doing right now.
@@ -96,8 +118,12 @@ func observe(delta: float, ren: bool, kiting: bool) -> void:
 		kite_time += delta
 
 
-func strike_started(move_id: StringName = &"") -> void:
+func strike_started(move_id: StringName = &"", at := -1.0) -> void:
 	strikes += 1
+	if at >= 0.0:
+		_starts.append(at)
+		if _starts.size() > 6:
+			_starts.pop_front()
 	if move_id != &"":
 		if not _last_moves.is_empty() and _last_moves[-1] == move_id:
 			repeats += 1
@@ -123,6 +149,37 @@ func turtled(delta: float) -> void:
 
 func whiff_seen() -> void:
 	whiffs += 1
+
+
+## A blow of theirs began and was broken off before it could land (a feint);
+## `bit` if it had committed a defence to it.
+func feint_seen(bit: bool) -> void:
+	feints += 1
+	if bit:
+		bitten += 1
+
+
+## Mean seconds between their last blows (0 with too few to tell), counting
+## only gaps of one exchange (a pause of more than 1.6 s starts a new beat).
+func beat() -> float:
+	var gaps := _gaps()
+	if gaps.size() < 3:
+		return 0.0
+	var total := 0.0
+	for g in gaps:
+		total += g
+	return total / gaps.size()
+
+
+func _gaps() -> Array[float]:
+	var out: Array[float] = []
+	for i in range(1, _starts.size()):
+		var g := _starts[i] - _starts[i - 1]
+		if g > 0.05 and g < 1.6:
+			out.append(g)
+		else:
+			out.clear() # A break in the exchange: the beat starts over.
+	return out
 
 
 func throw_landed() -> void:
@@ -218,6 +275,19 @@ func habit(id: StringName) -> float:
 			return clampf((repeats - 1) / 3.0, 0.0, 1.0)
 		&"whiffs":
 			return clampf((whiffs - 1) / 3.0, 0.0, 1.0)
+		&"rhythm":
+			# Even gaps between blows: the spread against the mean beat.
+			var gaps := _gaps()
+			if gaps.size() < 3:
+				return 0.0
+			var mean := beat()
+			var spread := 0.0
+			for g in gaps:
+				spread += absf(g - mean)
+			spread /= gaps.size() * maxf(mean, 0.05)
+			return clampf((0.22 - spread) / 0.14, 0.0, 1.0)
+		&"feints":
+			return clampf((feints - 1) / 3.0, 0.0, 1.0)
 	return 0.0
 
 
@@ -252,6 +322,10 @@ func notes(count := 3) -> Array[String]:
 		found.append([0.9 + throws * 0.2, "You hide behind your guard. A guard doesn't stop hands." if throws > 0 else "You hide behind your guard. It wears, you know."])
 	if habit(&"whiffs") > 0.3:
 		found.append([0.8 + whiffs * 0.1, "Your big swings miss and leave you open. I was there each time."])
+	if habit(&"rhythm") > 0.5 and she_parried > 0:
+		found.append([0.9 + she_parried * 0.15, "Your blows come on the same beat. I parried the next one before you threw it."])
+	if bitten > 0:
+		found.append([0.75 + bitten * 0.2, "You fooled my guard with a feint. I believe what I see; that's how you beat me."])
 	if habit(&"repeats") > 0.5 and she_parried > 0:
 		found.append([0.85 + she_parried * 0.15, "You throw the same blow again and again. That's how I parried it."])
 	# The kind ones.

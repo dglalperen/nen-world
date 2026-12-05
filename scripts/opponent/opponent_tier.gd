@@ -7,10 +7,23 @@ extends RefCounted
 ## long its tells are, how often it feints, how well it reads aura) are then
 ## read off those same stats, so a partner with a quicker Ryu also guards in
 ## time more often. Pure logic.
+##
+## MASTER sits above ADEPT and is never reached by training up a partner:
+## only the challenge board (ChallengeBoard) sets it. It is the opponent you
+## beat by using the whole system, so its habits are written out in
+## master_habits() below, and so are its weaknesses (a learner has to be able
+## to find them; the debrief names them too, ChallengeLessons):
+## - its tells are short but always the same: its heavy is one fixed coil,
+##   Ren flaring on the commit, never a broken rhythm;
+## - its own heavy leaves it open: a long recovery, longer still on a miss;
+## - its aura is finite: every parry, flare, Ken and Ko is paid for, and once
+##   its reserve runs low it fights winded (slower, no flares, no Ko);
+## - it believes tells it has read: a feint it bites on (a guard raised for a
+##   blow that never comes) leaves it reeling for a beat.
 
-enum Level { NOVICE, STEADY, ADEPT }
+enum Level { NOVICE, STEADY, ADEPT, MASTER }
 
-const NAMES := ["Novice", "Steady", "Adept"]
+const NAMES := ["Novice", "Steady", "Adept", "Master"]
 const T := NenProgress.Technique
 const Q := NenProgress.Quality
 
@@ -29,6 +42,13 @@ const TRAINING := {
 		"skill": {T.TEN: 0.95, T.ZETSU: 0.85, T.REN: 0.85, T.GYO: 0.85, T.RYU: 0.85, T.KEN: 0.8,
 			T.KO: 0.6, T.IN: 0.6},
 	},
+	# Near the top of all three qualities and every technique: a notch above an
+	# adept's numbers, not a different game (stats still come from NenProgress).
+	Level.MASTER: {
+		"xp": {Q.QUANTITY: 600.0, Q.OUTPUT: 520.0, Q.CONTROL: 820.0},
+		"skill": {T.TEN: 1.0, T.ZETSU: 0.95, T.REN: 0.95, T.GYO: 0.95, T.RYU: 0.95, T.KEN: 0.95,
+			T.KO: 0.85, T.IN: 0.9, T.SHU: 0.85, T.EN: 0.8},
+	},
 }
 
 
@@ -39,6 +59,9 @@ class Profile:
 	var progress: NenProgress
 	## Seconds from seeing a blow start to the guard (or a step back) beginning.
 	var reaction := 0.35
+	## The random spread on each reaction (× reaction): nobody reacts in the
+	## same frame twice. A master's spread is tighter, never frame-perfect.
+	var reaction_jitter := Vector2(0.85, 1.2)
 	## Chance it reacts to a blow at all (a novice is often caught flat).
 	var guard_chance := 0.6
 	## Multiplies every tell (wind-up) length: a novice telegraphs long.
@@ -145,12 +168,43 @@ class Profile:
 	## How fully it turns what it knows of your Hatsu into answers (reacting
 	## to a known tell, breaking a known hold sooner).
 	var counters_known := 0.0
+	## Master habits (all off below MASTER, so the other tiers fight exactly
+	## as they always have; see master_habits for the numbers and the why).
+	## Seconds it stands open after its own heavy (and extra on a miss).
+	var heavy_recover := 0.25
+	var whiff_recover := 0.0
+	## Chance it times a parry into the beat it has read in your blows
+	## (OpponentNotebook habit "rhythm"), and extra reactive parry per rhythm.
+	var anticipate := 0.0
+	var rhythm_parry := 0.0
+	## Chance it commits to a defence when a blow of yours starts and turns out
+	## to be a feint: it reels for bite_reel (it believes the tells it reads).
+	var bites := 0.0
+	var bite_reel := 0.34
+	## Seconds a held guard reads as turtling (OpponentBrain.TURTLE_TIME
+	## below MASTER), and how long until it grabs rather than charges (0: the
+	## old order, grab first).
+	var turtle_read := 1.1
+	var turtle_grab := 0.0
+	## Ko only into an opening (a whiff, a broken guard, a recovery, a hold).
+	var ko_open_only := false
+	## AP spent on each defensive reflex (Ryu snapped into the forearm).
+	var reflex_cost := 0.0
+	## Reserve share below which it fights winded: slower, no flares, no Ko.
+	var winded_at := 0.0
+	## How hard it answers your Ryu split read with Gyo (0 = the old small lean).
+	var bias_read := 0.0
+	## Chance it holds Ken (Ren held, split to defence) through a string of yours.
+	var ken_strings := 0.0
+	## Metres past its reach it will cover to punish a whiff or a broken guard
+	## (a master closes the ground; the others only hit what is in front).
+	var punish_reach := 1.0
 
 
 static func progress_for(level: int) -> NenProgress:
 	var p := NenProgress.apprentice()
 	p.awaken(NenProgress.Awakening.SLOW)
-	var spec: Dictionary = TRAINING[clampi(level, 0, Level.ADEPT)]
+	var spec: Dictionary = TRAINING[clampi(level, 0, Level.MASTER)]
 	for quality: int in spec.xp:
 		p.experience[quality] = spec.xp[quality]
 	# Unlock in canon order so prerequisites are always met.
@@ -169,7 +223,7 @@ static func profile(level: int) -> Profile:
 ## fighting with the sense of tier `level` (combinations, Hatsu, holds).
 static func profile_from(p: NenProgress, level: int) -> Profile:
 	var out := Profile.new()
-	out.level = clampi(level, 0, Level.ADEPT)
+	out.level = clampi(level, 0, Level.MASTER)
 	out.progress = p
 	out.stats = p.derive_stats(NenStats.new())
 	var control := p.level(Q.CONTROL)
@@ -195,36 +249,38 @@ static func profile_from(p: NenProgress, level: int) -> Profile:
 	out.speed = lerpf(1.3, 2.1, control)
 	# Fighting sense that comes with the same training.
 	var tier := out.level
-	out.combo_chance = [0.0, 0.3, 0.5][tier]
-	out.broken_rhythm = [0.0, 0.15, 0.45][tier]
-	out.hatsu_chance = [0.0, 0.2, 0.32][tier]
-	out.hatsu_gap = [99.0, 7.0, 4.5][tier]
-	out.ren_break = [0.0, 0.7, 1.05][tier]
+	out.combo_chance = [0.0, 0.3, 0.5, 0.6][tier]
+	out.broken_rhythm = [0.0, 0.15, 0.45, 0.5][tier]
+	out.hatsu_chance = [0.0, 0.2, 0.32, 0.36][tier]
+	out.hatsu_gap = [99.0, 7.0, 4.5, 4.0][tier]
+	out.ren_break = [0.0, 0.7, 1.05, 1.15][tier]
 	out.compel_resist = lerpf(0.12, 0.45, control)
-	out.adapts = [0.2, 0.6, 1.0][tier]
+	out.adapts = [0.2, 0.6, 1.0, 1.3][tier]
 	# Defence as a skill: a parry needs the guard to arrive exactly with the
 	# blow, which is Ryu flowing fast and a mind that reads the shoulder.
 	out.parry_chance = lerpf(0.03, 0.42, 0.6 * ryu + 0.4 * control)
 	out.parried_time = lerpf(0.85, 0.55, control)
 	out.parry_tell = lerpf(1.0, 0.45, control)
-	out.grab_chance = [0.08, 0.3, 0.45][tier]
+	out.grab_chance = [0.08, 0.3, 0.45, 0.6][tier]
 	out.grab_break = lerpf(0.08, 0.6, control)
-	out.kick_share = [0.25, 0.35, 0.45][tier]
-	out.high_low = [0.0, 0.45, 0.65][tier]
-	out.punish_chance = [0.2, 0.5, 0.8][tier]
-	out.bait_chance = [0.0, 0.3, 0.55][tier]
-	out.bias_skill = [0.35, 0.7, 1.0][tier]
+	out.kick_share = [0.25, 0.35, 0.45, 0.45][tier]
+	out.high_low = [0.0, 0.45, 0.65, 0.7][tier]
+	out.punish_chance = [0.2, 0.5, 0.8, 1.0][tier]
+	out.bait_chance = [0.0, 0.3, 0.55, 0.7][tier]
+	out.bias_skill = [0.35, 0.7, 1.0, 1.0][tier]
 	var ren := p.skill(T.REN)
-	out.flare_chance = [0.04, 0.3, 0.5][tier] * clampf(0.5 + ren, 0.0, 1.2)
-	out.armour_chance = [0.0, 0.25, 0.45][tier]
-	out.ko_kick_chance = [0.0, 0.25, 0.45][tier]
-	out.charge_chance = [0.1, 0.3, 0.45][tier]
-	out.launch_chance = [0.0, 0.3, 0.5][tier]
-	out.juggle_hits = [0, 1, 3][tier]
+	out.flare_chance = [0.04, 0.3, 0.5, 0.6][tier] * clampf(0.5 + ren, 0.0, 1.2)
+	out.armour_chance = [0.0, 0.25, 0.45, 0.55][tier]
+	out.ko_kick_chance = [0.0, 0.25, 0.45, 0.5][tier]
+	out.charge_chance = [0.1, 0.3, 0.45, 0.6][tier]
+	out.launch_chance = [0.0, 0.3, 0.5, 0.55][tier]
+	out.juggle_hits = [0, 1, 3, 3][tier]
 	out.tech_chance = lerpf(0.1, 0.85, control)
-	out.kip_up = [0.0, 0.25, 0.6][tier]
-	out.roll_away = [0.15, 0.35, 0.3][tier]
+	out.kip_up = [0.0, 0.25, 0.6, 0.8][tier]
+	out.roll_away = [0.15, 0.35, 0.3, 0.3][tier]
 	cunning(out)
+	if tier == Level.MASTER:
+		master_habits(out)
 	return out
 
 
@@ -233,11 +289,50 @@ static func profile_from(p: NenProgress, level: int) -> Profile:
 ## probes yours first, baits with false tells and saves its best.
 static func cunning(out: Profile) -> void:
 	var tier := out.level
-	out.probe_time = [0.0, 3.0, 7.0][tier]
-	out.cloak_chance = [0.0, 0.0, 0.55][tier] if out.uses_in else 0.0
-	out.hatsu_feint = [0.0, 0.12, 0.3][tier]
-	out.save_best = [0.0, 0.3, 0.85][tier]
-	out.gyo_quiet = [0.0, 0.2, 0.55][tier]
-	out.prefers_unseen = [0.0, 0.35, 0.8][tier]
+	out.probe_time = [0.0, 3.0, 7.0, 5.0][tier]
+	out.cloak_chance = [0.0, 0.0, 0.55, 0.75][tier] if out.uses_in else 0.0
+	out.hatsu_feint = [0.0, 0.12, 0.3, 0.4][tier]
+	out.save_best = [0.0, 0.3, 0.85, 0.9][tier]
+	out.gyo_quiet = [0.0, 0.2, 0.55, 0.75][tier]
+	out.prefers_unseen = [0.0, 0.35, 0.8, 0.9][tier]
 	out.learns = lerpf(0.5, 1.2, out.read_chance)
-	out.counters_known = [0.15, 0.6, 1.0][tier]
+	out.counters_known = [0.15, 0.6, 1.0, 1.0][tier]
+
+
+## MASTER: the habits of someone who has used the whole system for years, at
+## a skilled human's speed, never a machine's. Every number here is a habit a
+## learner can read and answer; every weakness listed in the class comment is
+## kept on purpose (and named in the debrief, ChallengeLessons).
+static func master_habits(out: Profile) -> void:
+	# Reflexes: about a fifth of a second, with a little spread (0.18..0.22 s;
+	# an adept's run 0.17..0.24). A jab arrives faster than that, so it can't
+	# parry one on sight: it parries the jab it has *predicted* (your
+	# rhythm), or a heavy it sees coming.
+	out.reaction = 0.19
+	out.reaction_jitter = Vector2(0.95, 1.15)
+	out.guard_chance = 0.95
+	out.think = minf(out.think, 0.27)
+	# Short tells, but readable: never under 0.8 of the base (a tell that
+	# can't be seen is not a tell).
+	out.tell_scale = maxf(out.tell_scale, 0.8)
+	# Parries what is predictable; punishes every whiff it can reach.
+	out.anticipate = 0.85
+	out.rhythm_parry = 0.5
+	out.parry_tell = 0.55
+	out.parried_time = 0.6
+	out.punish_reach = 1.6
+	# Breaks a held guard: past 0.6 s a charged heavy, past 1.2 s the hands.
+	out.turtle_read = 0.6
+	out.turtle_grab = 1.2
+	# Ko only into an opening, and Ken through your strings.
+	out.ko_open_only = true
+	out.ken_strings = 0.6
+	out.bias_read = 1.0
+	# The weaknesses: its heavy commits it (0.6 s open, 0.85 s on a miss);
+	# every defence costs aura and a low reserve slows it; it bites on feints.
+	out.heavy_recover = 0.6
+	out.whiff_recover = 0.25
+	out.reflex_cost = 2.5
+	out.winded_at = 0.28
+	out.bites = 0.8
+	out.bite_reel = 0.34

@@ -79,6 +79,12 @@ func _initialize() -> void:
 	_test_brain_looks_when_quiet()
 	_test_brain_answers_known_tells()
 	_test_brain_breaks_known_holds()
+	_test_master_parries_a_rhythm()
+	_test_master_punishes_whiffs_from_further()
+	_test_master_breaks_a_held_guard()
+	_test_master_answers_strings()
+	_test_master_ko_only_into_openings()
+	_test_master_winded()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -1065,3 +1071,130 @@ func _test_brain_breaks_known_holds() -> void:
 		if brain.break_hold(0.8, 1.0, 1.0):
 			known += 1
 	_check(unknown == 0 and known > 150, "a hold just past its Ren is broken only once it is known (%d vs %d)" % [known, unknown])
+
+
+# --- MASTER (the challenge board's top level) ---------------------------------------
+
+## A notebook that has heard `n` blows on a steady beat (or a ragged one).
+func _beat_notebook(gap: float, ragged := false, n := 8) -> OpponentNotebook:
+	var nb := OpponentNotebook.new()
+	var t := 1.0
+	for i in n:
+		nb.strike_started(&"jab", t)
+		t += gap + ((0.35 if i % 2 == 0 else -0.2) if ragged else 0.0)
+	return nb
+
+
+func _test_master_parries_a_rhythm() -> void:
+	var steady := _beat_notebook(0.5)
+	var ragged := _beat_notebook(0.5, true)
+	_check(steady.habit(&"rhythm") > 0.8 and ragged.habit(&"rhythm") < 0.2,
+		"the notebook hears a beat (%.2f) and a broken one (%.2f)" % [steady.habit(&"rhythm"), ragged.habit(&"rhythm")])
+	var master := OpponentBrain.new(OpponentTier.profile(LV.MASTER), 31)
+	master.notebook = steady
+	var adept := OpponentBrain.new(OpponentTier.profile(LV.ADEPT), 31)
+	adept.notebook = _beat_notebook(0.5)
+	var m_ant := 0
+	var a_ant := 0
+	for i in 200:
+		m_ant += 1 if master.anticipates() else 0
+		a_ant += 1 if adept.anticipates() else 0
+	master.notebook = ragged
+	var r_ant := 0
+	for i in 200:
+		r_ant += 1 if master.anticipates() else 0
+	_check(m_ant > 120 and a_ant == 0 and r_ant < 30,
+		"a master times its parry into your beat (%d of 200), an adept never does, a varied beat beats it (%d)" % [m_ant, r_ant])
+	# On the blow itself, a beat it has read makes its parry likelier.
+	var p := OpponentTier.profile(LV.MASTER)
+	p.guard_chance = 1.0
+	var on_beat := OpponentBrain.new(p, 33)
+	on_beat.notebook = _beat_notebook(0.5)
+	var off_beat := OpponentBrain.new(p, 33)
+	off_beat.notebook = _beat_notebook(0.5, true)
+	var seen := _seen(1.2)
+	seen.striking = true
+	seen.their_move = &"cross"
+	var a := 0
+	var b := 0
+	for i in 300:
+		a += 1 if on_beat.reflex(seen, true) == OpponentBrain.Reflex.PARRY else 0
+		b += 1 if off_beat.reflex(seen, true) == OpponentBrain.Reflex.PARRY else 0
+	_check(a > b + 60, "parries on a beat far more than off it (%d vs %d of 300)" % [a, b])
+
+
+func _test_master_punishes_whiffs_from_further() -> void:
+	var is_punish := func(p: OpponentBrain.Plan) -> bool:
+		return p.action == Action.ATTACK and (p.move in [Move.HEAVY, Move.HIGH_KICK, Move.LAUNCH])
+	var seen := _seen(1.4)
+	seen.whiffed = true
+	var master := _count(_brain(LV.MASTER, 3), seen, _own(0.3), 200, is_punish)
+	var adept := _count(_brain(LV.ADEPT, 3), seen, _own(0.3), 200, is_punish)
+	_check(master >= 190 and master > adept, "a master punishes every whiff it can reach (%d of 200; an adept %d)" % [master, adept])
+	var far := _seen(2.4)
+	far.whiffed = true
+	var m_far := _count(_brain(LV.MASTER, 3), far, _own(0.3), 100, is_punish)
+	var a_far := _count(_brain(LV.ADEPT, 3), far, _own(0.3), 100, is_punish)
+	_check(m_far > 80 and a_far == 0, "...and closes the ground to do it (from 2.4 m: %d vs %d of 100)" % [m_far, a_far])
+
+
+func _test_master_breaks_a_held_guard() -> void:
+	var seen := _seen(1.2)
+	seen.guarding = true
+	seen.turtling = true
+	seen.guard_time = 0.8
+	var is_charge := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.HEAVY and p.charge
+	var is_grab := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.move == Move.GRAB
+	var early_charge := _count(_brain(LV.MASTER, 8), seen, _own(1.0), 200, is_charge)
+	var early_grab := _count(_brain(LV.MASTER, 8), seen, _own(1.0), 200, is_grab)
+	seen.guard_time = 1.6
+	var late_grab := _count(_brain(LV.MASTER, 8), seen, _own(1.0), 200, is_grab)
+	_check(early_charge > 60 and early_grab == 0, "a guard held 0.8 s gets a charged heavy (%d of 200), not the hands" % early_charge)
+	_check(late_grab > 100, "held past 1.2 s, it grabs (%d of 200)" % late_grab)
+	var m := OpponentTier.profile(LV.MASTER)
+	var a := OpponentTier.profile(LV.ADEPT)
+	_check(m.turtle_read < a.turtle_read, "it reads a held guard as turtling sooner (%.1f s vs %.1f s)" % [m.turtle_read, a.turtle_read])
+
+
+func _test_master_answers_strings() -> void:
+	var me := _own(0.3)
+	me.flare_ready = true
+	var is_flare := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.FLARE
+	var is_ken := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.CIRCLE and p.armour
+	var flares := _count(_brain(LV.MASTER, 4), _flare_seen(), me, 200, is_flare)
+	_check(flares > 60, "pressed by a string with a flare ready, it flares (%d of 200)" % flares)
+	var spent := _own(0.3)
+	var ken := _count(_brain(LV.MASTER, 4), _flare_seen(), spent, 200, is_ken)
+	var adept_ken := _count(_brain(LV.ADEPT, 4), _flare_seen(), spent, 200, is_ken)
+	_check(ken > 60 and adept_ken == 0, "flare spent, it holds Ken through the string (%d of 200; an adept %d)" % [ken, adept_ken])
+
+
+func _test_master_ko_only_into_openings() -> void:
+	var is_ko := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.ko
+	var me := _own(4.0)
+	me.gyo = true
+	var neutral := _seen(1.6)
+	neutral.densities[R.LEFT_LEG] = 0.3
+	neutral.densities[R.RIGHT_LEG] = 0.3
+	var m_neutral := _count(_brain(LV.MASTER, 6), neutral, me, 400, is_ko)
+	var a_neutral := _count(_brain(LV.ADEPT, 6), neutral, me, 400, is_ko)
+	var open := _seen(1.4)
+	open.whiffed = true
+	var m_open := _count(_brain(LV.MASTER, 6), open, _own(0.3), 200, is_ko)
+	_check(m_neutral == 0 and a_neutral > 0, "a master never throws Ko into a ready opponent (%d of 400; an adept %d)" % [m_neutral, a_neutral])
+	_check(m_open > 60, "it puts Ko into an opening (%d of 200 whiffs)" % m_open)
+
+
+func _test_master_winded() -> void:
+	var brain := _brain(LV.MASTER, 4)
+	var low := _own(0.3)
+	low.reserve = 0.2
+	low.flare_ready = true
+	_check(brain.is_winded(low) and not _brain(LV.ADEPT).is_winded(low), "a master below 28% reserve is winded; an adept never is")
+	var is_flare := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.FLARE
+	var is_ko := func(p: OpponentBrain.Plan) -> bool: return p.action == Action.ATTACK and p.ko
+	var open := _seen(1.4)
+	open.whiffed = true
+	_check(_count(brain, _flare_seen(), low, 200, is_flare) == 0 and _count(brain, open, low, 200, is_ko) == 0,
+		"winded, it neither flares nor throws Ko")
+

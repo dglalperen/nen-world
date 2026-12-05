@@ -17,6 +17,7 @@
 [ext_resource type="Script" path="res://scripts/opponent/partner_spawner.gd" id="15_partner"]
 [ext_resource type="Script" path="res://scripts/world/world_systems.gd" id="r3_world"]
 [ext_resource type="Script" path="res://scripts/wanderers/wanderer_spawner.gd" id="w_wanderers"]
+[ext_resource type="Script" path="res://scripts/opponent/challenge/challenge_spawner.gd" id="c_challenge"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_sky"]
 shader = ExtResource("12_sky")
@@ -155,3 +156,6 @@ script = ExtResource("r3_world")
 
 [node name="Wanderers" type="Node3D" parent="."]
 script = ExtResource("w_wanderers")
+
+[node name="ChallengeBoard" type="Node3D" parent="."]
+script = ExtResource("c_challenge")

@@ -75,6 +75,7 @@ The aim is the most faithful Nen system we can build. Aura is a finite resource 
 - **Opponents:**
   - Tsumugi, a sparring partner who fights with Nen.
   - Wandering Nen users, generated from a seed, each with their own Hatsu.
+  - A **challenge board**: fight Tsumugi, five strong wanderers or Oboro at any level up to **Master**, with records and a debrief after every bout that tells you what beat you.
 - **A living valley:**
   - Terrain and vegetation, and a training compound with a dojo.
   - Day and night, and weather.
