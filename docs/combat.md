@@ -139,7 +139,7 @@ Nothing lands harder than 7× base.
 - The journal's *Encountered* page remembers them.
 
 ### Oboro (graduation)
-`MentorFighter` and `MentorProfile`: the mentor fights you for real at the end of the apprenticeship, in phases, with his Hatsu *Veiled Moon* (Manipulation).
+`MentorFighter` and `MentorProfile`: the mentor fights you for real at the end of the apprenticeship, in phases, with their Hatsu *Veiled Moon* (Manipulation).
 
 ## The information war
 
@@ -216,7 +216,7 @@ The opponent AI (`OpponentBrain`, `KnowledgeWatch`) keeps its own knowledge of *
   - gruff: never feints
   - playful: fakes and hides more
   - weary: uses less of everything
-- **Oboro** is the most cunning of all. The first time any opponent reads you, he remarks on it.
+- **Oboro** is the most cunning of all. The first time any opponent reads you, they remark on it.
 
 ### Shared move data
 `OpponentMoves` describes every opponent's blows as data (tell, active frames, recovery, wear, knockback), so the AI and the tests share one definition.

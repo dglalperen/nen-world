@@ -217,7 +217,7 @@ Open it from the journal's Hatsu page (Tab), or in the story through Oboro's Hat
 - In free training, rewriting is free. In the story only Oboro opens a rewrite, and forgetting the old ability scars part of your memory capacity for good.
 - **Try it** (free training): the draft is applied, you're set on the dojo mat facing the dummies, and going back restores your design.
 
-**Presets** (`HatsuPresets`), all original:
+**Presets** (`HatsuPresets`), all original. Each is explained move by move in the [Hatsu catalog](hatsu-catalog.md):
 
 | Type | Presets |
 |---|---|

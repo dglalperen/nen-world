@@ -62,7 +62,7 @@ The aim is the most faithful Nen system we can build. Aura is a finite resource 
   - a **trigger** (7, e.g. on press, charged, on hit, proximity)
 - **A memory budget:** a Hatsu's parts must fit the user's memory capacity, and parts far from the user's type cost more.
 - **Conditions and vows:** limits make a Hatsu stronger, and breaking a vow is punished.
-- **A brush-and-ink builder** with presets and a place to try a draft. The first design is sealed with a calligraphy scroll.
+- **A brush-and-ink builder** with 19 original presets ([full catalog](docs/hatsu-catalog.md)) and a place to try a draft. The first design is sealed with a calligraphy scroll.
 - **Per-move mastery,** and a headless duel simulator for balance.
 - **A Hatsu test range** in free training (F3): wear any preset at any mastery and test it on a strafing target, a guard post, a wall, props or Tsumugi, with live numbers.
 
@@ -164,7 +164,8 @@ nen-world/
 | [docs/architecture.md](docs/architecture.md) | Engine setup, autoloads, how a frame flows, logic and presentation kept apart, save data, performance and Retina |
 | [docs/nen-system.md](docs/nen-system.md) | Aura states, AP, stats and progression, AuraFlow (Ryu, Ko, Gyo, En, the split), Ken/In/Shu, types |
 | [docs/combat.md](docs/combat.md) | Moveset, defence, Nen in a fight, the damage model, opponents and their AI |
-| [docs/hatsu.md](docs/hatsu.md) | Classic techniques, composed Hatsu parts, capacity, vows, mastery, the builder, the duel sim |
+| [docs/hatsu.md](docs/hatsu.md) | Classic techniques, composed Hatsu parts, capacity, vows, mastery, colours, the builder, the test range, the duel sim |
+| [docs/hatsu-catalog.md](docs/hatsu-catalog.md) | **Every Hatsu in the game:** all 19 presets move by move (how to cast, what it does, the plan), Tsumugi's and Oboro's Hatsu, wanderers |
 | [docs/story-and-world.md](docs/story-and-world.md) | The apprenticeship and trials, characters, the valley, time and weather, training spots, audio |
 | [docs/multiplayer.md](docs/multiplayer.md) | Sessions, the protocol, snapshots, PvP, Hatsu sync, the shared world |
 | [docs/controls.md](docs/controls.md) | The full input layout for both devices, the combinations, rebinding |

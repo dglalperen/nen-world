@@ -34,7 +34,7 @@ The start screen (`StartScreen`) shows the title over the live valley. It offers
 | **Ryu** | Squared up to Tsumugi. Move your aura to where her blows land and where yours go |
 | **Ko** | A standing stone as hard as an adept's guard. Ordinary blows bounce off; Ko breaks it (`BreakingSlab`) |
 | **Ken** | Oboro sets the sparring dummy swinging. Hold Ken through it |
-| **In** | Oboro turns his back. Hide your aura before he turns round |
+| **In** | Oboro turns their back. Hide your aura before they turn round |
 | **Shu** | A breaking stand of three pine boards on stone pillars. Coat the stave and break them |
 | **En** | Eyes closed, Oboro hides three things. Find them by feel |
 | **Hatsu** | Oboro talks you through it on the dojo mat. You design your Hatsu in the builder, seal it, and try it on the dummy |
