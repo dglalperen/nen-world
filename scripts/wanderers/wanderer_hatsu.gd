@@ -3,13 +3,20 @@ extends OpponentHatsu
 ## A wanderer's composed Hatsu, driven through the same adapter as Tsumugi's
 ## Raw Silk: real carriers (tether, shot, seeker, field) made for the
 ## wanderer, contacts through HatsuEffects, potencies from their own type's
-## affinity × their skill. Each move has a role the brain understands
+## affinity and their mastery of that move. Each move has a role the brain understands
 ## (OpponentHatsu.LINE from range, COCOON a field set off by being struck,
 ## CLOSE a field opened round the body up close).
 ##
 ## A tether is thrown and held like Spindle Line (reeled, then let go); any
 ## other move is set off at once when the spoken name ends (a shot snaps out
 ## of the palms as full as the name made it, a field blooms).
+##
+## Mastery works per move through the player's own hooks (as ComposedHatsu):
+## HatsuParts.move_potencies(.., mastery) for strength and duration, a
+## refined copy of the move for its carrier past "skilled", the AP a call
+## spends at once scaled by mastery_factor(m, &"cost") (_meter_since), and the
+## upkeep the same. So their signature move hits clean and cheap, and the
+## move they added last season costs them dearly and lands soft.
 
 var custom_design: HatsuDesign
 var roles: Array[StringName] = []
@@ -17,7 +24,11 @@ var nen_type_id := 0
 var ability := ""
 var ability_kanji_text := "技"
 var chant := 1.0
-var skill := 0.9
+## One flat strength for a Hatsu made without an identity (OboroHatsu sets
+## it in _init and has no per-move mastery). Ignored once `mastery` is set.
+var skill := 1.0
+## Mastery of each move (by index), copied from the identity's NenProgress.
+var mastery: Array[float] = []
 
 
 func configure(identity: WandererIdentity) -> void:
@@ -27,7 +38,10 @@ func configure(identity: WandererIdentity) -> void:
 	ability = identity.design.ability_name if identity.design else ""
 	ability_kanji_text = identity.ability_kanji
 	chant = identity.chant
-	skill = identity.skill
+	mastery.clear()
+	if identity.design:
+		for i in identity.design.moves.size():
+			mastery.append(identity.mastery_of(i))
 
 
 func setup(partner_: Node3D, aura_: AuraState, tier: int) -> void:
@@ -83,11 +97,109 @@ func chant_time() -> float:
 	return chant
 
 
+## How well they know move `i` (MASTERY_BASE, "as written", if unknown).
+func mastery_of(i: int) -> float:
+	return mastery[i] if i >= 0 and i < mastery.size() else HatsuParts.MASTERY_BASE
+
+
+## Their type's affinity and their mastery of the move, as the player's.
 func _potencies(i: int) -> Dictionary:
-	var out := HatsuParts.move_potencies(design, design.moves[i], nen_type_id)
-	for key: Variant in out:
-		out[key] = float(out[key]) * skill
+	var out := HatsuParts.move_potencies(design, design.moves[i], nen_type_id, mastery_of(i))
+	if mastery.is_empty() and not is_equal_approx(skill, 1.0):
+		for key: Variant in out:
+			out[key] = float(out[key]) * skill
 	return out
+
+
+## As OpponentHatsu's, but the carrier runs the refined move (past "skilled"
+## a signature reels faster, flies faster, spreads wider).
+func _carrier(i: int) -> HatsuCarrier:
+	if i < 0 or i >= _carriers.size():
+		return null
+	if is_instance_valid(_carriers[i]):
+		return _carriers[i]
+	var move: Dictionary = design.moves[i]
+	var script := load(HatsuParts.carrier_script_path(HatsuParts.carrier_of(move))) as Script
+	if script == null:
+		return null
+	var c := script.new() as HatsuCarrier
+	c.player = partner
+	c.nen = nen
+	c.move = HatsuParts.refined_move(move, mastery_of(i))
+	c.property = HatsuParts.property_of(move)
+	c.potency = _potencies(i).get(&"carrier", 1.0)
+	c.name = "Move%d_%s" % [i + 1, _ids[i]]
+	add_child(c)
+	c.contact.connect(_on_contact.bind(i))
+	c.finished.connect(_on_finished.bind(c, i))
+	_carriers[i] = c
+	return c
+
+
+## Scales the aura spent since the reserve stood at `before` by the mastery
+## cost factor of `weight` (index -> share), as ComposedHatsu._metered does
+## around one carrier call: a clumsy move pays more, a mastered one less.
+## (Taken as a before-reserve rather than a callable so super calls can be
+## metered too.)
+func _meter_since(before: float, weight: Dictionary) -> void:
+	if aura == null or weight.is_empty():
+		return
+	var spent := before - aura.reserve
+	if spent <= 0.001:
+		return
+	var scale := 0.0
+	var total := 0.0
+	for i: int in weight:
+		scale += HatsuParts.mastery_factor(mastery_of(i), &"cost") * float(weight[i])
+		total += float(weight[i])
+	scale /= maxf(total, 0.001)
+	aura.reserve = clampf(aura.reserve - spent * (scale - 1.0), 0.0, aura.stats.reserve_max)
+
+
+func _reserve() -> float:
+	return aura.reserve if aura else 0.0
+
+
+## Every move currently doing something (held, out or armed), equally weighted.
+func _busy_moves() -> Dictionary:
+	var out := {}
+	for i in _ids.size():
+		var c := carrier_of_index(i)
+		if _held[i] or _armed[i] or (c != null and c.is_active()):
+			out[i] = 1.0
+	return out
+
+
+func tick(delta: float) -> void:
+	var before := _reserve()
+	var busy := _busy_moves()
+	super(delta)
+	_meter_since(before, busy)
+
+
+func on_struck(attacker: Node3D) -> bool:
+	var armed := {}
+	for i in _ids.size():
+		if _armed[i]:
+			armed[i] = 1.0
+	var before := _reserve()
+	var fired := super(attacker)
+	_meter_since(before, armed)
+	return fired
+
+
+## Upkeep of what is out, each at its own mastery's cost.
+func drain_per_second() -> float:
+	var total := 0.0
+	for i in _ids.size():
+		var each := 0.0
+		var c := carrier_of_index(i)
+		if c:
+			each += c.drain_per_second()
+		if _armed[i]:
+			each += ARMED_DRAIN
+		total += each * HatsuParts.mastery_factor(mastery_of(i), &"cost")
+	return total
 
 
 ## Move `id` is a field thrown down where they aim.
@@ -103,7 +215,10 @@ func _uses_hold(i: int) -> bool:
 func use(id: StringName) -> bool:
 	var i := index_of(id)
 	if i < 0 or _uses_hold(i) or HatsuParts.trigger_of(design.moves[i]) == &"on_hit":
-		return super(id)
+		var before := _reserve()
+		var went := super(id)
+		_meter_since(before, {i: 1.0} if i >= 0 else {})
+		return went
 	if not ready_to(id):
 		return false
 	var c := _carrier(i)
@@ -112,8 +227,10 @@ func use(id: StringName) -> bool:
 	uses[id] = int(uses.get(id, 0)) + 1
 	c.potency = _potencies(i).get(&"carrier", 1.0)
 	# Set off at once: the spoken name was the gathering.
+	var spent_from := _reserve()
 	c.begin(1.0)
 	c.release()
+	_meter_since(spent_from, {i: 1.0})
 	_cooldown[i] = maxf(_cooldown[i], 0.5)
 	move_fired.emit(i)
 	return true

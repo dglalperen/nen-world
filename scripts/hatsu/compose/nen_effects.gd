@@ -42,7 +42,11 @@ extends Node
 ##   98 % held, 98 % sealed). With these rules the worst build seen holds a
 ##   body ~45 % of a long fight, never more than HOLD_CAP (3.5 s) at a
 ##   stretch; a chain topping a hold up every frame settles near 30 %
-##   (tests/test_hatsu_round3.gd).
+##   (tests/test_hatsu_round3.gd). Balance pass: a hold joining one already
+##   on is cut at that window's step too, and a short breath free only wins
+##   back as much counted hold as it lasted (HOLD_RECOVERY); before, a brief
+##   stun opening each window let a Command ride in at full length, and a
+##   chain re-thrown every few seconds never reached the cap (70-80 %).
 
 signal applied(effect: StringName, strength: float)
 signal ended(effect: StringName)
@@ -99,6 +103,8 @@ const DR_RESET := {&"hold": 6.0, &"seal": 10.0}
 ## with DR_STEPS) and longer gaps: it settles near a quarter of the time.
 const HOLD_CAP := {&"hold": 3.5, &"seal": 4.5}
 const BREAK_IMMUNITY := {&"hold": 1.5, &"seal": 3.0}
+## Seconds of counted hold a body wins back per second it is free.
+const HOLD_RECOVERY := 1.0
 const BREAK_GROWTH := 0.6
 const BREAK_GROWTH_MAX := 2.5
 ## A blow reported without its Strike (notify_struck()) is put on the
@@ -206,9 +212,18 @@ func apply(effect: StringName, strength: float, duration: float, source: Node3D,
 		var dr := _dr_state(group)
 		if float(dr.immune) > 0.0:
 			return # Just thrown off: this kind of hold slides off for a moment.
-		if not _group_on(group) and not _steering:
+		if _steering:
+			pass # A puppet's own steering: short holds kept up frame by frame.
+		elif not _group_on(group):
 			duration *= DR_STEPS[mini(int(dr.count), DR_STEPS.size() - 1)]
 			dr.count = int(dr.count) + 1
+		else:
+			# Joining a hold already on: at the step that hold opened at.
+			# Before, only the first hold of a window was cut, so a move
+			# carrying a brief stun (an Exchange's daze) and a Command opened
+			# every window with the stun and the Command rode in at full
+			# length, window after window (a 70 % chain-lock in the duel sim).
+			duration *= DR_STEPS[clampi(int(dr.count) - 1, 0, DR_STEPS.size() - 1)]
 	if shade.a > 0.0:
 		tint = Color(shade.r, shade.g, shade.b)
 	var fresh := not active.has(effect)
@@ -605,7 +620,12 @@ func _step_dr(delta: float) -> void:
 			if float(dr.held) >= cap:
 				_break_free(group)
 		else:
-			dr.held = 0.0
+			# A breath free gives back only as much hold as it lasts: a chain
+			# re-thrown every few seconds (a tether's Jolt topped up while it
+			# holds, let go, thrown again a second later) used to start the
+			# count afresh each time and never reached the cap (80 % of a
+			# duel-sim fight unable to act).
+			dr.held = maxf(0.0, float(dr.held) - delta * HOLD_RECOVERY)
 			dr.clear = float(dr.clear) + delta
 			if float(dr.clear) >= float(DR_RESET[group]):
 				dr.count = 0

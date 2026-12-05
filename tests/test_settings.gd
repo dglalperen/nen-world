@@ -75,6 +75,30 @@ func _initialize() -> void:
 		_check(keys == expected, "%s sets every graphics option" % settings.GRAPHICS_PRESET_NAMES[i])
 	_check(GraphicsQuality.aura_shell_slot(1, 4, 2) > 0.3 and GraphicsQuality.aura_shell_slot(2, 4, 0) < 0.0 and GraphicsQuality.aura_shell_slot(3, 4, 0) == 1.0, "aura detail picks the shell layers")
 	_check(GraphicsQuality.aura_shell_slot(1, 4, 1) == 0.5 and GraphicsQuality.aura_shell_slot(2, 4, 1) < 0.0, "Medium keeps one middle layer")
+
+	# The pause menu waits for its first open to build its pages (~110 ms
+	# headless), and then behaves as before.
+	var menu: CanvasLayer = root.get_node("SettingsMenu")
+	_check(not menu.is_built() and not menu.visible and not menu.is_open(), "the pause menu isn't built at startup")
+	settings.changed.emit()
+	settings.bindings_changed.emit()
+	_check(not menu.is_built(), "a settings change doesn't build it either")
+	menu.open()
+	_check(menu.is_built() and menu.is_open() and menu.visible and paused, "opening builds it, shows it and pauses")
+	print("  (menu build: %.1f ms)" % (menu.build_usec / 1000.0))
+	_check(menu._page == 0 and menu._overview != null and menu._net_panel != null, "it opens on Layout with every page made")
+	_check(menu._pages.size() == menu.PAGES.size(), "one page per nav entry")
+	menu._show_page(menu.PAGES.find("Controls"))
+	_check(menu._controls_list.get_child_count() > 0, "the Controls page lists the bindings")
+	menu.close()
+	_check(not menu.is_open() and not paused, "closing unpauses")
+	var root_before: Control = menu._root
+	menu.open()
+	_check(menu._root == root_before, "a second open reuses what was built")
+	menu.close()
+	for i in 12:
+		await process_frame
+	_check(not menu.visible, "and it fades out hidden")
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 

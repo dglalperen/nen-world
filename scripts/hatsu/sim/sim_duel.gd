@@ -1,4 +1,7 @@
 extends RefCounted
+## Mirrors ComposedHatsu.CHARGE_COST (composed.gd names autoloads, so a -s
+## run can't read it): AP per second while a charge gathers.
+const CHARGE_COST := 6.5
 ## One headless duel: a user with a composed Hatsu (or none) against a
 ## scripted opponent, on a line, stepped at SimDuel.DT. Run by duel_sim.gd.
 ##
@@ -31,6 +34,10 @@ const SimBody = preload("res://scripts/hatsu/sim/sim_body.gd")
 const DT := 1.0 / 30.0
 const MAX_TIME := 90.0
 const MELEE_REACH := 1.25
+## Range a fighter closes to for blows. With 1.0 and footwork's 0.3 m dead
+## zone both could stop at 1.3 m, just out of reach, and stand there for the
+## rest of the duel (a Current user and the brawler did, 0 damage each).
+const MELEE_WANT := 0.9
 const BLOW_EVERY := 0.72
 const BLOW_LAND := 0.85
 ## Moves are not started below this share of the reserve.
@@ -209,8 +216,9 @@ func _user_brain(d: float) -> void:
 				best_value = value
 		if best >= 0:
 			_use(best, d)
-	# Footwork: hold the range a ready ranged move wants, else close in.
-	var want := 1.0
+	# Footwork: hold the range a ready ranged move wants, else close in
+	# (MELEE_WANT: the dead zone round it stays inside a blow's reach).
+	var want := MELEE_WANT
 	for rt in _moves:
 		if rt.ready_ranged and rt.cooldown <= 0.0 and not rt.out:
 			want = maxf(want, minf(float(rt.prof.max_range) * 0.55, 7.0))
@@ -270,7 +278,7 @@ func _blow(from: SimBody, to: SimBody) -> void:
 func _opp_brain(d: float) -> void:
 	_opp_blow -= DT
 	var act := _can_act(opp) and not opp.aura.is_exhausted
-	var want := 1.0
+	var want := MELEE_WANT
 	var speed := OPP_SPEED
 	if opponent == &"skirmisher":
 		_skirmish_in -= DT
@@ -352,6 +360,9 @@ func _want(i: int, d: float) -> bool:
 	if user.aura.reserve - prof.cost < user.aura.stats.reserve_max * AP_FLOOR:
 		return false
 	var trig: StringName = rt.trigger
+	if prof.reach_kind == P.Reach.SELF and P.has_effect(rt.move, &"swap") and P.effects_of(rt.move).size() == 1 \
+			and not NenEffects.of(opp).is_marked_by(user):
+		return false # An Exchange with nothing marked goes nowhere.
 	if trig == &"after_strike" or trig == &"on_hit":
 		return d < 6.0
 	if prof.needs_mark and not NenEffects.of(opp).is_marked_by(user) and trig != &"after_strike" and trig != &"on_hit":
@@ -439,7 +450,7 @@ func _use(i: int, d: float) -> void:
 				rate *= P.mastery_factor(mastery, &"form")
 			var hold := minf(1.2 / rate, 1.6)
 			_user_busy = hold
-			_spend(9.0 * hold * (P.mastery_factor(mastery, &"cost") if mastery >= 0.0 else 1.0))
+			_spend(CHARGE_COST * hold * (P.mastery_factor(mastery, &"cost") if mastery >= 0.0 else 1.0))
 			rt.amount = 1.0 - pow(1.0 - minf(1.0, hold * rate / 1.2), 2.0)
 			_pending.append({"at": t + hold, "go": i})
 			rt.out = true
@@ -499,7 +510,7 @@ func _spend(amount: float) -> void:
 func _upkeep() -> float:
 	var total := 0.0
 	for rt in _moves:
-		if rt.out and rt.prof.mode == &"lasting" and not rt.get("waiting", false):
+		if rt.out and (rt.prof.mode == &"lasting" or rt.prof.kind == &"weapon") and not rt.get("waiting", false):
 			total += float(rt.prof.drain)
 		elif rt.armed:
 			total += 0.7
@@ -634,7 +645,14 @@ func _in_lasting_reach(rt: Dictionary, d: float) -> bool:
 				return d <= prof.max_range and rng.randf() < float(prof.hit)
 			return true
 		&"sentinel":
-			return d <= prof.radius and fmod(rt.dwell + 0.2, 1.4) < 0.2
+			# A ram, then the drift back (manipulation.gd LUNGE_TIME and the
+			# return): one every ~1.4 s while someone is in its watch. (Timed
+			# on the dwell before, which only grows on contact: it never rammed.)
+			rt["ram"] = float(rt.get("ram", 0.0)) - 0.2
+			if d <= prof.radius and float(rt.ram) <= 0.0:
+				rt.ram = 1.4
+				return true
+			return false
 	return d <= prof.max_range
 
 
@@ -708,27 +726,15 @@ func _contact(i: int, target: SimBody, strength: float, dwell := 0.0, first := t
 	c.potency = float(rt.pots.carrier)
 	var hp_before := user.health
 	var opp_before := opp.health
+	if target == user and P.has_effect(rt.move, &"swap"):
+		_swap_with_mark(c, rt.pots)
 	HatsuEffects.apply(c, rt.pots)
 	if P.property_of(rt.move) != &"plain":
 		HatsuProperty.apply_contact(c, float(rt.pots.get(&"property", 1.0)))
-	# Mending on one's own blows lands on the user (HatsuParts._mends_user).
-	if target == opp and (P.has_effect(rt.move, &"heal") or P.has_effect(rt.move, &"shield")) \
-			and P.reach(P.carrier_of(rt.move)) in [P.Reach.TOUCH, P.Reach.AREA]:
-		var mend := c.move.duplicate()
-		var only: Array[Dictionary] = []
-		for e in P.effects_of(rt.move):
-			if StringName(e.get("id", &"")) in [&"heal", &"shield"]:
-				only.append(e)
-		mend["effects"] = only
-		var self_contact := HatsuContact.new()
-		self_contact.target = user
-		self_contact.caster = user
-		self_contact.point = user.global_position + Vector3.UP
-		self_contact.strength = c.strength
-		self_contact.dwell = dwell
-		self_contact.first = first
-		self_contact.move = mend
-		HatsuEffects.apply(self_contact, rt.pots)
+	# Mending on one's own blows lands on the user: HatsuEffects.apply sends
+	# it there itself (HatsuParts.mends_user), as in the game. A zone's
+	# mending reaches whoever stands in it, not its maker (the field never
+	# touches its own user), so the sim no longer mends the user from one.
 	m.healed += maxf(0.0, user.health - hp_before)
 	m.hatsu_damage += maxf(0.0, opp_before - opp.health)
 	m.contacts += 1
@@ -738,6 +744,36 @@ func _contact(i: int, target: SimBody, strength: float, dwell := 0.0, first := t
 		_silk.cocoon_cd = 7.0
 		if _distance() < 3.5:
 			_silk_contact(1, 1.0)
+
+
+## An Exchange from the user's own body trades places with the body they
+## have marked (ComposedHatsu._redirect_swap): the swap becomes its own
+## contact on the marked opponent and the rest of the move stays on the user.
+## On the sim's line two bodies trading places keep the same gap, so they are
+## put back in order afterwards: what counts is the daze the exchange leaves.
+func _swap_with_mark(c: HatsuContact, pots: Dictionary) -> void:
+	var swap_effects: Array[Dictionary] = []
+	var rest: Array[Dictionary] = []
+	for e in P.effects_of(c.move):
+		(swap_effects if StringName(e.get("id", &"")) == &"swap" else rest).append(e)
+	if NenEffects.of(opp).is_marked_by(user):
+		var swap := HatsuContact.new()
+		swap.target = opp
+		swap.caster = user
+		swap.point = opp.global_position
+		swap.direction = Vector3.RIGHT
+		swap.strength = c.strength
+		swap.move = c.move.duplicate()
+		swap.move["effects"] = swap_effects
+		swap.potency = c.potency
+		var at_user := user.global_position.x
+		var at_opp := opp.global_position.x
+		HatsuEffects.apply(swap, pots)
+		user.global_position.x = minf(at_user, at_opp)
+		opp.global_position.x = maxf(at_user, at_opp)
+		m.contacts += 1
+	c.move = c.move.duplicate()
+	c.move["effects"] = rest
 
 
 # --- Carrier profiles ----------------------------------------------------------------------
@@ -770,7 +806,7 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 		&"strike":
 			var blows := 1 + roundi(4.0 * pv.call(&"blows"))
 			p.merge({"mode": &"blows", "windup": 0.42, "charges": blows, "lasting": lerpf(4.0, 14.0, pv.call(&"linger")),
-				"cost": 2.5 * blows * lerpf(0.6, 1.5, pv.call(&"density")), "strength": clampf(lerpf(0.6, 1.3, pv.call(&"density")), 0.0, 1.0),
+				"cost": 3.2 * blows * lerpf(0.6, 1.5, pv.call(&"density")), "strength": clampf(lerpf(0.6, 1.3, pv.call(&"density")), 0.0, 1.0),
 				"cooldown": 0.5}, true)
 		&"one_point":
 			p.merge({"mode": &"blows", "windup": lerpf(0.9, 0.45, pv.call(&"gather")), "charges": 1, "lasting": 4.0,
@@ -783,10 +819,10 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 		&"shot":
 			p.merge({"mode": &"projectile", "windup": 0.5 + 0.6 / lerpf(0.7, 1.4, pv.call(&"gather")), "max_range": 11.0 * power * lerpf(0.65, 1.4, pv.call(&"reach")) * 1.6,
 				"speed": 20.0 * lerpf(0.8, 1.25, pv.call(&"velocity")) * speed_scale, "hit": 0.92, "dodge": 1.0,
-				"cost": 16.0 * 0.6, "cooldown": 0.3, "falloff": true}, true)
+				"cost": 16.0 * 0.6 * 0.5 / 0.6, "cooldown": 0.3, "falloff": true}, true) # carriers/shot.gd BALL_COST
 		&"seeker":
 			p.merge({"mode": &"projectile", "windup": 0.9, "max_range": 18.0, "speed": 20.0 * 0.36 * lerpf(0.75, 1.5, pv.call(&"velocity")) * speed_scale,
-				"hit": 0.95, "dodge": lerpf(0.6, 0.15, pv.call(&"tracking")), "cost": 12.0, "cooldown": 0.6}, true)
+				"hit": 0.95, "dodge": lerpf(0.6, 0.15, pv.call(&"tracking")), "cost": 10.0, "cooldown": 0.6}, true) # shot.gd BALL_COST
 		&"mine":
 			p.merge({"mode": &"instant", "max_range": 12.0, "radius": lerpf(1.6, 4.0, pv.call(&"blast")) * lerpf(0.35, 0.8, pv.call(&"sensitivity")) + 0.6,
 				"life": lerpf(12.0, 45.0, pv.call(&"patience")) * pc, "cost": 11.0, "cooldown": 1.0}, true)
@@ -795,7 +831,7 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 			var width: float = pv.call(&"width")
 			p.merge({"mode": &"lasting", "windup": 0.32, "max_range": AuraShotModel.half_distance(power) * lerpf(0.55, 1.3, pv.call(&"reach")) * 1.4,
 				"lasting": lerpf(1.5, 5.0, pv.call(&"duration")) * pc, "cost": 6.0 * lerpf(0.8, 1.3, width),
-				"drain": 9.0 * lerpf(0.7, 1.5, width) / maxf(sqrt(power), 0.5), "keep": lerpf(0.55, 0.9, width), "cooldown": 1.0,
+				"drain": 5.5 * lerpf(0.7, 1.5, width) / maxf(sqrt(power), 0.5), "keep": lerpf(0.55, 0.9, width), "cooldown": 1.0,
 				"strength": 0.8}, true)
 		&"field":
 			var r: float = lerpf(2.0, 6.5, pv.call(&"radius")) * clampf(0.6 + 0.4 * potency, 0.5, 1.3)
@@ -814,8 +850,11 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 				"lasting": clampf(lerpf(2.5, 8.0, pv.call(&"strength")) * clampf(potency, 0.5, 1.4), 0.0, 1.6 + 1.0), "hit": 0.85, "dodge": 1.0,
 				"cost": 7.0, "drain": (1.5 + 2.5 * pv.call(&"reel")) / clampf(potency, 0.5, 1.2), "cooldown": 0.8, "strength": 0.85}, true)
 		&"weapon":
+			# Held, it costs upkeep (weapon.gd drain_per_second); the sim left
+			# that out and the arm was nearly free for its whole duration.
 			p.merge({"mode": &"blows", "windup": 0.55, "charges": 99, "lasting": lerpf(6.0, 20.0, pv.call(&"duration")) * pc,
-				"cost": 10.0 * lerpf(0.8, 1.3, pv.call(&"size")), "strength": 0.85, "cooldown": 1.0}, true)
+				"cost": 10.0 * lerpf(0.8, 1.3, pv.call(&"size")), "strength": 0.85, "cooldown": 1.0,
+				"drain": lerpf(0.8, 1.8, pv.call(&"size")) / clampf(potency, 0.5, 1.2)}, true)
 		&"puppet_line":
 			p.merge({"mode": &"projectile", "windup": 0.6, "max_range": lerpf(6.0, 14.0, pv.call(&"reach")), "speed": 16.0,
 				"hit": 0.75, "cost": 6.0, "cooldown": 1.2, "falloff": false}, true)
@@ -838,5 +877,5 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 			# body, so little to dodge), SEND_COST + SPARK_COST, COOLDOWN.
 			p.merge({"mode": &"projectile", "windup": 0.2, "max_range": lerpf(10.0, 40.0, pv.call(&"range")) * clampf(0.75 + 0.25 * potency, 0.6, 1.2),
 				"radius": lerpf(1.2, 3.5, pv.call(&"radius")), "speed": lerpf(18.0, 45.0, pv.call(&"speed")) * speed_scale,
-				"hit": 0.97, "dodge": 0.25, "cost": 8.5, "cooldown": 0.6, "needs_mark": true}, true)
+				"hit": 0.97, "dodge": 0.25, "cost": 7.0, "cooldown": 0.6, "needs_mark": true}, true)
 	return p

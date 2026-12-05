@@ -4,7 +4,9 @@ extends Control
 ## washi slides in with the quality's kanji stamped in red, its name, a short
 ## ink bar that fills to the new level, and slides out again. A quality that
 ## grows again while its slip is up updates the same slip (no stacking spam);
-## at most a few slips show at once. Also used for proficiency milestones.
+## at most a few slips show at once. Also used for proficiency milestones
+## and Hatsu move mastery (those pass `ticks`: the milestones, marked along
+## the bar, red once reached). The stamp's kanji uses UiStyle's CJK font.
 
 const SLIP_SIZE := Vector2(270, 50)
 const GAP := 8.0
@@ -15,26 +17,30 @@ const INK := Color(0.08, 0.07, 0.08)
 const SEAL_RED := Color(0.72, 0.13, 0.1)
 const PAPER := Color(0.94, 0.915, 0.855)
 
-## Active slips: {key, kanji, title, detail, level, shown_level, age, flash}.
+## Active slips: {key, kanji, title, detail, level, shown_level, age, flash, ticks}.
 var _slips: Array[Dictionary] = []
-var _kanji_font := SystemFont.new()
+var _kanji_font: Font = UiStyle.kanji_font()
 var _serif := SystemFont.new()
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_kanji_font.font_names = PackedStringArray(["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "MS Mincho"])
-	_kanji_font.multichannel_signed_distance_field = true
 	_serif.font_names = PackedStringArray(["Baskerville", "Palatino", "Georgia", "Times New Roman"])
 	_serif.multichannel_signed_distance_field = true
 
 
-## Shows (or refreshes) the slip for `key`. `level` 0..1 fills its bar.
-func notify(key: String, kanji: String, title: String, detail: String, level: float) -> void:
+## Shows (or refreshes) the slip for `key`. `level` 0..1 fills its bar;
+## `ticks` (0..1 each) are marks along it. A refresh takes the new words
+## too, so the last caller for a key decides what the slip says.
+func notify(key: String, kanji: String, title: String, detail: String, level: float, ticks: Array = []) -> void:
 	for slip in _slips:
 		if slip.key == key:
+			slip.kanji = kanji
+			slip.title = title
 			slip.level = level
 			slip.detail = detail
+			if not ticks.is_empty():
+				slip.ticks = ticks
 			slip.age = minf(slip.age, SLIDE_TIME)
 			slip.flash = 1.0
 			return
@@ -42,8 +48,16 @@ func notify(key: String, kanji: String, title: String, detail: String, level: fl
 		_slips.pop_front()
 	_slips.append({
 		"key": key, "kanji": kanji, "title": title, "detail": detail,
-		"level": level, "shown_level": maxf(level - 0.03, 0.0), "age": 0.0, "flash": 1.0,
+		"level": level, "shown_level": maxf(level - 0.03, 0.0), "age": 0.0, "flash": 1.0, "ticks": ticks,
 	})
+
+
+## The slip for `key` (a copy; empty if none is up).
+func find_slip(key: String) -> Dictionary:
+	for s in _slips:
+		if s.key == key:
+			return s.duplicate()
+	return {}
 
 
 func active_count() -> int:
@@ -125,6 +139,13 @@ func _draw_slip(rect: Rect2, slip: Dictionary, alpha: float) -> void:
 			draw_line(Vector2(filled.end.x, stripe), Vector2(filled.end.x + tail, stripe), Color(INK, 0.4 * alpha), 0.9)
 		if flash > 0.0:
 			draw_circle(Vector2(filled.end.x, bar.get_center().y), 4.0 + 6.0 * (1.0 - flash), Color(SEAL_RED, 0.5 * flash * alpha), false, 1.2, true)
+	# Milestone ticks (a move's mastery): fine strokes across the bar, the
+	# ones already reached stamped red, as the journal marks them.
+	for u: float in slip.get("ticks", []):
+		var tx := bar.position.x + bar.size.x * clampf(u, 0.0, 1.0)
+		var reached := fill >= u - 0.002
+		draw_line(Vector2(tx, bar.position.y - 2.0), Vector2(tx, bar.end.y + 2.0),
+			Color(SEAL_RED if reached else INK, (0.85 if reached else 0.3) * alpha), 1.2, true)
 
 
 static func _ease_out(x: float) -> float:

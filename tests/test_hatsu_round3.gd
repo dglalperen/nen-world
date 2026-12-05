@@ -26,6 +26,7 @@ func _initialize() -> void:
 	_test_covenant()
 	_test_barbed()
 	_test_relay_carrier()
+	_test_balance_pass()
 	print("")
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
@@ -184,6 +185,17 @@ func _test_random_designs() -> void:
 			seen[P.carrier_of(move)] = true
 			seen[P.trigger_of(move)] = true
 	_check(invalid == 0, "every random design can be sealed by its type (%d invalid)" % invalid)
+	# Balance pass: drafts with a Brand nothing reads, or with no way to
+	# finish a fight, are thrown away (HatsuPresets._idle_mark, _can_finish).
+	var idle := 0
+	var toothless := 0
+	rng.seed = 4242
+	for n in 240:
+		var d := HatsuPresets.random_design(n % NenType.COUNT, rng)
+		idle += 1 if HatsuPresets._idle_mark(d.moves) else 0
+		toothless += 0 if HatsuPresets._can_finish(d.moves) else 1
+	_check(idle == 0, "no random design brands a body that nothing reads (%d)" % idle)
+	_check(toothless == 0, "every random design can finish a fight (%d without)" % toothless)
 	_check(seen.has(&"relay") and seen.has(&"echo"), "the generator uses the round-3 parts")
 
 
@@ -270,3 +282,71 @@ func _test_relay_carrier() -> void:
 	var params: Array = script.part_params()
 	var ids := params.map(func(p: Dictionary) -> StringName: return p.id)
 	_check(&"range" in ids and &"radius" in ids, "its tunables include range and radius (refined: %s)" % P.REFINEMENTS[&"relay"][0])
+
+
+# --- Balance pass (duel sim, after the damage rework) --------------------------------------
+
+func _contact_of(target: Node3D, caster: Node3D, carrier: StringName, effects: Array, params := {}) -> HatsuContact:
+	var c := HatsuContact.new()
+	c.target = target
+	c.caster = caster
+	c.point = target.global_position + Vector3.UP
+	c.direction = (target.global_position - caster.global_position).normalized()
+	c.move = P.make_move("Test", carrier, effects, &"plain", &"press", params)
+	return c
+
+
+func _test_balance_pass() -> void:
+	var user := _body()
+	var other := _body(Vector3(6, 0, 0))
+	# Mending on one's own blows mends the user, not the body struck.
+	user.health = 40.0
+	other.health = 60.0
+	HatsuEffects.apply(_contact_of(other, user, &"strike", [&"impact", &"heal"]), {})
+	_check(user.health > 40.0, "Mending on laden blows knits the striker (%.0f)" % user.health)
+	_check(other.health < 60.0, "and the body struck is only hurt (%.0f)" % other.health)
+	# Repulsion bruises.
+	var before := other.health
+	HatsuEffects.apply(_contact_of(other, user, &"shot", [&"knockback"]), {})
+	_check(other.health < before, "a Repulsion hurts the body it throws (%.1f)" % (before - other.health))
+	# A Command walks its catch to its caster.
+	HatsuEffects.apply(_contact_of(other, user, &"shot", [&"compel"], {&"compel": {&"grip": 1.0}}), {})
+	_check(NenEffects.of(other).compel_direction().x < -0.9, "a Command walks the body toward its caster")
+	user.free()
+	other.free()
+	# A hold joining one already on is cut at that window's step.
+	var a := _body()
+	var fx := NenEffects.of(a)
+	fx.apply(&"bind", 1.0, 0.5, null)
+	for i in roundi(0.6 / DT):
+		fx.step(DT)
+	fx.apply(&"stun", 1.0, 0.3, null) # Opens the second window (DR_STEPS[1]).
+	fx.apply(&"compel", 1.0, 2.0, null)
+	var kept := fx.time_left(&"compel")
+	_check(absf(kept - 2.0 * NenEffects.DR_STEPS[1]) < 0.05, "a Command riding in on a fresh Jolt is cut like it (%.2f s)" % kept)
+	a.free()
+	# A breath free gives back only as much hold as it lasted.
+	var b := _body()
+	var bfx := NenEffects.of(b)
+	bfx.apply(&"bind", 1.0, 2.0, null)
+	for i in roundi(2.5 / DT):
+		bfx.step(DT)
+	_check(bfx.held_for(&"hold") > 1.2 and bfx.held_for(&"hold") < 1.8, "half a second free wins back half a second of hold (%.2f)" % bfx.held_for(&"hold"))
+	b.free()
+	# A chain re-thrown every three seconds, topping its hold up while it holds.
+	var c := _body()
+	var cfx := NenEffects.of(c)
+	var held := 0.0
+	var t := 0.0
+	while t < 40.0:
+		if fmod(t, 3.0) < 2.6:
+			cfx.apply(&"bind", 1.0, 0.3, null)
+		cfx.step(DT)
+		held += DT if not cfx.can_act() else 0.0
+		t += DT
+	_check(held / t < 0.45, "a chain thrown again and again holds under 45%% of the time (%d%%)" % roundi(held / t * 100.0))
+	c.free()
+	# The Exchange's daze, and the charge's gain.
+	var swap := P.make_move("X", &"shot", [&"swap"], &"plain", &"press", {&"swap": {&"daze": 1.0}})
+	_check(absf(HatsuEffects.duration_of(&"swap", swap) - 1.0) < 0.01, "an Exchange can leave the other reeling a full second")
+	_check(P.potency_of(null, P.KIND_TRIGGER, &"charge", NenType.Type.ENHANCER) > 1.0, "a full gather bites deeper than a press")

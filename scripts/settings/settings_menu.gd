@@ -104,16 +104,38 @@ var _capture_wait := 0.0
 var _capture_overlay: Control
 var _capture_label: Label
 var _capture_title: Label
+## What building the menu cost (µs, on its first open; 0 until then).
+var build_usec := 0
 
 
 func _ready() -> void:
 	layer = 100
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	_build()
-	UiSounds.attach(_root)
-	_set_visible(false)
+	# Hidden and unbuilt until first opened (see _ensure_built).
+	visible = false
 	Settings.bindings_changed.connect(_refresh_controls)
 	Settings.changed.connect(_refresh_controls)
+
+
+## Builds the menu the first time it is needed. Building every page costs
+## ~110 ms (measured headless), paid by every launch and every `-s` test at
+## startup while most sessions never open the menu, so it waits for the
+## first open. Nothing reads the pages before then: _refresh_controls skips
+## an unbuilt list, and the multiplayer page's NetPanel reads Net's state
+## when it is made.
+func _ensure_built() -> void:
+	if _root:
+		return
+	var t0 := Time.get_ticks_usec()
+	_build()
+	build_usec = Time.get_ticks_usec() - t0
+	UiSounds.attach(_root)
+	_set_visible(false)
+
+
+## True once the pages exist (after the first open).
+func is_built() -> bool:
+	return _root != null
 
 
 func _input(event: InputEvent) -> void:
@@ -160,6 +182,7 @@ func toggle() -> void:
 func open() -> void:
 	if _open:
 		return
+	_ensure_built()
 	_open = true
 	UiSounds.open()
 	_resume_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
@@ -912,6 +935,7 @@ func _spacer(height: float) -> Control:
 
 
 func _show_page(index: int) -> void:
+	_ensure_built()
 	_page = index
 	for i in _pages.size():
 		_pages[i].visible = i == index

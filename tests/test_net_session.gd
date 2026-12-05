@@ -32,6 +32,7 @@ func _initialize() -> void:
 	_test_jitter_buffer()
 	_test_partner_state()
 	_test_format_3()
+	await _test_graduation_cord_travels()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	quit(1 if _failures > 0 else 0)
 
@@ -254,6 +255,39 @@ func _test_partner_state() -> void:
 	later[0] = state[0]
 	two_later.append_array(Partners.pack(later))
 	_check(not Partners.changed([two, 10.0], two_later, 10.1, 1), "in a list too")
+
+
+## A graduate's cord is part of their look: it rides their profile and is
+## tied on (or taken off) their puppet elsewhere (GraduationCord header).
+func _test_graduation_cord_travels() -> void:
+	await process_frame
+	root.get_node("Settings").autotest = true
+	root.get_node("Progress").autotest = true
+	var world := Node3D.new()
+	world.name = "CordWorld"
+	root.add_child(world)
+	var local: Node3D = (load("res://scenes/player/player.tscn") as PackedScene).instantiate()
+	world.add_child(local)
+	await process_frame
+	var net: Node = root.get_node("Net")
+	_check(net.call(&"_my_profile").get("cord") == false, "a profile says when no cord is worn")
+	GraduationCord.attach(local)
+	_check(net.call(&"_my_profile").get("cord") == true, "a graduate's profile carries the cord")
+	var driver: Node = load("res://scripts/net/remote_player.gd").spawn(world, 2, "Haru")
+	var puppet: Node = driver.get(&"player")
+	driver.call(&"apply_profile", {"cord": true})
+	_check(GraduationCord.worn(puppet), "their puppet wears it here")
+	driver.call(&"apply_profile", {"cord": true})
+	_check(puppet.find_children(GraduationCord.NODE_NAME, "", true, false).size() == 1,
+		"a profile sent again ties no second cord")
+	driver.call(&"apply_profile", {"cord": false})
+	await process_frame
+	_check(not GraduationCord.worn(puppet), "a profile without it takes it off")
+	var mentor: GDScript = load("res://scripts/story/mentor.gd")
+	_check(GraduationCord.KANJI == mentor.get_script_constant_map().get("KANJI"), "the token bears Oboro's own mark")
+	world.queue_free()
+	await process_frame
+	await process_frame
 
 
 func _near(a: float, b: float, tolerance: float, label: String) -> void:

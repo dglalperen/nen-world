@@ -321,6 +321,12 @@ func apply_profile(profile: Dictionary) -> void:
 		var look := player.get_node_or_null(^"Look") as PlayerLook
 		if look:
 			look.wear(Appearance.from_dict(profile.look))
+	# Oboro's cord on a graduate's wrist (after the look: re-dressing keeps it).
+	if profile.has("cord"):
+		if bool(profile.cord):
+			GraduationCord.attach(player)
+		else:
+			GraduationCord.detach(player)
 
 
 ## The owner's Hatsu: the same design (so the same carriers) and category.

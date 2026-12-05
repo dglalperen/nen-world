@@ -50,10 +50,20 @@ func _run() -> void:
 		print("[autotest] suite ", suite_name)
 		var suite: RefCounted = load(path).new()
 		await suite.run(self)
-	# Streams still playing at quit are reported as leaked resources: hush them first.
-	for p: Node in get_tree().root.find_children("*", "AudioStreamPlayer*", true, false):
-		p.call(&"stop")
-	await get_tree().create_timer(0.3).timeout
+	await quit_quietly()
+
+
+## Quits once every stream is stopped and the mixer has let go of it:
+## streams still playing at quit are reported as leaked resources (Sfx.hush_all
+## says why). The old hush here matched "AudioStreamPlayer*" as a type, which
+## find_children never matches, so it stopped nothing and runs ending on a
+## sounding loop (the net host suites) leaked. The timer lets a few frames
+## run, so the mixer and the audio server's own cleanup both catch up.
+func quit_quietly() -> void:
+	var sfx := get_node_or_null(^"/root/Sfx")
+	if sfx:
+		sfx.call(&"hush_all")
+	await get_tree().create_timer(0.3, true, false, true).timeout
 	get_tree().quit()
 
 

@@ -133,6 +133,17 @@ const DELAY_RANGE := Vector2(0.4, 4.0)
 ##   and in the sim they mostly set up the moves that do.
 ## Impact stays the strongest single pick: it is the one effect that ends a
 ## fight by itself. Its rivals were brought up instead (Barbed, the Relay).
+##
+## Balance pass after the damage rework (DamageModel's flattened offence):
+## Mending on one's own blows now mends the user (HatsuEffects; it healed
+## the body struck), Repulsion bruises, Command walks its catch to the
+## caster, the Charged trigger gains 1.3, Node Seal 13 -> 14 and 1..4 s,
+## Exchange dazes up to 1 s; carriers: composed shots and seekers cost half
+## a classic ball, the Ray 5.5 AP/s, the Relay's send 3.5, Laden Blows 3.2
+## AP a blow. The sim's own blind spots were fixed with it (sentinels never
+## rammed, fighters could stall at 1.3 m, a held Conjured Arm cost no
+## upkeep, an Exchange from the body did nothing), and random drafts that
+## cannot finish a fight or brand for nothing are no longer drawn.
 const CARRIER_INFO := {
 	&"body": {
 		"name": "Whole Body",
@@ -178,7 +189,7 @@ const CARRIER_INFO := {
 	},
 	&"seeker": {
 		"name": "Seeker Orb",
-		"description": "A slow orb with a thread of will left in it. It turns after its target, and after a marked one first of all.",
+		"description": "A slow orb with a thread of will left in it. It turns after the nearest target ahead and curls onto one the aim missed.",
 		"cost": 11.0, "reach": Reach.RANGED,
 		"noun": "slow orb that turns after its target", "target": "whatever it reaches",
 		"triggers": [&"press", &"charge", &"after_strike", &"on_hit", &"delay", &"echo"],
@@ -326,7 +337,7 @@ const EFFECT_INFO := {
 	},
 	&"heal": {
 		"name": "Mending", "cost": 8.0,
-		"description": "Aura poured into living tissue: wounds close. On your own blows and in your own zone it mends you.",
+		"description": "Aura poured into living tissue: wounds close. On your own blows and hands it mends you; anywhere else, whoever it reaches.",
 		"other": "has its wounds closed", "self": "your wounds close",
 	},
 	&"shield": {
@@ -360,7 +371,7 @@ const EFFECT_INFO := {
 		"other": "is held fast", "self": "",
 	},
 	&"seal": {
-		"name": "Node Seal", "cost": 13.0,
+		"name": "Node Seal", "cost": 14.0,
 		"description": "The aura nodes forced shut for a while: no Ten, no Ren, no Hatsu. A body in Zetsu is soft.",
 		"other": "has its nodes forced shut", "self": "",
 	},
@@ -402,8 +413,14 @@ const TRIGGER_INFO := {
 		"description": "It answers the moment you call on it.",
 		"lead": "",
 	},
+	# Gain 1.3 (was 1): the gather is paid in AP (ComposedHatsu CHARGE_COST,
+	# ~10 AP for a full gather) and in a second or more with the hands full,
+	# and at gain 1 a full charge came out no stronger than a press. In the
+	# duel sim the trigger was a straight loss (lift -0.48..-0.67); a full
+	# gather now bites deeper and holds longer. (It still costs more AP than
+	# it gives on a cheap carrier: CHARGE_COST itself is the next lever.)
 	&"charge": {
-		"name": "Charged", "cost": 2.0, "gain": 1.0,
+		"name": "Charged", "cost": 2.0, "gain": 1.3,
 		"description": "Hold to gather it in the hands first; let go to release. The longer the gather, the stronger it comes.",
 		"lead": "Gathered in the hands and let loose, ",
 	},
@@ -974,7 +991,7 @@ static func describe(move: Dictionary) -> String:
 		if not EFFECT_INFO.has(id):
 			continue
 		var effect: Dictionary = EFFECT_INFO[id]
-		if self_reach or _mends_user(carrier, id):
+		if self_reach or mends_user(carrier, id):
 			if not String(effect.self).is_empty():
 				self_clauses.append(effect.self)
 		else:
@@ -1257,8 +1274,9 @@ static func _trigger_problem(carrier: StringName, trigger: StringName) -> String
 	return "%s can't be set off by %s." % [carrier_name, trigger_name]
 
 
-## True if `effect` on `carrier` lands on the user rather than on what is reached.
-static func _mends_user(carrier: StringName, effect: StringName) -> bool:
+## True if `effect` on `carrier` lands on the user rather than on what is
+## reached (HatsuEffects.apply sends it there): mending on one's own blows.
+static func mends_user(carrier: StringName, effect: StringName) -> bool:
 	if effect != &"heal" and effect != &"shield":
 		return false
 	return reach(carrier) == Reach.TOUCH

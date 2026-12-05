@@ -1434,6 +1434,8 @@ func _my_profile() -> Dictionary:
 			if property.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
 				stats_[property.name] = source.get(property.name)
 		profile["stats"] = stats_
+		# A graduate's cord (GraduationCord) is part of how they look.
+		profile["cord"] = GraduationCord.worn(_local)
 		if hatsu_link:
 			hatsu_link.add_to_profile(profile, _local.nen)
 	return profile

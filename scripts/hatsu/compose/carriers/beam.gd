@@ -23,9 +23,13 @@ const END_TIME := 0.4
 ## Ray growth speed (m/s) and the fastest sweep (rad/s) at sweep 1.
 const GROW_SPEED := 75.0
 const TURN_MAX := 6.0
-## AP to open the ray, and per second at width 0.5.
+## AP to open the ray, and per second at width 0.5. RUN_COST 9 -> 5.5: a
+## ray of Impact bites a third of a blow per second it rests on a body
+## (HatsuEffects.DWELL_SHARE), so at 9 AP a second it did the least damage
+## per AP of any carrier and was the worst Emission pick in the duel sim
+## (carrier:beam -0.50).
 const OPEN_COST := 6.0
-const RUN_COST := 9.0
+const RUN_COST := 5.5
 ## Seconds a trigger-fired burst lasts.
 const BURST_TIME := 0.7
 const LINE_SHADER := preload("res://shaders/hatsu_manipulation_line.gdshader")

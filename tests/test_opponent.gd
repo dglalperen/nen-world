@@ -19,6 +19,11 @@ var _checks := 0
 
 
 func _initialize() -> void:
+	# The root joins the tree only after _initialize starts: without this
+	# frame, bodies added to it (the silk test) are outside the tree and
+	# every global transform read is an engine error.
+	await process_frame
+	root.get_node("Settings").autotest = true # never touch the player's files
 	_test_footwork_plants_in_stance()
 	_test_footwork_one_foot_at_a_time()
 	_test_footwork_lead_foot_goes_first()

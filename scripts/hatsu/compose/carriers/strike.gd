@@ -21,8 +21,11 @@ const IGNITE_TIME := 0.42
 const IGNITE_AT := 0.22
 ## Seconds the knots take to gutter out.
 const FADE_TIME := 0.45
-## AP per charged blow at the middle of the density tuning.
-const BLOW_COST := 2.5
+## AP per charged blow at the middle of the density tuning. 2.5 -> 3.2:
+## the cheapest damage per AP of any carrier by far in the duel sim (each
+## blow carries the move's whole effect on top of the fist's own), which
+## kept Enhancement's random designs the strongest of the six types.
+const BLOW_COST := 3.2
 ## A fist moving faster than this (m/s) drags a wake.
 const WAKE_SPEED := 2.5
 const TINT := Color(1.0, 0.95, 0.88)

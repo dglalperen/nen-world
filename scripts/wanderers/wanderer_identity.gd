@@ -80,9 +80,17 @@ var level := L.STEADY
 var design: HatsuDesign
 var roles: Array[StringName] = []
 var ability_kanji := "技"
-## Seconds the spoken name takes (their tell), and how well they have it in hand.
+## Seconds the spoken name takes (their tell). How well they have each move
+## in hand is `progress` below (it replaced one flat skill for the Hatsu).
 var chant := 1.0
-var skill := 0.9
+## Index of the move their Hatsu was built round (the one from its catalog
+## draft): the move they have drilled longest.
+var signature := 0
+## Their book of move mastery, kept as the player's is (NenProgress
+## hatsu_mastery, move_key()): WandererHatsu performs each move through the
+## same hooks as the player's ComposedHatsu (HatsuParts.move_potencies,
+## refined_move, mastery_factor). See _assign_mastery.
+var progress: NenProgress
 ## False for those who only watch: they talk, never bow in.
 var fights := true
 var habits := {}
@@ -117,9 +125,9 @@ static func generate(seed_: int, archetype_ := -1) -> WandererIdentity:
 	id.stay = rng.randf_range(180.0, 360.0) * (1.4 if id.archetype == Archetype.HERMIT or id.archetype == Archetype.WATCHER else 1.0)
 	id.background = _background(id, rng)
 	id.chant = [1.3, 1.0, 0.65][id.level] * rng.randf_range(0.9, 1.15)
-	id.skill = [0.7, 0.85, 1.0][id.level]
 	_build_hatsu(id, rng)
 	id.look = WandererLook.recipe(id, rng)
+	_assign_mastery(id)
 	return id
 
 
@@ -329,6 +337,9 @@ static func _build_hatsu(id: WandererIdentity, rng: RandomNumberGenerator) -> vo
 	var want := move_count(id.level, rng)
 	var moves: Array = []
 	var roles: Array[StringName] = []
+	# Which moves came from the catalog draft (their own idea, the signature)
+	# and which were added to it to round it out (newer, less practised).
+	var drafted: Array[bool] = []
 	# A catalog design for their type first (HatsuPresets.random_design), kept
 	# where its moves are ones a wanderer can drive.
 	var candidate := HatsuPresets.random_design(id.nen_type, rng)
@@ -341,13 +352,16 @@ static func _build_hatsu(id: WandererIdentity, rng: RandomNumberGenerator) -> vo
 				continue
 			moves.append(fitted)
 			roles.append(role)
+			drafted.append(true)
 	# Always something thrown from range (it leads: the brain opens with it).
 	if not OpponentHatsu.LINE in roles:
 		if moves.size() >= want:
 			moves.pop_back()
 			roles.pop_back()
+			drafted.pop_back()
 		moves.append(_make_move(OpponentHatsu.LINE, id.nen_type, id.level, rng))
 		roles.append(OpponentHatsu.LINE)
+		drafted.append(false)
 	# Fill the rest from parts that suit their type.
 	for role: StringName in [OpponentHatsu.CLOSE, OpponentHatsu.COCOON]:
 		if moves.size() >= want or role in roles:
@@ -355,6 +369,7 @@ static func _build_hatsu(id: WandererIdentity, rng: RandomNumberGenerator) -> vo
 		var move := _make_move(role, id.nen_type, id.level, rng)
 		moves.append(move)
 		roles.append(role)
+		drafted.append(false)
 	for move: Dictionary in moves:
 		_type_fit(move, id.nen_type)
 	# The ranged move leads (the brain opens with it).
@@ -362,9 +377,11 @@ static func _build_hatsu(id: WandererIdentity, rng: RandomNumberGenerator) -> vo
 	order.sort_custom(func(a: int, b: int) -> bool: return _role_rank(roles[a]) < _role_rank(roles[b]))
 	var sorted_moves: Array = []
 	var sorted_roles: Array[StringName] = []
+	var sorted_drafted: Array[bool] = []
 	for i: int in order:
 		sorted_moves.append(moves[i])
 		sorted_roles.append(roles[i])
+		sorted_drafted.append(drafted[i])
 	_unique_names(sorted_moves, rng)
 	if ability == "":
 		ability = _ability_name(id, rng)
@@ -376,12 +393,64 @@ static func _build_hatsu(id: WandererIdentity, rng: RandomNumberGenerator) -> vo
 	while not design.validate(id.nen_type).is_empty() and design.moves.size() > 1:
 		design.moves.pop_back()
 		sorted_roles.pop_back()
+		sorted_drafted.pop_back()
 	if not design.validate(id.nen_type).is_empty():
 		design = HatsuDesign.composed(ability, [_make_move(OpponentHatsu.LINE, id.nen_type, L.NOVICE, rng)])
 		sorted_roles = [OpponentHatsu.LINE]
+		sorted_drafted = [false]
 	id.design = design
 	id.roles = sorted_roles
+	# No drafted move survived: the ranged opener they lead with is the one
+	# they know best.
+	id.signature = maxi(sorted_drafted.find(true), 0)
 	id.ability_kanji = ["糸", "礫", "蛾", "霧", "鐘", "沼", "縄", "雷", "鉛", "影"][rng.randi() % 10]
+
+
+# --- Their mastery ----------------------------------------------------------------------
+
+## Mastery (0..1, HatsuParts' scale: MASTERY_BASE 0.5 is a move as written)
+## of the signature move and of the moves added to it since, by tier
+## (OpponentTier.Level: novice, steady, adept). A novice's one move is
+## "steady" at best; a steady fighter has drilled the signature to "adept"
+## or past and is still clumsy with what they added; an adept's signature is
+## "skilled" to "mastered", their newer moves near as written. A hermit,
+## alone with one move for years, has it a little deeper still.
+const SIGNATURE_MASTERY: Array[Vector2] = [Vector2(0.3, 0.45), Vector2(0.55, 0.75), Vector2(0.8, 0.97)]
+const NEWER_MASTERY: Array[Vector2] = [Vector2(0.15, 0.25), Vector2(0.2, 0.4), Vector2(0.4, 0.62)]
+const HERMIT_DEPTH := 0.04
+## Each further newer move is this much less practised than the one before.
+const NEWER_STEP := 0.07
+
+
+## Fills `id.progress` with a mastery for each move (deterministic per seed,
+## on its own random stream so the look and the Hatsu stay as they were).
+static func _assign_mastery(id: WandererIdentity) -> void:
+	id.progress = NenProgress.apprentice()
+	id.progress.awakening = NenProgress.Awakening.SLOW
+	if id.design == null or id.design.moves.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = id.seed * 7919 + 101
+	var tier := clampi(id.level, 0, SIGNATURE_MASTERY.size() - 1)
+	var newer := 0
+	for i in id.design.moves.size():
+		if i == id.signature:
+			continue
+		var r: Vector2 = NEWER_MASTERY[tier]
+		var m := rng.randf_range(r.x, r.y) - NEWER_STEP * newer
+		id.progress.set_move_mastery(id.design.moves[i], maxf(m, NenProgress.MASTERY_START))
+		newer += 1
+	# Last: a newer move that is the same move (same key) knows it as well.
+	var s: Vector2 = SIGNATURE_MASTERY[tier]
+	var deep := rng.randf_range(s.x, s.y) + (HERMIT_DEPTH if id.archetype == Archetype.HERMIT else 0.0)
+	id.progress.set_move_mastery(id.design.moves[id.signature], minf(deep, 0.98))
+
+
+## How well they know move `index` of their Hatsu (MASTERY_BASE if unknown).
+func mastery_of(index: int) -> float:
+	if progress == null or design == null or index < 0 or index >= design.moves.size():
+		return HatsuParts.MASTERY_BASE
+	return progress.move_mastery(design.moves[index])
 
 
 ## Makes a design that is over its capacity lighter, step by step.

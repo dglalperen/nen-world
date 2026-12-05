@@ -12,8 +12,12 @@ extends RefCounted
 ## Warden win on control; Anvil Fall is the cheapest single blow (best
 ## capacity efficiency); Lantern Volley out-ranges Tsumugi; Handshake is the
 ## cheapest hold; Rubber Snare and Tar Step are grapplers that hold a body
-## for their fists. Changeling Step and Sleepwalker are for what the duel
-## sim does not score: escaping a blow and seeing through In.
+## for their fists. Changeling Step answers blows with an exchange that
+## leaves the striker reeling; Sleepwalker reads guards and wins the long
+## game on a siphoning haze (both also see through In, which the sim does
+## not score). Balance pass after the damage rework: every preset at power
+## 0.8 or more (Grey Tide, Lantern Volley, Changeling Step and Sleepwalker
+## were 0.3..0.6 with no way to hurt anyone; see each entry).
 ##
 ## Each entry: {"id", "name", "type" (NenType.Type it is written for), "idea"
 ## (one line), "moves": [HatsuParts.make_move(...)], "conditions"}.
@@ -94,20 +98,28 @@ static func all() -> Array[Dictionary]:
 			],
 		},
 		{
+			# Balance pass: the fog's Brand went unread (a seeker turns after
+			# the nearest body, not a branded one) and the orb, charged, came
+			# too seldom: 0 wins. Now the fog stings and drags, and the orb is
+			# thrown at once: a slowed body can't step out of a slow orb's way.
 			"id": &"grey_tide", "name": "Grey Tide", "type": T.EMITTER,
-			"idea": "A bank of mist that slows and tags everyone caught in it, then a slow orb that hunts down whoever it tagged.",
+			"idea": "A bank of stinging mist that drags at everyone caught in it, then a slow orb that a dragging body can't outrun.",
 			"moves": [
-				P.make_move("Fog Bank", &"field", [&"slow", &"mark"], &"mist"),
-				P.make_move("Lamplighter", &"seeker", [&"impact"], &"plain", &"charge"),
+				P.make_move("Fog Bank", &"field", [&"slow", {"id": &"impact", "level": 0}], &"mist"),
+				P.make_move("Tide Lamp", &"seeker", [&"impact"]),
 			],
 		},
 		{
 			"id": &"lantern_volley", "name": "Lantern Volley", "type": T.EMITTER,
-			"idea": "Three ways to send aura away: a ray that shoves, a ball charged to bursting, a charge left lying on the ground.",
+			"idea": "Three ways to send aura away: a ray that scorches and shoves, a ball gathered to bursting, a charge left lying on the ground.",
 			"moves": [
-				P.make_move("Pressing Ray", &"beam", [&"knockback"]),
-				P.make_move("Full Lantern", &"shot", [{"id": &"impact", "level": 2}], &"plain", &"charge"),
-				P.make_move("Sleeping Spark", &"mine", [&"knockback"], &"plain", &"proximity"),
+				# Balance pass: the ray and the mine carry a bite too. With only
+				# shoves in them two of three moves did no harm (0 wins).
+				P.make_move("Pressing Ray", &"beam", [&"impact", &"knockback"]),
+				# Pressed, not Charged: a pressed shot already gathers in the
+				# palms while held; the Charged trigger paid for that twice.
+				P.make_move("Full Lantern", &"shot", [{"id": &"impact", "level": 2}]),
+				P.make_move("Sleeping Spark", &"mine", [&"impact", &"knockback"], &"plain", &"proximity"),
 			],
 		},
 		# --- Conjuration ------------------------------------------------------------
@@ -172,10 +184,14 @@ static func all() -> Array[Dictionary]:
 		# --- Specialization ---------------------------------------------------------
 		{
 			"id": &"changeling_step", "name": "Changeling Step", "type": T.SPECIALIST,
-			"idea": "Leave your mark on something far off; when a blow lands on you, you are already standing where it was.",
+			"idea": "Leave your mark on something far off; when a blow lands on you, you are already standing where it was, and the striker reels at empty air.",
+			# Balance pass: the pin stings as it marks and the exchange leaves
+			# the striker reeling a full second (Exchange daze, now up to 1 s).
+			# It had no way to hurt anyone and the sim did not enact the swap
+			# at all (0 wins); now it answers every blow with a free exchange.
 			"moves": [
-				P.make_move("Pin", &"shot", [&"mark"], &"mist"),
-				P.make_move("Changeling", &"body", [&"swap"], &"plain", &"on_hit"),
+				P.make_move("Pin", &"shot", [&"mark", {"id": &"impact", "level": 0}], &"mist"),
+				P.make_move("Changeling", &"body", [&"swap"], &"plain", &"on_hit", {&"swap": {&"daze": 1.0}}),
 			],
 		},
 		{
@@ -188,9 +204,12 @@ static func all() -> Array[Dictionary]:
 		},
 		{
 			"id": &"sleepwalker", "name": "Sleepwalker", "type": T.SPECIALIST,
-			"idea": "A haze laid down that strips the hidden bare a few breaths after it is set, and a waking state that sees the next guard.",
+			"idea": "A haze laid down that strips the hidden bare a few breaths after it is set and drinks the aura of whoever dozes in it, and a waking state that sees the next guard.",
+			# Balance pass: the haze siphons (Specialization's own effect). It
+			# only revealed and slowed, which wins nothing (0 wins); the drain
+			# feeds the user and leaves the sleeper's aura thin.
 			"moves": [
-				P.make_move("Night Haze", &"field", [&"reveal", &"slow"], &"mist", &"delay"),
+				P.make_move("Night Haze", &"field", [&"reveal", &"slow", &"drain"], &"mist", &"delay"),
 				P.make_move("Waking Dream", &"foresight", [&"reveal"]),
 			],
 		},
@@ -274,6 +293,8 @@ static func random_design(nen_type: int, rng: RandomNumberGenerator, budget := H
 			var first: Dictionary = design.moves[0]
 			while P.effects_of(first).size() > 1 and design.capacity_used(nen_type) > budget:
 				(first.effects as Array).pop_back()
+		if _idle_mark(design.moves) or not _can_finish(design.moves):
+			continue # (After trimming: the relay that read the mark may be gone.)
 		if rng.randf() < 0.35:
 			_add_random_conditions(design, nen_type, rng)
 		if design.validate(nen_type).is_empty() and design.capacity_used(nen_type) <= budget:
@@ -321,6 +342,52 @@ static func _give_relay_a_mark(moves: Array, rng: RandomNumberGenerator) -> void
 		moves.remove_at(1)
 
 
+## True if a move brands the body and nothing in the design reads the brand
+## (a Relay Burst, a Possession that takes the marked, an Exchange from one's
+## own body): a dead part no one would write into a fighting Hatsu. Such
+## drafts are thrown away like invalid ones. They made up a quarter of the
+## random Manipulation and Emission designs (Brand is next door to both) and
+## dragged those types' averages down in the duel sim (effect:mark -0.53).
+static func _idle_mark(moves: Array) -> bool:
+	var marks := false
+	for move: Dictionary in moves:
+		marks = marks or P.has_effect(move, &"mark")
+		if marks_read_by(move):
+			return false
+	return marks
+
+
+## Effects that can decide a fight by themselves: they hurt (Impact, a
+## Repulsion's bruise, a broken Covenant's toll), mend, or leave a body bare
+## to every blow (Node Seal) or drained of the aura to guard with (Siphon).
+## Every type has one at home or next door.
+const FINISHERS: Array[StringName] = [&"impact", &"heal", &"knockback", &"seal", &"drain", &"pact"]
+
+
+## True if some move carries a FINISHER. A wandering fighter's Hatsu is
+## written to win fights: a draft of only holds, drags and marks is thrown
+## away like an invalid one. In the duel sim such drafts lost every duel
+## (power ~0.35, bare fists 0.33) and were a third of the random designs of
+## the types whose own effects are holds (Conjuration's Binding,
+## Transmutation's Drag and Jolt, Manipulation's Command and Reeling), while
+## Enhancers, whose own effects are Impact and Mending, almost never wrote
+## one: most of the gap between the types' averages.
+static func _can_finish(moves: Array) -> bool:
+	for move: Dictionary in moves:
+		for e in P.effects_of(move):
+			if StringName(e.get("id", &"")) in FINISHERS:
+				return true
+	return false
+
+
+## True if `move` makes use of a body its user has marked.
+static func marks_read_by(move: Dictionary) -> bool:
+	var carrier := P.carrier_of(move)
+	if carrier == &"relay" or (carrier == &"puppet" and P.trigger_of(move) == &"press"):
+		return true
+	return P.reach(carrier) == P.Reach.SELF and P.has_effect(move, &"swap")
+
+
 static func _reliable_marker(move: Dictionary) -> bool:
 	var carrier := P.carrier_of(move)
 	var reach := P.reach(carrier)
@@ -362,9 +429,10 @@ static func _random_move(nen_type: int, rng: RandomNumberGenerator, first: bool,
 		var a := NenType.affinity(nen_type, P.category_of(P.KIND_EFFECT, id))
 		if a <= 0.0:
 			continue
-		# Mending and hardening only where they reach the user (no one writes
-		# a shot that heals the enemy).
-		if (id == &"heal" or id == &"shield") and not reach in [P.Reach.SELF, P.Reach.TOUCH, P.Reach.AREA]:
+		# Mending and hardening only where they reach the user: the body and
+		# one's own blows (no one writes a shot, or a zone round the enemy,
+		# that heals the enemy).
+		if (id == &"heal" or id == &"shield") and not reach in [P.Reach.SELF, P.Reach.TOUCH]:
 			continue
 		possible.append(id)
 		effect_weights.append(a * a)

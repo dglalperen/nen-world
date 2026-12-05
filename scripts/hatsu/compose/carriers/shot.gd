@@ -25,6 +25,13 @@ const RECOIL := 3.0
 ## Share of a full gather's AP a trigger-fired ball costs up front (the
 ## trigger's own charging or arming paid the rest).
 const SNAP_COST := 0.5
+## Share of a classic ball's AP (AuraShotModel) a composed ball costs. It
+## carries the move's effects instead of the classic shot's own heavy blow
+## (AuraShotModel.BASE_DAMAGE): at the classic price a shot of Impact did
+## a quarter of the damage per AP of Laden Blows and was the weakest
+## Emission carrier in the duel sim (carrier:shot -0.35..-0.57). The Seeker
+## Orb flies on the same ball and pays the same.
+const BALL_COST := 0.5
 
 var _hands: EmissionHands
 var _state := State.IDLE
@@ -99,7 +106,7 @@ func release() -> void:
 	if _held_frames == 0:
 		# Set off by a trigger, not a held input: it snaps out at once.
 		_charge = maxf(_amount, AuraShotModel.MIN_CHARGE)
-		nen.aura.spend(AuraShotModel.FULL_COST * SNAP_COST * _charge)
+		nen.aura.spend(AuraShotModel.FULL_COST * SNAP_COST * BALL_COST * _charge)
 		_shot.hold_at(_shot.global_position, _charge)
 	if _charge < AuraShotModel.MIN_CHARGE:
 		_shot.dissipate()
@@ -164,8 +171,8 @@ func drain_per_second() -> float:
 	if _state != State.GATHERING:
 		return 0.0
 	if _charge >= 1.0:
-		return AuraShotModel.HOLD_COST
-	return AuraShotModel.gather_cost(_charge, _power()) * lerpf(0.7, 1.4, param(&"gather"))
+		return AuraShotModel.HOLD_COST * BALL_COST
+	return AuraShotModel.gather_cost(_charge, _power()) * lerpf(0.7, 1.4, param(&"gather")) * BALL_COST
 
 
 func status_text() -> String:

@@ -16,8 +16,11 @@ extends EcCarrier
 const MAX_SPARKS := 3
 ## AP for the send and for each spark.
 ## (Duel sim: at 4 + 3 the Lamplighter's Kindle was the best damage per AP
-## of any carrier with its mark already down; 5 + 3.5 brings it to the shot's.)
-const SEND_COST := 5.0
+## of any carrier with its mark already down; 5 + 3.5 brought it to the
+## shot's. The composed shot then halved its price (shot.gd BALL_COST) and
+## the relay, which needs a marking move first, fell to the worst carrier
+## of all (-0.53): send 5 -> 3.5.)
+const SEND_COST := 3.5
 const SPARK_COST := 3.5
 ## Seconds before the palm can send again.
 const COOLDOWN := 0.6

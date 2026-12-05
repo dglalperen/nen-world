@@ -19,6 +19,9 @@ const POOL_3D := 56
 const POOL_2D := 10
 ## Same sound at (almost) the same moment is played once (seconds).
 const REPEAT_GUARD := 0.03
+## How long the exit path waits for the mixer to retire stopped playbacks
+## (ms): a few mixer periods (~12 ms each at 512 frames, 44.1 kHz).
+const HUSH_WAIT_MSEC := 80
 
 var _pool_3d: Array[AudioStreamPlayer3D] = []
 var _pool_2d: Array[AudioStreamPlayer] = []
@@ -180,6 +183,10 @@ func _free_3d() -> AudioStreamPlayer3D:
 
 ## Let go of every stream at exit, so none is still referenced when the
 ## engine checks for leaks (players lent to nodes may outlive the pool).
+## Sfx is the last autoload with sound to leave the tree at exit (children
+## of the root exit in reverse order: the scene, Net and Progress before it),
+## so it also hushes every other player still attached, the world's loops
+## included (hush_all), then gives the mixer time to retire them.
 func _exit_tree() -> void:
 	for player in _pool_3d:
 		if is_instance_valid(player):
@@ -188,8 +195,42 @@ func _exit_tree() -> void:
 	for player in _pool_2d:
 		player.stop()
 		player.stream = null
+	if is_inside_tree():
+		hush_all()
+	# Always wait: players freed while sounding a frame or two before quit
+	# (a test tearing down its world, a scene change) are no longer in the
+	# tree to hush, but their playbacks still wait on the mixer.
+	OS.delay_msec(HUSH_WAIT_MSEC)
 	_cache.clear()
 	_last_pick.clear()
+
+
+## Stops every audio player under the root and lets go of its stream, so no
+## playback is left with the audio server at exit. Returns how many were
+## sounding. Why it matters: a player freed while playing only asks the
+## mixer to drop its playback; the mixer (its own thread) retires it on its
+## next steps, and the engine quits without waiting. If quit wins the race
+## (about one run in three under `--quit-after`), each looping stream (the
+## Ten hum, the ambience beds) is reported as ~68 leaked instances and ~27
+## resources still in use. `wait_for_mixer` blocks the main thread a few
+## mixer periods so the drops are retired before the tree is freed (the exit
+## path has no frames left; a scripted quit can instead await a short
+## timer). Players are matched by exact class: find_children's type filter
+## takes no wildcards.
+func hush_all(wait_for_mixer := false) -> int:
+	var tree := get_tree()
+	if tree == null:
+		return 0
+	var sounding := 0
+	for type: String in ["AudioStreamPlayer", "AudioStreamPlayer2D", "AudioStreamPlayer3D"]:
+		for node: Node in tree.root.find_children("*", type, true, false):
+			if node.call(&"has_stream_playback"):
+				sounding += 1
+			node.call(&"stop")
+			node.set(&"stream", null)
+	if wait_for_mixer and sounding > 0:
+		OS.delay_msec(HUSH_WAIT_MSEC)
+	return sounding
 
 
 func _return_home(player: AudioStreamPlayer3D) -> void:

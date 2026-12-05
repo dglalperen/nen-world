@@ -26,6 +26,8 @@ func _initialize() -> void:
 	_test_ground_spots()
 	_test_log_records()
 	_test_wanderer_hatsu()
+	_test_wanderer_mastery()
+	_test_mastery_through_the_hooks()
 	_test_brain_close_move()
 	_test_brain_unchanged_without_close()
 	_test_profile_seasoned()
@@ -247,8 +249,10 @@ func _test_wanderer_hatsu() -> void:
 	_check("the chant is theirs", is_equal_approx(h.chant_time(), id.chant))
 	_check("the link carries their type", h.nen.nen_type == id.nen_type)
 	var pot: Dictionary = h._potencies(0)
-	var raw := HatsuParts.move_potencies(id.design, id.design.moves[0], id.nen_type)
-	_check("potency is affinity × skill", is_equal_approx(float(pot[&"carrier"]), float(raw[&"carrier"]) * id.skill))
+	# Was "affinity × skill" (one flat number per tier): wanderers now carry
+	# per-move mastery and their potencies go through the player's hook.
+	var raw := HatsuParts.move_potencies(id.design, id.design.moves[0], id.nen_type, id.mastery_of(0))
+	_check("potency is affinity × that move's mastery", is_equal_approx(float(pot[&"carrier"]), float(raw[&"carrier"])))
 	h.free()
 	owner.free()
 	var tsumugi := OpponentHatsu.new()
@@ -256,6 +260,102 @@ func _test_wanderer_hatsu() -> void:
 	_check("Tsumugi's names unchanged", tsumugi.move_name(OpponentHatsu.LINE) == "Spindle Line"
 		and tsumugi.ability_name() == "Raw Silk" and tsumugi.id_at(1) == OpponentHatsu.COCOON)
 	tsumugi.free()
+
+
+## Signature high, newer moves low, all of it by tier and stable per seed.
+func _test_wanderer_mastery() -> void:
+	var sig_by_tier := [[], [], []]
+	var signature_leads := true
+	var in_range := true
+	var multi := 0
+	var real_books := true
+	for s in 240:
+		var id := WandererIdentity.generate(s * 31 + 7)
+		var n := id.design.moves.size()
+		real_books = real_books and id.progress != null and not id.progress.sandbox
+		var sig := id.mastery_of(id.signature)
+		(sig_by_tier[id.level] as Array).append(sig)
+		var lo: float = WandererIdentity.SIGNATURE_MASTERY[id.level].x
+		in_range = in_range and sig >= lo - 1e-4 and sig <= 0.98 + 1e-4
+		if n >= 2:
+			multi += 1
+			for i in n:
+				if i != id.signature and NenProgress.move_key(id.design.moves[i]) != NenProgress.move_key(id.design.moves[id.signature]):
+					signature_leads = signature_leads and id.mastery_of(i) < sig
+					in_range = in_range and id.mastery_of(i) >= NenProgress.MASTERY_START - 1e-4
+	_check("each keeps a real book of mastery (not the sandbox floor)", real_books)
+	_check("several-move wanderers sampled", multi > 20)
+	_check("the signature is their best-known move", signature_leads)
+	_check("mastery stays within its tier's bounds", in_range)
+	var mean := func(a: Array) -> float:
+		var t := 0.0
+		for v: float in a:
+			t += v
+		return t / maxf(a.size(), 1.0)
+	_check("every tier sampled", (sig_by_tier[0] as Array).size() > 3 and (sig_by_tier[1] as Array).size() > 3 and (sig_by_tier[2] as Array).size() > 3)
+	var m0: float = mean.call(sig_by_tier[0])
+	var m1: float = mean.call(sig_by_tier[1])
+	var m2: float = mean.call(sig_by_tier[2])
+	_check("signatures deepen by tier (%.2f < %.2f < %.2f)" % [m0, m1, m2], m0 < m1 and m1 < m2)
+	_check("an adept's signature is skilled or better", m2 >= HatsuParts.MASTERY_MILESTONES[2])
+	var a := WandererIdentity.generate(4242)
+	var b := WandererIdentity.generate(4242)
+	var same := a.signature == b.signature
+	for i in a.design.moves.size():
+		same = same and is_equal_approx(a.mastery_of(i), b.mastery_of(i))
+	_check("same seed, same mastery", same)
+	_check("mastery is keyed as the player's", is_equal_approx(a.progress.move_mastery(a.design.moves[a.signature]), a.mastery_of(a.signature)))
+
+
+## Their Hatsu performs through the hooks the player's does.
+func _test_mastery_through_the_hooks() -> void:
+	var id: WandererIdentity
+	for s in 400:
+		var c := WandererIdentity.generate(s * 13 + 5, A.HERMIT)
+		if c.design.moves.size() >= 2 and c.level == L.ADEPT:
+			id = c
+			break
+	_check("an adept with two moves", id != null)
+	if id == null:
+		return
+	var h := WandererHatsu.new()
+	h.configure(id)
+	var aura := AuraState.new(NenStats.new())
+	var owner := Node3D.new()
+	h.setup(owner, aura, id.level)
+	var all_match := true
+	for i in id.design.moves.size():
+		all_match = all_match and is_equal_approx(h.mastery_of(i), id.mastery_of(i))
+		var want := HatsuParts.move_potencies(id.design, id.design.moves[i], id.nen_type, id.mastery_of(i))
+		var got: Dictionary = h._potencies(i)
+		for key: Variant in want:
+			all_match = all_match and is_equal_approx(float(got[key]), float(want[key]))
+	_check("potencies follow each move's mastery", all_match)
+	# Force a mastered signature to see the refinement reach the carrier.
+	var sig := id.signature
+	h.mastery[sig] = 0.97
+	var c := h._carrier(sig)
+	var refined := HatsuParts.refined_move(id.design.moves[sig], 0.97)
+	var r := HatsuParts.refinement(id.design.moves[sig])
+	if c and not r.is_empty():
+		_check("a mastered signature's carrier runs the refined move",
+			is_equal_approx(HatsuParts.param_value(c.move, r[0], r[1]), HatsuParts.param_value(refined, r[0], r[1]))
+			and HatsuParts.param_value(c.move, r[0], r[1]) > HatsuParts.param_value(id.design.moves[sig], r[0], r[1]) + 1e-4)
+	# The same spend costs a clumsy move more, a mastered one less.
+	aura.reserve = 50.0
+	var before := aura.reserve
+	h.mastery[sig] = 0.15
+	aura.reserve -= 10.0
+	h._meter_since(before, {sig: 1.0})
+	var clumsy := before - aura.reserve
+	aura.reserve = 50.0
+	h.mastery[sig] = 0.97
+	aura.reserve -= 10.0
+	h._meter_since(before, {sig: 1.0})
+	var mastered := before - aura.reserve
+	_check("a clumsy move costs more (%.1f vs %.1f AP)" % [clumsy, mastered], clumsy > 10.5 and mastered < 9.5)
+	h.free()
+	owner.free()
 
 
 func _test_brain_close_move() -> void:

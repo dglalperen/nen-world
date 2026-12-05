@@ -2,12 +2,22 @@ class_name ProgressUi
 extends CanvasLayer
 ## Progression moments over the game: the unlock scroll (ProgressUnlockReveal)
 ## when a technique is learned or the nodes open, and growth toasts
-## (ProgressToast) when a quality grows or a technique reaches a milestone.
+## (ProgressToast) when a quality grows, a technique reaches a milestone or
+## a move of the user's own Hatsu crosses a mastery milestone
+## (NenProgress.move_milestone: a 発 slip with the move's name, its grade
+## and the milestones ticked along its bar, as the journal draws them).
 ## Created once under the root by the player's NenController; follows the
 ## player's NenController and whatever NenProgress it uses.
 
 ## Proficiency milestones worth a toast, and what they are called.
 const MILESTONES := [[0.25, "steady"], [0.5, "adept"], [0.75, "skilled"], [0.95, "mastered"]]
+## Slip key prefix for a move's mastery. NenController's own milestone note
+## uses the same key, so the two land on one slip (ProgressToast refreshes a
+## slip by key) instead of stacking.
+const MOVE_KEY_PREFIX := "hatsu_move_"
+const MOVE_KANJI := "発"
+## Longest "name + refinement" title that fits the slip beside its grade.
+const MOVE_TITLE_MAX := 28
 
 var reveal: ProgressUnlockReveal
 var toast: ProgressToast
@@ -48,11 +58,13 @@ func _bind(progress: NenProgress) -> void:
 		_progress.technique_unlocked.disconnect(_on_unlocked)
 		_progress.quality_grew.disconnect(_on_quality_grew)
 		_progress.proficiency_changed.disconnect(_on_proficiency_changed)
+		_progress.move_milestone.disconnect(_on_move_milestone)
 	_progress = progress
 	_last_skill = progress.proficiency.duplicate()
 	_progress.technique_unlocked.connect(_on_unlocked)
 	_progress.quality_grew.connect(_on_quality_grew)
 	_progress.proficiency_changed.connect(_on_proficiency_changed)
+	_progress.move_milestone.connect(_on_move_milestone)
 
 
 func _on_unlocked(technique: int) -> void:
@@ -78,3 +90,45 @@ func _on_proficiency_changed(technique: int, value: float) -> void:
 			toast.notify("t%d" % technique, NenProgress.TECHNIQUE_KANJI[technique],
 				NenProgress.TECHNIQUE_NAMES[technique], milestone[1], value)
 			return
+
+
+func _on_move_milestone(key: String, milestone: int) -> void:
+	var note := move_note(_design_moves(), key, milestone, _progress)
+	if not note.is_empty():
+		toast.notify(note.key, note.kanji, note.title, note.detail, note.level, note.ticks)
+
+
+## The moves of the Hatsu in use: the controller's live design, else the
+## one saved with the progress (the same design, before the body has it).
+func _design_moves() -> Array:
+	if _nen and is_instance_valid(_nen) and _nen.design:
+		return _nen.design.moves
+	if _progress and not _progress.hatsu_design.is_empty():
+		var design := HatsuDesign.from_dict(_progress.hatsu_design)
+		if design:
+			return design.moves
+	return []
+
+
+## What the slip for `key` crossing `milestone` (index into
+## HatsuParts.MASTERY_MILESTONES) says: {key, kanji, title, detail, level,
+## ticks}; empty if no move in `moves` has that key. The title names the
+## move and, when it fits, what grew ("Rubber Snare reels faster"); the
+## detail is the grade; the bar fills to the move's mastery with every
+## milestone ticked.
+static func move_note(moves: Array, key: String, milestone: int, progress: NenProgress) -> Dictionary:
+	if milestone < 0 or milestone >= HatsuParts.MASTERY_GRADES.size():
+		return {}
+	for move: Dictionary in moves:
+		if NenProgress.move_key(move) != key:
+			continue
+		var name := HatsuParts.move_name(move)
+		var line := HatsuParts.milestone_line(move, milestone)
+		var title := "%s %s" % [name, line.trim_suffix(" now").trim_suffix(": mastered")]
+		if title.length() > MOVE_TITLE_MAX:
+			title = name
+		var level: float = progress.move_mastery(move) if progress else HatsuParts.MASTERY_MILESTONES[milestone]
+		return {"key": MOVE_KEY_PREFIX + key, "kanji": MOVE_KANJI, "title": title,
+			"detail": HatsuParts.MASTERY_GRADES[milestone], "level": level,
+			"ticks": Array(HatsuParts.MASTERY_MILESTONES)}
+	return {}

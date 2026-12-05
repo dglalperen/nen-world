@@ -10,11 +10,25 @@ extends RefCounted
 ##   GraduationCord.attach(character)   (idempotent)
 ##   GraduationCord.detach(character)
 ##   GraduationCord.worn(character) -> bool
+##
+## Multiplayer: not a world object, so not host-simulated like NetWorld's
+## dummies and props. It is part of a player's look, owned by that player:
+## the story ties it on (chapter_graduation; StoryDirector at boot for a
+## graduate), and the story never runs online (a session is free training
+## only, Net.can_play), so it never changes mid-session. A graduate's Net
+## profile carries `cord` beside their Appearance (Net._my_profile), and
+## each RemotePlayer ties it on (or takes it off) its puppet in
+## apply_profile, the same owner-sent way the look itself travels.
 
 const NODE_NAME := "GraduationCord"
 const INDIGO := Color(0.16, 0.2, 0.36)
 const UNDYED := Color(0.86, 0.82, 0.72)
 const WOOD := Color(0.78, 0.68, 0.52)
+## Oboro's mark, burnt into the token (StoryMentor.KANJI). Kept here, not
+## read from StoryMentor: that script names autoloads, and anything naming
+## this one (Net's profile, its unit test) would then fail to compile from a
+## `-s` main script.
+const KANJI := "朧"
 
 
 static func worn(character: Node) -> bool:
@@ -116,7 +130,7 @@ static func _build(root: Node3D) -> void:
 	token.rotation = Vector3(PI * 0.5, 0, 0)
 	root.add_child(token)
 	var mark := Label3D.new()
-	mark.text = StoryMentor.KANJI
+	mark.text = KANJI
 	mark.font = UiStyle.kanji_font()
 	mark.font_size = 48
 	mark.pixel_size = 0.00055

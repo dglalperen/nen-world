@@ -69,7 +69,9 @@ const CHARGE_TIME := 1.2
 ## Below this a charge fizzles in the hands.
 const MIN_CHARGE := 0.1
 ## AP per second while charging (paid as it builds), and to hold it full.
-const CHARGE_COST := 9.0
+## 6.5 (was 9): at 9 the charge trigger lost lift in the duel sim on every
+## carrier; the gather still costs more than an instant press.
+const CHARGE_COST := 6.5
 const CHARGE_HOLD_COST := 1.0
 ## AP per second while a move lies armed (after_strike, on_hit).
 const ARMED_DRAIN := 0.7

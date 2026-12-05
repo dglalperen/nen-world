@@ -38,10 +38,21 @@ const IMPACT_DENSITY := 4.0
 const IMPACT_IMPULSE := 40.0
 ## Share of the one-off impact a lasting carrier deals per second of dwell.
 const DWELL_SHARE := 0.35
-## Heal: health restored at param 0 and 1 (× strength).
-const HEAL_RANGE := Vector2(8.0, 38.0)
+## Heal: health restored at param 0 and 1 (× strength). 8..38 -> 5..22:
+## once Mending on one's own blows healed the user instead of the body
+## struck, it became the strongest Enhancement pick in the duel sim (+0.73
+## lift; a Whole Body that only mends won most fights on bare fists).
+const HEAL_RANGE := Vector2(5.0, 22.0)
 ## Knockback impulse range (N·s).
 const KNOCKBACK_RANGE := Vector2(40.0, 200.0)
+## The aura that throws a body strikes it as it goes: base damage at force 0
+## and 1 (DamageModel units, × strength), carried at a light density
+## (KNOCKBACK_DENSITY per unit of strength). About 60 % of an Impact at the
+## defaults. Before, Repulsion did no harm at all, and as Emission's own
+## effect it left the Emitter's random designs the weakest of the six in the
+## duel sim (effect:knockback -0.34, the type 0.24 below the field).
+const KNOCKBACK_DAMAGE := Vector2(3.0, 8.0)
+const KNOCKBACK_DENSITY := 2.0
 ## Pull: how far (m) it draws the body in, at param 0 and 1.
 const PULL_RANGE := Vector2(1.0, 4.0)
 ## How close (m) a pull brings a body at most.
@@ -88,7 +99,7 @@ const PARAMS := {
 		{"id": &"duration", "label": "Duration", "description": "How long it holds (1 to 4 s).", "cost": 0.4, "default": 0.5},
 	],
 	&"seal": [
-		{"id": &"duration", "label": "Duration", "description": "How long the nodes stay forced shut (1.5 to 5.5 s).", "cost": 0.6, "default": 0.5},
+		{"id": &"duration", "label": "Duration", "description": "How long the nodes stay forced shut (1 to 4 s).", "cost": 0.6, "default": 0.5},
 	],
 	&"slow": [
 		{"id": &"drag", "label": "Drag", "description": "How much speed the body loses (30% to 80%).", "cost": 0.4, "default": 0.5},
@@ -102,7 +113,7 @@ const PARAMS := {
 		{"id": &"duration", "label": "Duration", "description": "How long the flow lasts (2 to 6 s).", "cost": 0.3, "default": 0.5},
 	],
 	&"swap": [
-		{"id": &"daze", "label": "Daze", "description": "How long the other is left reeling after the exchange (0 to 0.6 s).", "cost": 0.3, "default": 0.3},
+		{"id": &"daze", "label": "Daze", "description": "How long the other is left reeling after the exchange (0 to 1 s).", "cost": 0.3, "default": 0.3},
 	],
 	&"reveal": [
 		{"id": &"radius", "label": "Radius", "description": "How far around the contact hidden things show (4 to 16 m).", "cost": 0.4, "default": 0.5},
@@ -151,6 +162,13 @@ static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
 	var hold_gain := HatsuProperty.hold_scale(property) # Barbed: the hooks keep the grip in.
 	var words: Array[String] = []
 	var big := false
+	# Mending carried on one's own blows or hands lands on the user, not on
+	# what they strike (HatsuParts.mends_user): a fist of Mending knits its
+	# owner's wounds. Before, it healed the body it struck, so Mending
+	# Knuckle's every blow handed its opponent back more than it took.
+	var carrier := HatsuParts.carrier_of(move)
+	var mending: Array[Dictionary] = []
+	var redirect := target != contact.caster and NenTarget.alive(contact.caster)
 	for e: Variant in move.get("effects", []):
 		var id: StringName
 		var level := HatsuParts.DEFAULT_LEVEL
@@ -163,6 +181,9 @@ static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
 			continue
 		if target == contact.caster and id in NOT_ON_SELF:
 			continue
+		if redirect and HatsuParts.mends_user(carrier, id):
+			mending.append({"id": id, "level": level})
+			continue
 		var potency := float(potencies.get(id, 1.0))
 		var was_on := fx.has(id)
 		var gain := dur_gain * (hold_gain if id in CONTROL_EFFECTS or id == &"slow" else 1.0)
@@ -174,6 +195,26 @@ static func apply(contact: HatsuContact, potencies: Dictionary) -> void:
 		var at := NenTarget.center(target) + Vector3.UP * (1.2 if NenTarget.is_person(target) else NenTarget.height_of(target) * 0.5 + 0.35)
 		NenEffectCaption.spawn(target, at, " · ".join(words), shade, big)
 	NenFx.end_contact()
+	if not mending.is_empty():
+		_mend_caster(contact, potencies, mending)
+
+
+## The mending part of a contact (`mending`: its heal / shield entries), on
+## the caster instead of the body it reached, as strong as the contact was.
+static func _mend_caster(contact: HatsuContact, potencies: Dictionary, mending: Array[Dictionary]) -> void:
+	var own := HatsuContact.new()
+	own.target = contact.caster
+	own.caster = contact.caster
+	own.point = NenTarget.center(contact.caster)
+	own.normal = Vector3.UP
+	own.direction = contact.direction
+	own.strength = contact.strength
+	own.dwell = contact.dwell
+	own.first = contact.first
+	own.potency = contact.potency
+	own.move = contact.move.duplicate()
+	own.move["effects"] = mending
+	apply(own, potencies)
 
 
 ## Tunables of an effect: Array of {id, label, description, cost, default}.
@@ -254,12 +295,18 @@ static func duration_of(id: StringName, move: Dictionary, potency := 1.0, level 
 		# Round 3: 2..7 s -> 1.5..5.5 s. A sealed body takes about three times
 		# the damage, so in the duel sim a seal was worth more than any
 		# other control (+1.15 lift, the opponent sealed 70 % of a fight).
-		&"seal": base = lerpf(1.5, 5.5, d)
+		# Balance pass: 1.5..5.5 -> 1..4 s. Still the strongest pick
+		# (+0.44..+1.0 lift), a third of Conjuration's fights sealed, and
+		# the type's random designs first of the six.
+		&"seal": base = lerpf(1.0, 4.0, d)
 		&"slow": base = lerpf(2.0, 6.0, d)
 		&"stun": base = lerpf(0.4, 1.6, d)
 		&"drain": base = lerpf(2.0, 6.0, d)
 		&"reveal": base = lerpf(3.0, 12.0, d)
-		&"swap": base = lerpf(0.0, 0.6, param(move, id, &"daze"))
+		# 0..0.6 -> 0..1 s: torn from where it stood and set down facing
+		# empty air, a body takes a moment to find its feet (the Exchange is
+		# Specialization's answer to a blow; at 0.2 s it was barely felt).
+		&"swap": base = lerpf(0.0, 1.0, param(move, id, &"daze"))
 		&"pact": base = lerpf(5.0, 15.0, d)
 	if id in CONTROL_EFFECTS:
 		return base * control_duration_scale(potency, level)
@@ -303,9 +350,19 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 			if HatsuParts.carrier_of(move) == &"puppet":
 				fx.compel_hosted = true # Its finger threads are the strings.
 			fx.apply(id, grip, duration, caster, shade)
-			# Driven on along the way the ability came, until a puppet steers it.
-			if fx.compel_strength() < grip:
-				fx.set_compel(contact.direction, grip, caster, duration)
+			# The order is "come": the body walks to its caster (or stands where
+			# it is once close), until a puppet steers it. It used to be driven
+			# on along the way the ability came, away from the caster, so a
+			# Command walked its catch out of reach of everything else the user
+			# had (effect:compel the worst Manipulation pick in the duel sim).
+			# For as long as the entry kept after diminishing returns: steering
+			# re-applies the compel outside them, so handing it the written
+			# duration let a repeated Command hold a body its full length every
+			# time (a bulwark of Command held the duel sim's opponents ~70 % of
+			# a fight in 3 s locks with half-second gaps).
+			var kept := fx.time_left(id)
+			if kept > 0.0 and fx.compel_strength() < grip:
+				fx.set_compel(_toward(caster, target), grip, caster, kept)
 			return WORDS[id]
 		&"mark":
 			if not fx.is_marked_by(caster):
@@ -373,6 +430,19 @@ static func _apply_one(id: StringName, contact: HatsuContact, fx: NenEffects, po
 	return ""
 
 
+## Flat direction from `target` to `caster`; zero when they already stand
+## within COMPEL_ARRIVE metres (a Command then holds the body where it is).
+const COMPEL_ARRIVE := 1.6
+
+
+static func _toward(caster: Node3D, target: Node3D) -> Vector3:
+	if not NenTarget.alive(caster) or caster == target:
+		return Vector3.ZERO
+	var to := caster.global_position - target.global_position
+	to.y = 0.0
+	return to.normalized() if to.length() > COMPEL_ARRIVE else Vector3.ZERO
+
+
 static func _impact(contact: HatsuContact, s: float, lasting: bool, dwell_dt: float, fx: NenEffects) -> void:
 	var move := contact.move
 	var property := StringName(str(move.get("property", &"plain")))
@@ -429,6 +499,10 @@ static func _knockback(contact: HatsuContact, s: float, lasting: bool, dwell_dt:
 		NenTarget.push(target, dir * force * 1.2 * dwell_dt, contact.point)
 		return
 	NenTarget.push(target, impulse, contact.point)
+	if NenTarget.is_person(target) and target != contact.caster:
+		var bruise := make_strike(contact, lerpf(KNOCKBACK_DAMAGE.x, KNOCKBACK_DAMAGE.y, param(contact.move, &"knockback", &"force")) * clampf(s, 0.0, 1.5),
+			1.0 + KNOCKBACK_DENSITY * clampf(s, 0.0, 1.5), 0.0)
+		NenTarget.receive(target, bruise)
 	NenEffectBurst.spawn(target, &"knockback", contact.point, shade, 0.7 + 0.5 * clampf(s, 0.0, 1.5), dir)
 	NenFx.hatsu(&"effect", [&"knockback", &"on", contact.point, s])
 	if NenTarget.kind(target) == NenTarget.Kind.PLAYER:
