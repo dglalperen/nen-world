@@ -23,6 +23,32 @@ const CHARGE_COST := 6.5
 ##   (a chant's delay or a vow's penalty is not simulated): designs with
 ##   conditions read a little stronger than they play.
 ##
+## - Today's casting rules, as ComposedHatsu plays them:
+##   - Lying in Wait (_lay, _tick_set). On the shapes that don't wait by
+##     themselves (HatsuParts.SET_TRAPS: pillar, slab, field, tether,
+##     bulwark) a press lays a free, faint mark at the aim (the ground under
+##     the opponent, no farther than the shape's reach - 0.5), or round the
+##     user for a shape anchored on the body (set_trap_on_user). When the
+##     opponent comes within its radius the real carrier goes off at them:
+##     its AP, its windup, its chance to land, as a cast. It thins away after
+##     SET_TRAP_LIFE and comes undone if the user wanders out of its reach.
+##     Body-side carriers (body, foresight) wait round the body the same way
+##     (BtCarrier.WAIT_RADIUS, no time limit). A mine lies armed by nature,
+##     and a sentinel soaks its object at the tap and watches at once.
+##   - Mastery tempo: the carriers that run their windup through
+##     HatsuCarrier.windup() (TEMPO_CARRIERS) form sooner or later by
+##     HatsuParts.carrier_tempo. A skilled user (snap >= SNAP_USED) snaps a
+##     Charged move out at once when the opponent is in reach instead of
+##     standing there gathering; every cast from the hands has its
+##     follow-through (HatsuParts.cast_recovery) before the next blow, ended
+##     at once when the cast reaches the opponent.
+##   - Knowledge (`knowledge` > 0, --knowledge): the opponent has read the
+##     design. Every contact lands at HatsuKnowledge's brace (1 - 0.2 ×
+##     edge - wear, wear growing with each use past the second) and a known
+##     hold or seal is thrown off break_speed times sooner. Off, the opponent
+##     meets it blind (full surprise), as before. Ryu and Shu are at no lean /
+##     unlearned (their factors are 1) and nobody casts under In.
+##
 ## Opponents (OPPONENTS): a brawler (walks in, guards a third of blows,
 ## jabs and crosses), a skirmisher (keeps 5 m off, darts in for two blows,
 ## guards more), and Tsumugi (the brawler's footwork with Raw Silk at Adept:
@@ -50,6 +76,26 @@ const BACKPEDAL := 3.0
 const OPP_SPEED := 3.4
 ## Push velocity decay (1/s), like the partner's footing.
 const FOOTING := 6.0
+## Carriers whose own windup runs through HatsuCarrier.windup() (beam, body,
+## field, relay, shot and the shot-built seeker and mine, slab and the
+## slab-built bulwark and pillar), so mastery's tempo speeds them.
+const TEMPO_CARRIERS: Array[StringName] = [&"body", &"beam", &"field", &"relay", &"shot", &"seeker", &"mine", &"slab", &"bulwark", &"pillar"]
+## Body-side carriers that lie in wait round the body (BtCarrier); the
+## sentinel is one too but soaks its object at the tap (sentinel.gd begin).
+const BODY_WAITERS: Array[StringName] = [&"body", &"foresight"]
+## BtCarrier.WAIT_RADIUS: someone this close sets a body-side carrier off.
+const BODY_WAIT_RADIUS := 3.5
+## Mirrors ComposedHatsu.CHARGE_TIME (seconds of gather to full).
+const CHARGE_TIME := 1.2
+## A Charged move is snapped out (not gathered) with the opponent in reach
+## once the snap is worth this much (HatsuParts.snap_charge: mastery ~0.72+).
+const SNAP_USED := 0.25
+## carriers/slab.gd DESIGNED_COST: AP a composed shape condenses for, before
+## ConjurationShaper.make_cost's form share (pillar ×1.25, bulwark ×0.45 a
+## panel). The sim priced slab, pillar and rampart at 8 / 9 / 10 while the
+## game charged the classic slab's 12 for each (15 a pillar, 21.6 a
+## four-panel rampart): keep the two together.
+const SHAPER_COST := 8.0
 
 var rng := RandomNumberGenerator.new()
 var root: Node
@@ -61,6 +107,9 @@ var opponent: StringName = &"brawler"
 var t := 0.0
 ## Mastery every move is performed at (-1: as written).
 var mastery := -1.0
+## How well the opponent has read the design (0 blind .. 1 fully read):
+## the edge HatsuKnowledge.brace and break_speed are taken at.
+var knowledge := 0.0
 
 var _moves: Array[Dictionary] = []
 var _pending: Array[Dictionary] = []
@@ -73,6 +122,8 @@ var _skirmish_in := 0.0
 var _silk := {}
 var _silk_design: HatsuDesign
 var _last_user_hp := USER_HEALTH
+## Follow-through left after a cast before the user's next blow.
+var _recovery := 0.0
 var _hp_track: Array[Vector2] = []
 
 ## Results.
@@ -201,6 +252,7 @@ func _can_act(body: SimBody) -> bool:
 func _user_brain(d: float) -> void:
 	_user_blow -= DT
 	_user_busy -= DT
+	_recovery -= DT
 	var act := _can_act(user) and not user.aura.is_exhausted
 	user.guarding = false
 	# Moves first: the one worth most per AP that fits the moment.
@@ -220,13 +272,13 @@ func _user_brain(d: float) -> void:
 	# (MELEE_WANT: the dead zone round it stays inside a blow's reach).
 	var want := MELEE_WANT
 	for rt in _moves:
-		if rt.ready_ranged and rt.cooldown <= 0.0 and not rt.out:
+		if rt.ready_ranged and rt.cooldown <= 0.0 and not rt.out and not rt.set:
 			want = maxf(want, minf(float(rt.prof.max_range) * 0.55, 7.0))
 	var speed := USER_SPEED if d > want else BACKPEDAL
 	if absf(d - want) > 0.3:
 		_walk(user, -1.0 if d < want else 1.0, speed * (0.6 if _user_busy > 0.0 else 1.0))
 	# Blows.
-	if act and _user_busy <= 0.0 and d <= _reach() and _user_blow <= 0.0:
+	if act and _user_busy <= 0.0 and _recovery <= 0.0 and d <= _reach() and _user_blow <= 0.0:
 		_user_blow = BLOW_EVERY
 		_blow(user, opp)
 
@@ -342,12 +394,18 @@ func _runtime(move: Dictionary) -> Dictionary:
 	var cost_scale := P.mastery_factor(mastery, &"cost") if mastery >= 0.0 else 1.0
 	prof.cost *= cost_scale
 	prof.drain *= cost_scale
+	if mastery >= 0.0 and prof.kind in TEMPO_CARRIERS:
+		# HatsuCarrier.windup(): the carrier's own windup at the user's tempo
+		# (a body's pulses after the gather keep their pace).
+		var part := float(prof.get("tempo_part", prof.windup))
+		prof.windup -= part - part / clampf(P.carrier_tempo(mastery), 0.5, 2.0)
 	var ranged: bool = prof.reach_kind == P.Reach.RANGED or prof.kind in [&"pillar", &"relay", &"puppet_line"]
 	return {
 		"move": move, "pots": pots, "prof": prof, "trigger": P.trigger_of(move),
 		"cooldown": 0.0, "out": false, "left": 0.0, "armed": false, "fuse": -1.0,
 		"charges": 0, "placed": NAN, "pulse": 0.0, "dwell": 0.0, "ready_ranged": ranged,
-		"amount": 1.0, "first": true, "upkeep": 0.0,
+		"amount": 1.0, "first": true, "upkeep": 0.0, "snapped": 1.0, "uses": 0,
+		"set": false, "set_point": 0.0, "set_radius": 0.0, "set_reach": 0.0, "set_life": 0.0, "set_age": 0.0, "set_on_user": false,
 	}
 
 
@@ -355,11 +413,13 @@ func _runtime(move: Dictionary) -> Dictionary:
 func _want(i: int, d: float) -> bool:
 	var rt: Dictionary = _moves[i]
 	var prof: Dictionary = rt.prof
-	if rt.cooldown > 0.0 or rt.out or rt.armed or rt.fuse >= 0.0:
+	if rt.cooldown > 0.0 or rt.out or rt.armed or rt.fuse >= 0.0 or rt.set:
 		return false
 	if user.aura.reserve - prof.cost < user.aura.stats.reserve_max * AP_FLOOR:
 		return false
 	var trig: StringName = rt.trigger
+	if trig == &"proximity" and _lies_in_wait(rt):
+		return _lay_wanted(rt)
 	if prof.reach_kind == P.Reach.SELF and P.has_effect(rt.move, &"swap") and P.effects_of(rt.move).size() == 1 \
 			and not NenEffects.of(opp).is_marked_by(user):
 		return false # An Exchange with nothing marked goes nowhere.
@@ -409,6 +469,22 @@ func _value(i: int, d: float) -> float:
 	return value / (float(rt.prof.cost) + 4.0)
 
 
+## Whether a proximity move is laid to wait (a set trap or a body-side
+## carrier), not set off by the press: see the file comment.
+func _lies_in_wait(rt: Dictionary) -> bool:
+	return P.is_set_trap(rt.move) or rt.prof.kind in BODY_WAITERS
+
+
+## Laying costs nothing (the AP is paid when it goes off), so a trap is laid
+## whenever it is not already lying; only a mending that would go off on a
+## body not yet hurt waits for the hurt.
+func _lay_wanted(rt: Dictionary) -> bool:
+	var effects := P.effects_of(rt.move)
+	if rt.prof.kind in BODY_WAITERS and effects.size() == 1 and P.has_effect(rt.move, &"heal"):
+		return user.health < USER_HEALTH * 0.7
+	return true
+
+
 func _self_wanted(rt: Dictionary, d: float) -> bool:
 	var move: Dictionary = rt.move
 	var hurt := user.health < USER_HEALTH * 0.7
@@ -435,6 +511,7 @@ func _use(i: int, d: float) -> void:
 	var rt: Dictionary = _moves[i]
 	var prof: Dictionary = rt.prof
 	m.uses += 1
+	rt.snapped = 1.0
 	match rt.trigger:
 		&"after_strike", &"on_hit":
 			rt.armed = true
@@ -444,6 +521,16 @@ func _use(i: int, d: float) -> void:
 			rt.placed = opp.global_position.x if prof.reach_kind in [P.Reach.TRAP, P.Reach.AREA] else NAN
 			return
 		&"charge":
+			var snap := P.snap_charge(_mastery_now())
+			if snap >= SNAP_USED and d <= MELEE_REACH + 0.6:
+				# Snapped out at once (ComposedHatsu._snap_charge): that much
+				# gather paid in one go, the carrier at lerp(0.6, 1, eased) of
+				# its potency, as _go sets it. Gathering in reach eats blows.
+				_spend(CHARGE_COST * CHARGE_TIME * snap * (P.mastery_factor(mastery, &"cost") if mastery >= 0.0 else 1.0))
+				rt.amount = 1.0
+				rt.snapped = lerpf(0.6, 1.0, 1.0 - pow(1.0 - snap, 2.0))
+				_set_off(i, d, false)
+				return
 			var rate := lerpf(0.6, 1.5, P.param_value(rt.move, P.KIND_TRIGGER, &"gather")) \
 				* lerpf(0.55, 1.0, clampf(float(rt.pots.carrier), 0.0, 1.0))
 			if mastery >= 0.0:
@@ -456,22 +543,86 @@ func _use(i: int, d: float) -> void:
 			rt.out = true
 			return
 		&"proximity":
-			_set_off(i, d, true)
-			return
+			if prof.kind == &"sentinel":
+				pass # Soaks its object at the tap and watches at once (sentinel.gd begin).
+			elif _lies_in_wait(rt):
+				_lay(i, d)
+				return
+			else:
+				_set_off(i, d, true) # A mine: it lies armed by nature.
+				return
 	_set_off(i, d, false)
 
 
+## Lays move `i` lying in wait (free: it pays when it goes off). A set trap
+## at the aim, which is the opponent: the ground under them, or as far toward
+## them as its reach allows (ComposedHatsu._set_point); round the user for a
+## shape anchored on the body and for the body-side carriers.
+func _lay(i: int, d: float) -> void:
+	var rt: Dictionary = _moves[i]
+	rt.set = true
+	rt.set_age = 0.0
+	if P.is_set_trap(rt.move):
+		rt.set_on_user = P.set_trap_on_user(rt.move)
+		rt.set_radius = P.set_trap_radius(rt.move)
+		rt.set_reach = P.set_trap_reach(rt.move)
+		rt.set_life = P.SET_TRAP_LIFE
+	else:
+		rt.set_on_user = true
+		rt.set_radius = BODY_WAIT_RADIUS
+		rt.set_reach = 0.0
+		rt.set_life = INF
+	var most := maxf(float(rt.set_reach) - 0.5, 1.0)
+	rt.set_point = user.global_position.x if rt.set_on_user else user.global_position.x + minf(d, most)
+
+
+## A laid move each tick: it follows the user if it lies round them, thins
+## away, comes undone out of reach, or goes off at the opponent stepping in
+## (ComposedHatsu._step_sets / BtCarrier.tick). Going off is the carrier's
+## own cast at them (its AP, windup and chance to land), but by itself: the
+## user's hands and blows are not held up by it.
+func _tick_set(i: int) -> void:
+	var rt: Dictionary = _moves[i]
+	rt.set_age += DT
+	if rt.set_on_user:
+		rt.set_point = user.global_position.x
+	if float(rt.set_age) >= float(rt.set_life):
+		rt.set = false
+		return
+	if not rt.set_on_user and float(rt.set_reach) > 0.0 and absf(user.global_position.x - float(rt.set_point)) > float(rt.set_reach) + 1.0:
+		rt.set = false
+		return
+	if rt.out or absf(opp.global_position.x - float(rt.set_point)) > float(rt.set_radius):
+		return
+	rt.set = false
+	if user.density() <= 0.0 or user.aura.reserve < float(rt.prof.cost) * 0.5:
+		return # The aura gave out: what lay in wait is gone.
+	_set_off(i, _distance(), false, false, false)
+
+
+## The mastery moves are performed at (as written: MASTERY_BASE).
+func _mastery_now() -> float:
+	return mastery if mastery >= 0.0 else P.MASTERY_BASE
+
+
 ## The carrier goes out: costs, then what it does over time is _tick_moves'.
-func _set_off(i: int, d: float, waiting: bool) -> void:
+## `from_input`: the user's own cast (its follow-through holds the next
+## blow, HatsuParts.cast_recovery), not a trigger or trap going off.
+## `busy`: the cast takes the user's hands for part of its windup.
+func _set_off(i: int, d: float, waiting: bool, from_input := true, busy := true) -> void:
 	var rt: Dictionary = _moves[i]
 	var prof: Dictionary = rt.prof
 	_spend(prof.cost)
+	rt.uses += 1
 	rt.out = true
 	rt.first = true
 	rt.dwell = 0.0
 	rt.left = prof.lasting
 	rt.charges = int(prof.charges)
-	_user_busy = maxf(_user_busy, prof.windup * 0.6)
+	if busy:
+		_user_busy = maxf(_user_busy, prof.windup * 0.6)
+	if from_input:
+		_recovery = maxf(_recovery, P.cast_recovery(_mastery_now()))
 	if waiting or prof.kind == &"mine":
 		rt.placed = clampf(opp.global_position.x - 0.8, user.global_position.x, INF) if prof.reach_kind != P.Reach.SELF else user.global_position.x
 		rt.left = maxf(prof.life, 0.5)
@@ -588,7 +739,9 @@ func _tick_moves() -> void:
 					rt.placed = NAN
 					rt.cooldown = prof.cooldown
 				else:
-					_set_off(i, d, false)
+					_set_off(i, d, false, false)
+		if rt.set:
+			_tick_set(i)
 		if not rt.out:
 			continue
 		rt.left -= DT
@@ -650,7 +803,7 @@ func _in_lasting_reach(rt: Dictionary, d: float) -> bool:
 			# on the dwell before, which only grows on contact: it never rammed.)
 			rt["ram"] = float(rt.get("ram", 0.0)) - 0.2
 			if d <= prof.radius and float(rt.ram) <= 0.0:
-				rt.ram = 1.4
+				rt.ram = float(prof.ram_every)
 				return true
 			return false
 	return d <= prof.max_range
@@ -679,7 +832,7 @@ func _on_user_blow_landed() -> void:
 				_end(i)
 		elif rt.armed and rt.trigger == &"after_strike":
 			rt.armed = false
-			_set_off(i, d, false)
+			_set_off(i, d, false, false)
 			if rt.prof.mode == &"blows":
 				rt.charges -= 1
 				_contact(i, opp, 1.0)
@@ -692,7 +845,7 @@ func _on_user_struck() -> void:
 		var rt: Dictionary = _moves[i]
 		if rt.armed and rt.trigger == &"on_hit":
 			rt.armed = false
-			_set_off(i, d, false)
+			_set_off(i, d, false, false)
 	# Tsumugi's Cocoon answers the user's blows, not hers: see _blow.
 
 
@@ -719,7 +872,9 @@ func _contact(i: int, target: SimBody, strength: float, dwell := 0.0, first := t
 	c.point = target.global_position + Vector3.UP
 	c.normal = Vector3.LEFT
 	c.direction = Vector3.RIGHT
-	c.strength = clampf(strength, 0.0, 1.0)
+	if target == opp:
+		strength *= _brace(rt)
+	c.strength = clampf(strength * float(rt.snapped), 0.0, 1.0)
 	c.dwell = dwell
 	c.first = first
 	c.move = rt.move
@@ -728,9 +883,14 @@ func _contact(i: int, target: SimBody, strength: float, dwell := 0.0, first := t
 	var opp_before := opp.health
 	if target == user and P.has_effect(rt.move, &"swap"):
 		_swap_with_mark(c, rt.pots)
+	var holds_before := _holds_left() if target == opp and knowledge > 0.0 else {}
 	HatsuEffects.apply(c, rt.pots)
 	if P.property_of(rt.move) != &"plain":
 		HatsuProperty.apply_contact(c, float(rt.pots.get(&"property", 1.0)))
+	if target == opp:
+		_recovery = 0.0 # Hit-confirm: a cast that reaches someone ends the follow-through.
+		if knowledge > 0.0:
+			_break_known_holds(holds_before)
 	# Mending on one's own blows lands on the user: HatsuEffects.apply sends
 	# it there itself (HatsuParts.mends_user), as in the game. A zone's
 	# mending reaches whoever stands in it, not its maker (the field never
@@ -744,6 +904,41 @@ func _contact(i: int, target: SimBody, strength: float, dwell := 0.0, first := t
 		_silk.cocoon_cd = 7.0
 		if _distance() < 3.5:
 			_silk_contact(1, 1.0)
+
+
+## Strength the user's move lands with on an opponent who has read it
+## (HatsuKnowledge.brace at edge `knowledge`, with the wear of repeated
+## use); 1 when they meet it blind.
+func _brace(rt: Dictionary) -> float:
+	if knowledge <= 0.0:
+		return 1.0
+	var wear := clampf(HatsuKnowledge.WEAR_PER_USE * maxi(0, int(rt.uses) - HatsuKnowledge.WEAR_FREE_USES), 0.0, HatsuKnowledge.WEAR_MAX)
+	return clampf(1.0 - HatsuKnowledge.MAX_BRACE * clampf(knowledge, 0.0, 1.0) - wear,
+		1.0 - HatsuKnowledge.MAX_BRACE - HatsuKnowledge.WEAR_MAX, 1.0)
+
+
+## Seconds left on each hold the user has on the opponent (KnowledgeWatch.HOLDS).
+func _holds_left() -> Dictionary:
+	var out := {}
+	var fx := NenEffects.of(opp)
+	for id: StringName in [&"bind", &"seal", &"stun"]:
+		if fx.has(id) and fx.active.has(id):
+			out[id] = float(fx.active[id].get("left", 0.0))
+	return out
+
+
+## A known hold or seal is thrown off sooner (KnowledgeWatch: its time
+## divided by HatsuKnowledge.break_speed): each one this contact laid or
+## renewed (its time went up) is cut so.
+func _break_known_holds(before: Dictionary) -> void:
+	var fx := NenEffects.of(opp)
+	var speed := 1.0 + HatsuKnowledge.BREAK_GAIN * clampf(knowledge, 0.0, 1.0)
+	for id: StringName in [&"bind", &"seal", &"stun"]:
+		if not (fx.has(id) and fx.active.has(id)) or fx.source_of(id) != user:
+			continue
+		var left := float(fx.active[id].get("left", 0.0))
+		if left > float(before.get(id, 0.0)) + 0.001:
+			fx.active[id]["left"] = left / speed
 
 
 ## An Exchange from the user's own body trades places with the body they
@@ -840,11 +1035,15 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 				"lasting": lerpf(3.0, 10.0, pv.call(&"duration")) * clampf(potency, 0.5, 1.4), "cost": 5.0 + 1.6 * r,
 				"drain": (1.2 + 0.45 * r) / clampf(potency, 0.5, 1.2), "cooldown": 1.5, "strength": 0.85, "life": 20.0}, true)
 		&"slab":
-			p.merge({"mode": &"instant", "max_range": 6.0, "windup": 0.8, "hit": 0.5, "cost": 8.0, "cooldown": 1.5, "radius": 1.0, "life": 8.0}, true)
+			p.merge({"mode": &"instant", "max_range": 6.0, "windup": 0.8, "hit": 0.5, "cost": SHAPER_COST, "cooldown": 1.5, "radius": 1.0, "life": 8.0}, true)
 		&"bulwark":
-			p.merge({"mode": &"instant", "max_range": 2.4, "windup": 0.5, "hit": 0.95, "cost": 10.0, "cooldown": 3.0, "radius": 2.4, "life": 6.0}, true)
+			# carriers/bulwark.gd: 3 / 4 / 5 panels by breadth, each 0.45 of a slab.
+			var breadth: float = pv.call(&"breadth")
+			var panels := 3 if breadth < 0.34 else (4 if breadth < 0.67 else 5)
+			p.merge({"mode": &"instant", "max_range": 2.4, "windup": 0.5, "hit": 0.95, "cost": SHAPER_COST * 0.45 * panels, "cooldown": 3.0, "radius": 2.4, "life": 6.0}, true)
 		&"pillar":
-			p.merge({"mode": &"instant", "max_range": 12.0, "windup": 0.55, "hit": 0.78, "cost": 9.0, "cooldown": 1.2, "radius": 1.0, "life": 20.0}, true)
+			# Raised up to ConjurationShaper.PILLAR_RANGE (9 m) off; the sim had 12.
+			p.merge({"mode": &"instant", "max_range": 9.0, "windup": 0.55, "hit": 0.78, "cost": SHAPER_COST * 1.25, "cooldown": 1.2, "radius": 1.0, "life": 20.0}, true)
 		&"tether":
 			p.merge({"mode": &"lasting", "windup": 0.16, "max_range": lerpf(6.0, 18.0, pv.call(&"reach")) * clampf(0.6 + 0.4 * potency, 0.5, 1.3),
 				"lasting": clampf(lerpf(2.5, 8.0, pv.call(&"strength")) * clampf(potency, 0.5, 1.4), 0.0, 1.6 + 1.0), "hit": 0.85, "dodge": 1.0,
@@ -859,8 +1058,15 @@ func _profile(move: Dictionary, potency: float) -> Dictionary:
 			p.merge({"mode": &"projectile", "windup": 0.6, "max_range": lerpf(6.0, 14.0, pv.call(&"reach")), "speed": 16.0,
 				"hit": 0.75, "cost": 6.0, "cooldown": 1.2, "falloff": false}, true)
 		&"sentinel":
-			p.merge({"mode": &"lasting", "windup": 0.6, "radius": lerpf(2.5, 5.0, pv.call(&"vigilance")), "max_range": 30.0,
-				"lasting": lerpf(8.0, 25.0, pv.call(&"duration")) * pc, "cost": 12.0, "drain": 1.0, "cooldown": 2.0, "strength": 0.8}, true)
+			# manipulation.gd's sentinel: it watches lerp(5, 11) m and rams
+			# every lerp(2.2, 0.9) s after a ~0.35 s lunge, for lerp(8, 24) s.
+			# No lump: the soaked object drains drain_base + drain_load × its
+			# share of the lift (a crate ~0.35). The sim had 2.5..5 m, a ram
+			# every 1.4 s, a 12 AP lump and 1 AP/s.
+			var vigilance: float = pv.call(&"vigilance")
+			p.merge({"mode": &"lasting", "windup": 0.6, "radius": lerpf(5.0, 11.0, vigilance), "max_range": 30.0,
+				"ram_every": lerpf(2.2, 0.9, vigilance) + 0.35,
+				"lasting": lerpf(8.0, 24.0, pv.call(&"duration")) * pc, "cost": 0.0, "drain": 1.5 + 3.5 * 0.35, "cooldown": 2.0, "strength": 0.8}, true)
 		&"puppet":
 			var will := potency * lerpf(0.6, 1.5, pv.call(&"force"))
 			p.merge({"mode": &"lasting", "windup": 0.32, "max_range": lerpf(6.0, 16.0, pv.call(&"reach")),

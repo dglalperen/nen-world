@@ -129,7 +129,7 @@ Every move of your own Hatsu has its own **mastery** (0–1), grown by using it 
 | potency (effect strength) | 0.82 → 1.15 |
 | steady (carrier holds, flight) | 0.80 → 1.12 |
 | duration | 0.80 → 1.20 |
-| cost (AP) | 1.25 → 0.78 |
+| cost (AP) | 1.25 → 0.72 |
 | form (charge, forming speed) | 0.75 → 1.30 |
 | tempo (a carrier's windup) | 0.80 → 1.35 |
 
@@ -331,6 +331,7 @@ godot --headless --path . -s scripts/hatsu/sim/duel_sim.gd -- --random=40 --seed
 | `--csv=<path>` | One row per design |
 | `--no-dr` | Diminishing returns off |
 | `--seed=N` | Fix the seed |
+| `--knowledge[=X]` | The opponent has read the design (brace X, default 1): how much a design leans on surprise |
 
 **Targets:**
 - every preset at power ≥ 0.85

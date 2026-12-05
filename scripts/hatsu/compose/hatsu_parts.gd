@@ -686,7 +686,10 @@ const MASTERY_ASPECTS := {
 	&"potency": Vector2(0.82, 1.15),
 	&"steady": Vector2(0.8, 1.12),
 	&"duration": Vector2(0.8, 1.2),
-	&"cost": Vector2(1.25, 0.78),
+	# Balance pass: 0.78 -> 0.72. With the sim playing today's rules a
+	# mastered move did 1.39x its written damage per AP (median 1.36), short
+	# of the ~1.5x mastery is meant to feel like; clumsy stays at 0.70x.
+	&"cost": Vector2(1.25, 0.72),
 	&"form": Vector2(0.75, 1.3),
 	# Casting in a fight (below): how quickly a carrier's own windup runs
 	# (HatsuCarrier.tempo; a beam's wind, a field's slam, the body's gather).

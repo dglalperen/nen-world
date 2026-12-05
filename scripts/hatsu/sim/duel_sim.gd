@@ -27,7 +27,10 @@ extends SceneTree
 ## opponent, default 2), --seed=N, --no-dr (diminishing returns off, as before
 ## round 3), --mastery=X (perform every move at mastery X), --only=<preset id>,
 ## --csv=<path> (one row per design), --experiments, --as=<type index>
-## (with --only: the preset also in that type's hands).
+## (with --only: the preset also in that type's hands), --knowledge[=X]
+## (the opponent has read every move to edge X, default 1: HatsuKnowledge's
+## brace and quicker breaks; compare with a blind run to see how much a
+## design leans on surprise).
 ## Takes a few minutes for the defaults.
 
 ## Loaded in _initialize, not preloaded: the duel reaches the opponent's
@@ -36,7 +39,7 @@ extends SceneTree
 var SimDuel: GDScript
 const P = preload("res://scripts/hatsu/compose/hatsu_parts.gd")
 
-var _opts := {"random": 40, "seeds": 2, "seed": 1, "no-dr": false, "mastery": -1.0, "only": "", "csv": "", "experiments": false, "as": -1}
+var _opts := {"random": 40, "seeds": 2, "seed": 1, "no-dr": false, "mastery": -1.0, "only": "", "csv": "", "experiments": false, "as": -1, "knowledge": 0.0}
 var _rows: Array[Dictionary] = []
 var _baseline := {}
 var _worst_lock := {"held": 0.0, "name": "", "longest": 0.0}
@@ -55,9 +58,10 @@ func _initialize() -> void:
 		root.remove_child(sfx)
 	NenEffects.mirroring = bool(_opts["no-dr"]) # Mirroring skips diminishing returns: the "before" rules.
 	var started := Time.get_ticks_msec()
-	print("Duel simulator: %d random designs per type, %d duels per opponent, DR %s, mastery %s" % [
+	print("Duel simulator: %d random designs per type, %d duels per opponent, DR %s, mastery %s, opponent %s" % [
 		_opts.random, _opts.seeds, "off" if _opts["no-dr"] else "on",
-		"as written" if float(_opts.mastery) < 0.0 else str(_opts.mastery)])
+		"as written" if float(_opts.mastery) < 0.0 else str(_opts.mastery),
+		"blind to the design" if float(_opts.knowledge) <= 0.0 else "has read the design (edge %.2f)" % float(_opts.knowledge)])
 	for type in NenType.COUNT:
 		_baseline[type] = await _evaluate(null, type, "fists", &"", false)
 	for preset in HatsuPresets.all():
@@ -113,6 +117,7 @@ func _evaluate(design: HatsuDesign, type: int, label: String, group: StringName,
 		for s in int(_opts.seeds):
 			var duel: RefCounted = SimDuel.new()
 			duel.mastery = float(_opts.mastery)
+			duel.knowledge = float(_opts.knowledge)
 			duel.setup(root, design, type, opponent, int(_opts.seed) * 1000 + s * 31 + SimDuel.OPPONENTS.find(opponent) * 7)
 			var r: Dictionary = duel.run()
 			_graveyard.append_array(duel.cleanup())
@@ -200,6 +205,13 @@ func _report() -> void:
 	print("")
 	print("Fists only (power by type): %s" % ", ".join(range(NenType.COUNT).map(
 		func(t: int) -> String: return "%s %.2f" % [NenType.CATEGORY_NAMES[t].substr(0, 5), _baseline[t].power])))
+	var presets := _rows.filter(func(r: Dictionary) -> bool: return r.group == &"preset")
+	if not presets.is_empty():
+		print("")
+		print("Presets by type             n   win   power  edge  d/AP  held  seal   sus")
+		for type in NenType.COUNT:
+			_line("  " + NenType.CATEGORY_NAMES[type], presets.filter(func(r: Dictionary) -> bool: return r.type == type))
+		_line("  all presets", presets)
 	var randoms := _rows.filter(func(r: Dictionary) -> bool: return r.group == &"random")
 	if randoms.is_empty():
 		return

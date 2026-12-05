@@ -157,7 +157,7 @@ Tapping again while a move is armed, set or burning stands it down.
 | Key | Move | How to use | What it does |
 |---|---|---|---|
 | 1 | **Bell Tower**: Rising Pillar, Lying in Wait | Tap to set it where you aim. It erupts under whoever comes close | Impact + Jolt, thrown upward |
-| 2 | **Step Stone**: Condensed Slab | Hold to show where it goes, release to make it: a step, shelf or wall | Repulsion on whoever it shoves as it forms |
+| 2 | **Step Stone**: Condensed Slab | Hold to show where it goes, release to make it: a step, shelf or wall | Repulsion + Light Impact on whoever it shoves as it forms |
 
 **Plan:** traps and terrain. Bait them over the bell, and use slabs as cover or to wall them in.
 

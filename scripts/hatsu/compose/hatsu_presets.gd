@@ -156,10 +156,14 @@ static func all() -> Array[Dictionary]:
 		{
 			"id": &"stone_bell", "name": "Stone Bell", "type": T.CONJURER,
 			"idea": "A pillar set like a trap: it waits under the ground and rises into whoever steps over it.",
-			"play": "Aim at the ground where they will come and tap Bell Tower to set it: a faint ring lies there, and the first to step over it gets a pillar bursting up under them that strikes and jolts. Stay within about 9 m of it. Hold Step Stone and let go to set a slab where you aim: a wall to hide behind or a step, and it shoves whoever it forms against.",
+			"play": "Aim at the ground where they will come and tap Bell Tower to set it: a faint ring lies there, and the first to step over it gets a pillar bursting up under them that strikes and jolts. Stay within about 9 m of it. Hold Step Stone and let go to set a slab where you aim: a wall to hide behind or a step, and it strikes and shoves whoever it forms against.",
 			"moves": [
 				P.make_move("Bell Tower", &"pillar", [&"impact", &"stun"], &"plain", &"proximity"),
-				P.make_move("Step Stone", &"slab", [&"knockback"]),
+				# Balance pass: the slab strikes as it shoves (Light Impact). Once
+				# the bell really waited (paying its AP when it rises, with its
+				# windup and its chance to miss, not a free sure hit) the slab's
+				# bare shove was 8 AP of nothing and the preset fell to 0.68.
+				P.make_move("Step Stone", &"slab", [&"knockback", {"id": &"impact", "level": 0}]),
 			],
 		},
 		# --- Manipulation -----------------------------------------------------------

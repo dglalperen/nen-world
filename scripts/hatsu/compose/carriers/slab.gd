@@ -12,6 +12,13 @@ extends EcCarrier
 
 ## Metres around a slab that count as touching it.
 const TOUCH_MARGIN := 0.14
+## AP a composed shape condenses for (ConjurationShaper.cost; make_cost adds
+## the form's share: a pillar ×1.25, a rampart ×0.45 a panel). Balance pass:
+## composed shapes paid the classic Condensed Slab's 12 (15 a pillar, 21.6 a
+## four-panel rampart) while the duel sim priced them 8 / 9 / 10, so they
+## played far dearer than balanced; now 8 / 10 / 14.4, as the sim
+## (sim_duel.gd SHAPER_COST) runs them. The classic slab keeps its 12.
+const DESIGNED_COST := 8.0
 
 var _shaper: ConjurationShaper
 var _held_frames := 0
@@ -40,6 +47,7 @@ func _ready() -> void:
 	_shaper.nen = nen
 	_shaper.designed = true
 	_shaper.deliver = _on_reached
+	_shaper.cost = DESIGNED_COST
 	_shaper.manifested.connect(refresh_visibility)
 	_shaper.property = property
 	_shaper.tint = aura_tint()
