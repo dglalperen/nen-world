@@ -29,6 +29,9 @@ extends Node
 ##
 ## LAYOUT is saved with the bindings: Settings migrates a file written for an
 ## older layout (LEGACY) to these defaults, keeping the player's own rebinds.
+## A new action on a key no default ever used needs no bump: Settings keeps
+## defaults for actions a saved file doesn't mention (the Hatsu range's F3,
+## [ / ] and Backspace were added that way). Changing an existing default does.
 
 ## Version of the default layout. Bump it (and keep the old tables in
 ## LEGACY) whenever a default binding changes.
@@ -66,6 +69,13 @@ const KEYS := {
 	"journal": [KEY_TAB],
 	"hints_toggle": [KEY_F1],
 	"nen_type_cycle": [KEY_F2],
+	# Free training's Hatsu range (HatsuRange): the panel, stepping designs
+	# without it, and clearing its numbers. New actions on keys no layout ever
+	# used, so no LAYOUT bump: a settings file without them simply gets these.
+	"hatsu_range": [KEY_F3],
+	"hatsu_range_prev": [KEY_BRACKETLEFT],
+	"hatsu_range_next": [KEY_BRACKETRIGHT],
+	"hatsu_range_reset": [KEY_BACKSPACE],
 }
 
 const MOUSE_BUTTONS := {

@@ -10,7 +10,9 @@ extends Control
 ## - first blow blocked: parry (raise the guard just before it lands);
 ## - first parry: counter (strike now);
 ## - first guard broken: what wears it, what to do instead;
-## - first strike of the player's that an opponent blocks: grab the turtle.
+## - first strike of the player's that an opponent blocks: grab the turtle;
+## - free training, by the dojo once the first fighting tip is seen: the
+##   Hatsu range (F3).
 ## The event tips (parry, counter, guard broken, blocked) wait for the moment
 ## that teaches them, from PlayerCombat's signals.
 ## Each shows once (remembered in user://combat_tips.cfg; an autotest run
@@ -21,6 +23,9 @@ const PATH := "user://combat_tips.cfg"
 const SHOW_TIME := 5.0
 const SIZE := 14
 const FIGHT_RANGE := 4.5
+## The dojo mat's centre and how near it the Hatsu range tip comes up.
+const DOJO := Vector3(13.0, 0.0, 10.0)
+const DOJO_RADIUS := 12.0
 
 var _player: Player
 var _seen := {}
@@ -177,6 +182,10 @@ func _candidates() -> Array:
 	if _airborne > 0.3 and _seen.has("fight"):
 		out.append(["air", "In the air", [[strike + " / " + kick, "air strike / stomp"], [Settings.hint(&"dodge"), "air dash (aura, once a jump)"]],
 			[&"dodge", &"attack", &"kick"]])
+	if nen and nen.progress.sandbox and _seen.has("fight") and nen.knows(NenProgress.Technique.HATSU) \
+			and _player.global_position.distance_to(DOJO) < DOJO_RADIUS:
+		out.append(["hatsu_range", "Hatsu range", [[Settings.hint(&"hatsu_range"), "try every preset on targets, with live numbers"],
+			[Settings.hint(&"hatsu_range_prev") + " " + Settings.hint(&"hatsu_range_next"), "step designs"]], [&"hatsu_range"]])
 	if _fight_nearby():
 		out.append(["fight", "Fighting", [[strike, "strike (string them)"], [heavy, "heavy (hold to charge)"],
 			[Settings.hint(&"lock_on"), "lock on"]], [&"lock_on", &"heavy_attack"]])

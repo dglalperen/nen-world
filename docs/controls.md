@@ -32,7 +32,8 @@ The design rule is that **your right hand stays on the mouse or the right stick*
 | Journal | Tab |
 | Pause / settings | Esc |
 | Toggle hints | F1 |
-| Cycle Nen type (debug) | F2 |
+| Cycle Nen type (free training) | F2 |
+| Hatsu test range (free training) | F3; then [ / ] next design, Backspace reset numbers |
 
 ## Controller
 

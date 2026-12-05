@@ -10,7 +10,9 @@ extends Label
 ## - a new player who hasn't moved, looked, jumped and sprinted yet: the basics;
 ## - something to fight within reach (a dummy, Tsumugi): strike, kick, heavy,
 ##   grab, guard, step, lock on, Ko, Ken, Gyo, Ryu;
-## - otherwise the Nen this user has learned (Ren, Zetsu, Ten, Gyo, En, Hatsu).
+## - otherwise the Nen this user has learned (Ren, Zetsu, Ten, Gyo, En, Hatsu),
+##   and in free training the Hatsu range ({hatsu_range}); while a range
+##   session is on, its own keys (step designs, reset the numbers) lead.
 ## The mouse-capture hint leads while the mouse is free. The row ends with the
 ## key that opens the full list ({hints_toggle}); the full list groups every
 ## control, learned ones only in an apprenticeship. On a pad, which has no
@@ -185,6 +187,11 @@ func _compact_items() -> Array:
 		if moves > 1:
 			items.append([_cast_hint(moves), "Hatsu moves"])
 		items.append([s.hint(&"hatsu"), "Hatsu (last move)" if moves > 1 else "Hatsu"])
+		if _nen and _nen.progress.sandbox:
+			if _range_on():
+				items.push_front([s.hint(&"hatsu_range_reset"), "reset numbers"])
+				items.push_front([s.hint(&"hatsu_range_prev") + " " + s.hint(&"hatsu_range_next"), "next design"])
+			items.append([s.hint(&"hatsu_range"), "Hatsu range"])
 	if items.is_empty() or (_nen and not _nen.progress.sandbox and not _nen.progress.awakened):
 		items.append([s.hint(&"journal"), "journal"])
 	return _with_toggle(items)
@@ -207,6 +214,12 @@ func _cast_hint(moves: int) -> String:
 			faces.append(s.hint(NenController.PAD_CAST_ACTIONS[i]))
 		return "%s+%s" % [s.hint(&"hatsu"), "/".join(faces)]
 	return s.hint(&"hatsu_select_1") if n == 1 else "%s–%s" % [s.hint(&"hatsu_select_1"), s.hint(&"hatsu_select_%d" % n)]
+
+
+## True while a Hatsu range session is on (HatsuRange, free training).
+func _range_on() -> bool:
+	var hatsu_range := get_tree().root.get_node_or_null(^"HatsuRange")
+	return hatsu_range != null and bool(hatsu_range.get(&"active"))
 
 
 func _with_toggle(items: Array) -> Array:
@@ -284,6 +297,8 @@ func _full_list() -> Array:
 		elif not pad:
 			hatsu.append(["%s–%s" % [s.hint(&"hatsu_select_4"), s.hint(&"hatsu_select_6")], "try other types"])
 		hatsu.append([s.hint(&"nen_type_cycle"), "change type (debug)"])
+		hatsu.append([s.hint(&"hatsu_range"), "Hatsu range: every preset on targets, live numbers"])
+		hatsu.append([s.hint(&"hatsu_range_prev") + " " + s.hint(&"hatsu_range_next"), "range: previous / next design"])
 		hatsu.append(["hold " + s.hint(&"ren"), "at the glass of water: learn your type"])
 	if not hatsu.is_empty():
 		groups.append(["HATSU", hatsu])

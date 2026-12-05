@@ -42,6 +42,9 @@ const CATALOG := [
 		["shu", "Shu (default: guard + Ten)"],
 		["ryu_bias_up", "Ryu toward offence (guard held)"], ["ryu_bias_down", "Ryu toward defence (guard held)"]]],
 	["Hatsu", [["hatsu", "Use Hatsu (the last move used)"], ["nen_type_cycle", "Change type (debug)"]]],
+	["Hatsu range (free training)", [["hatsu_range", "Open / close the Hatsu range"],
+		["hatsu_range_prev", "Range: previous design"], ["hatsu_range_next", "Range: next design"],
+		["hatsu_range_reset", "Range: reset the numbers"]]],
 	["System", [["interact", "Talk / interact / pick up"], ["journal", "Training journal"], ["menu", "Pause menu"],
 		["hints_toggle", "Full control list on / off"]]],
 ]
@@ -63,6 +66,10 @@ const BINDING_HELP := {
 	"hatsu_select_1": "Casts your Hatsu's first move directly: tap, or hold to charge or aim. With guard held it feints the move instead. With a classic technique it tries a type.",
 	"hatsu_select_2": "Casts your Hatsu's second move directly (on a controller: hold Hatsu, then kick).",
 	"hatsu_select_3": "Casts your Hatsu's third move directly (on a controller: hold Hatsu, then step).",
+	"hatsu_range": "Free training only. Every preset, a random design per type and your own Hatsu to try on targets east of the dojo, with live numbers. Nothing tried there is kept.",
+	"hatsu_range_prev": "Steps to the previous design without opening the range (a controller uses LB / RB in the range's panel).",
+	"hatsu_range_next": "Steps to the next design without opening the range (a controller uses LB / RB in the range's panel).",
+	"hatsu_range_reset": "Clears the range's numbers: casts, hits, damage and AP.",
 }
 
 const PAGES := ["Layout", "Controls", "Camera", "Audio", "Display", "Interface", "Multiplayer"]

@@ -977,6 +977,8 @@ func _spawn_progress_ui() -> void:
 	# What the player reads of a target (agent B's TargetRead), present for
 	# any fight, not only once a sparring partner has spawned.
 	TargetRead.ensure(get_tree())
+	# Free training's Hatsu range (F3); it refuses itself outside the sandbox.
+	HatsuRange.ensure(get_tree())
 
 
 # --- Training: what gameplay teaches --------------------------------------------

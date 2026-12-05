@@ -25,7 +25,7 @@ const NAMES := {
 	"dodge": "Step/Sprint", "jump": "Jump", "walk": "Walk", "sprint": "Sprint", "lock_on": "Lock on",
 	"interact": "Interact", "ren": "Ren", "zetsu": "Zetsu", "ten_toggle": "Ten", "gyo": "Gyo", "en": "En",
 	"ko": "Ko", "hatsu": "Hatsu", "ken": "Ken", "in": "In", "shu": "Shu", "throw": "Throw",
-	"journal": "Journal", "menu": "Menu", "hints_toggle": "Hints", "nen_type_cycle": "Type",
+	"journal": "Journal", "menu": "Menu", "hints_toggle": "Hints", "nen_type_cycle": "Type", "hatsu_range": "Range",
 	"move_forward": "Move", "move_back": "Move", "move_left": "Move", "move_right": "Move",
 	"look_up": "Look", "look_down": "Look", "look_left": "Look", "look_right": "Look",
 	"ryu_bias_up": "Ryu", "ryu_bias_down": "Ryu",
@@ -39,7 +39,7 @@ const HELD := ["ren", "en", "ko"]
 const FIGHT := ["attack", "heavy_attack", "kick", "grab", "guard", "lock_on", "throw", "dodge"]
 const NEN := ["ren", "zetsu", "ten_toggle", "gyo", "en", "ko", "hatsu", "ken", "in", "shu",
 	"hatsu_select_1", "hatsu_select_2", "hatsu_select_3", "hatsu_select_4", "hatsu_select_5", "hatsu_select_6",
-	"nen_type_cycle", "ryu_bias_up", "ryu_bias_down"]
+	"nen_type_cycle", "hatsu_range", "ryu_bias_up", "ryu_bias_down"]
 const MOVE := ["move_forward", "move_back", "move_left", "move_right", "jump", "walk", "sprint"]
 const COLOR_FIGHT := Color(1.0, 0.80, 0.64)
 const COLOR_NEN := Color(0.68, 0.84, 1.0)
@@ -48,7 +48,7 @@ const COLOR_MOVE := Color(0.70, 0.92, 0.80)
 ## The keyboard's left half: rows of [physical key, width in units, label];
 ## a null key is a gap.
 const KEY_ROWS := [
-	[[KEY_ESCAPE, 1.0, "Esc"], [null, 0.6, ""], [KEY_F1, 1.0, "F1"], [KEY_F2, 1.0, "F2"]],
+	[[KEY_ESCAPE, 1.0, "Esc"], [null, 0.6, ""], [KEY_F1, 1.0, "F1"], [KEY_F2, 1.0, "F2"], [KEY_F3, 1.0, "F3"]],
 	[[null, 0.6, ""], [KEY_1, 1.0, "1"], [KEY_2, 1.0, "2"], [KEY_3, 1.0, "3"], [KEY_4, 1.0, "4"], [KEY_5, 1.0, "5"], [KEY_6, 1.0, "6"]],
 	[[KEY_TAB, 1.5, "Tab"], [KEY_Q, 1.0, "Q"], [KEY_W, 1.0, "W"], [KEY_E, 1.0, "E"], [KEY_R, 1.0, "R"], [KEY_T, 1.0, "T"]],
 	[[KEY_CAPSLOCK, 1.8, "Caps"], [KEY_A, 1.0, "A"], [KEY_S, 1.0, "S"], [KEY_D, 1.0, "D"], [KEY_F, 1.0, "F"], [KEY_G, 1.0, "G"]],

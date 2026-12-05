@@ -64,6 +64,7 @@ The aim is the most faithful Nen system we can build. Aura is a finite resource 
 - **Conditions and vows:** limits make a Hatsu stronger, and breaking a vow is punished.
 - **A brush-and-ink builder** with presets and a place to try a draft. The first design is sealed with a calligraphy scroll.
 - **Per-move mastery,** and a headless duel simulator for balance.
+- **A Hatsu test range** in free training (F3): wear any preset at any mastery and test it on a strafing target, a guard post, a wall, props or Tsumugi, with live numbers.
 
 **Story and world** ([docs/story-and-world.md](docs/story-and-world.md))
 - **An apprenticeship with the mentor Oboro:**

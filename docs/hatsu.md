@@ -228,6 +228,54 @@ Open it from the journal's Hatsu page (Tab), or in the story through Oboro's Hat
 | Manipulation | Hollow Crown, Kite Warden, Handshake, Oathkeeper |
 | Specialization | Changeling Step, Debt Collector, Sleepwalker |
 
+## The Hatsu test range (free training)
+
+A place to try every Hatsu quickly and see the numbers (`scripts/hatsu/range/`, `tests/test_hatsu_range.gd`).
+
+**Keys**
+
+| Key | Action |
+|---|---|
+| **F3** | Open the range panel (pauses the game) |
+| Arrows / d-pad | Move through the panel |
+| Enter / click / A | Wear the selected design |
+| ← / → | Change the mastery stop |
+| LB / RB (panel open) | Step designs on a pad |
+| **[ / ]** | Previous / next design, without the panel |
+| **Backspace** | Reset the numbers |
+
+**When it's available:** in free training only, once your nodes are open. It's offline only, and not while the builder is open.
+
+**The panel**
+- **Designs:** your own Hatsu, every preset grouped by type, and a random design per type.
+- **Switches:**
+  - *Keep my type*: by default your type follows the design.
+  - *Mastery*: yours, novice, steady, as written, skilled or mastered.
+  - *Endless aura*: on by default.
+- **Buttons:** *Go to the range*, *Call Tsumugi*, *Reset stats*, *Leave range*.
+
+**What changes and what's restored:** a design is worn like a Try-it, so your saved design, type and mastery are never written. They're all restored, along with your position, when you leave the range, open the journal or leave free training. A vow that would cost you the ability can't wipe your saved design while you're testing.
+
+**The range** is on open ground east of the dojo. Its targets exist only while you're testing:
+
+| Target | For |
+|---|---|
+| Training dummy | Plain hits, damage, effects |
+| Strafer (a sled on a track) | Aim, leading, seekers, beams. Bind stops it, stun halts it, slow drags it, compel steers it, knockback is measured |
+| Guard post | Keeps a Ryu guard up and turns to you. Blows from the front are blocked and wear it until it breaks; blows from behind or below land |
+| Plank wall | Shots, mines, anchors, anything that sticks |
+| Loose props (crates, staves, stones) | Puppet line, sentinel, tether, knockback on objects |
+| Tsumugi (on call) | A real bout against someone who fights back and learns |
+
+**The readout** (right edge) shows:
+- the Hatsu's colour, its name, your type, its fit and your mastery
+- the **last cast:** its trigger, the AP it cost (lump, gather and upkeep), its time to contact, and whether it was hidden or seen
+- the **last contact:**
+  - damage
+  - each effect with its level, and a live bar for how long it really held
+  - knockback distance
+- the **session:** casts, hits, damage per AP, the hidden/seen count, and the last six casts
+
 ## Balance: the duel simulator
 
 ```sh

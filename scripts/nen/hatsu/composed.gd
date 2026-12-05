@@ -165,6 +165,10 @@ var feints := 0
 ## 0..1 how hidden by In the last cast was (the HUD's "hidden" mark), and
 ## seconds since it went off.
 var last_cast_hidden := 0.0
+## Free training's Hatsu range (HatsuRange): every move is performed at this
+## mastery instead of the user's own (-1: off). Never saved; the range sets it
+## after it hands out a design and clears it when the session ends.
+var mastery_override := -1.0
 var since_cast := INF
 var _aim := Callable(self, "_aim_from")
 var _aim_installed := false
@@ -480,6 +484,8 @@ func _cloak_for(index: int) -> float:
 func mastery_of(index: int) -> float:
 	if index < 0 or index >= move_count():
 		return HatsuParts.MASTERY_BASE
+	if mastery_override >= 0.0:
+		return mastery_override
 	var progress: Variant = nen.get(&"progress") if nen else null
 	if progress is NenProgress:
 		return (progress as NenProgress).move_mastery(moves()[index])
@@ -802,7 +808,11 @@ func _release() -> void:
 		var released := _input_move
 		_input_move = -1
 		if c:
-			_metered(released, c.release)
+			# A tapped shot pays its snap here, after move_fired: add it to the
+			# price so the bar (and the Hatsu range) show what the cast really took.
+			var paid := _metered(released, c.release)
+			if paid > 0.0 and released < last_cost.size():
+				last_cost[released] = maxf(last_cost[released], 0.0) + paid
 	if _charging:
 		if _charge < MIN_CHARGE:
 			_fizzle()
