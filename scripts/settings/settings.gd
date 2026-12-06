@@ -799,6 +799,7 @@ func event_label(event: InputEvent) -> String:
 			JOY_BUTTON_DPAD_LEFT: return "D-pad ←"
 			JOY_BUTTON_DPAD_RIGHT: return "D-pad →"
 			JOY_BUTTON_TOUCHPAD: return "Touchpad"
+			JOY_BUTTON_MISC1: return "Share"
 		return "Button %d" % index
 	if event is InputEventJoypadMotion:
 		var motion := event as InputEventJoypadMotion

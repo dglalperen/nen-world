@@ -30,6 +30,7 @@ The design rule is that **your right hand stays on the mouse or the right stick*
 | **Hatsu** (the last move used) | V |
 | Throw (held object) | K |
 | Journal | Tab |
+| Slip case, on the island (tap: pocket the loose slip closest to dissolving · hold: open the case) | I |
 | Pause / settings | Esc |
 | Toggle hints | F1 |
 | Cycle Nen type (free training) | F2 |
@@ -56,6 +57,7 @@ The design rule is that **your right hand stays on the mouse or the right stick*
 | **Ten** | L3 |
 | Lock on | R3 |
 | Journal | View |
+| Slip case, on the island | Share / touchpad |
 | Pause | Menu |
 
 Button glyphs (Xbox, PlayStation, Nintendo) can be chosen in Settings.

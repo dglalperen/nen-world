@@ -25,7 +25,7 @@ const NAMES := {
 	"dodge": "Step/Sprint", "jump": "Jump", "walk": "Walk", "sprint": "Sprint", "lock_on": "Lock on",
 	"interact": "Interact", "ren": "Ren", "zetsu": "Zetsu", "ten_toggle": "Ten", "gyo": "Gyo", "en": "En",
 	"ko": "Ko", "hatsu": "Hatsu", "ken": "Ken", "in": "In", "shu": "Shu", "throw": "Throw",
-	"journal": "Journal", "menu": "Menu", "hints_toggle": "Hints", "nen_type_cycle": "Type", "hatsu_range": "Range",
+	"journal": "Journal", "island_case": "Case", "menu": "Menu", "hints_toggle": "Hints", "nen_type_cycle": "Type", "hatsu_range": "Range",
 	"move_forward": "Move", "move_back": "Move", "move_left": "Move", "move_right": "Move",
 	"look_up": "Look", "look_down": "Look", "look_left": "Look", "look_right": "Look",
 	"ryu_bias_up": "Ryu", "ryu_bias_down": "Ryu",

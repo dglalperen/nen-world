@@ -192,9 +192,17 @@ func _compact_items() -> Array:
 				items.push_front([s.hint(&"hatsu_range_reset"), "reset numbers"])
 				items.push_front([s.hint(&"hatsu_range_prev") + " " + s.hint(&"hatsu_range_next"), "next design"])
 			items.append([s.hint(&"hatsu_range"), "Hatsu range"])
+	if _on_island():
+		items.append([s.hint(&"island_case"), "slip case (tap: pocket)"])
 	if items.is_empty() or (_nen and not _nen.progress.sandbox and not _nen.progress.awakened):
 		items.append([s.hint(&"journal"), "journal"])
 	return _with_toggle(items)
+
+
+## On Fudajima the slip case key matters; elsewhere it does nothing.
+func _on_island() -> bool:
+	var island := get_node_or_null(^"/root/Island")
+	return island != null and bool(island.get(&"active"))
 
 
 ## Moves of the selected composed Hatsu (0 for a classic technique).
@@ -305,6 +313,8 @@ func _full_list() -> Array:
 	var system: Array = [[s.hint(&"interact"), "talk / interact / pick up"], [s.hint(&"menu"), "menu (all controls)"]]
 	if not sandbox:
 		system.append([s.hint(&"journal"), "journal"])
+	if _on_island():
+		system.append([s.hint(&"island_case"), "slip case: tap pockets the oldest loose slip, hold opens"])
 	var toggle := s.hint_for(&"hints_toggle", s.active_device)
 	if not toggle.is_empty():
 		system.append([toggle, "fewer hints"])

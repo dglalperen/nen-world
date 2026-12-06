@@ -1,0 +1,155 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/island/world/island_world.gd" id="1_world"]
+[ext_resource type="PackedScene" path="res://scenes/player/player.tscn" id="2_player"]
+[ext_resource type="Script" path="res://scripts/ui/aura_hud.gd" id="3_hud"]
+[ext_resource type="Script" path="res://scripts/ui/technique_hud.gd" id="4_techniques"]
+[ext_resource type="Script" path="res://scripts/nen/gyo_vision.gd" id="5_gyo"]
+[ext_resource type="Script" path="res://scripts/ui/type_hud.gd" id="7_type_hud"]
+[ext_resource type="Script" path="res://scripts/ui/control_hints.gd" id="9_hints"]
+[ext_resource type="Script" path="res://scripts/island/world/island_ground.gd" id="10_ground"]
+[ext_resource type="Script" path="res://scripts/island/world/island_vegetation.gd" id="11_vegetation"]
+[ext_resource type="Shader" path="res://shaders/sky_panorama.gdshader" id="12_sky"]
+[ext_resource type="Texture2D" path="res://assets/hdri/kloofendal_38d_partly_cloudy_puresky_4k.hdr" id="13_hdri"]
+[ext_resource type="Script" path="res://scripts/island/world/island_sea.gd" id="14_sea"]
+[ext_resource type="Script" path="res://scripts/island/world/island_town.gd" id="15_town"]
+[ext_resource type="Script" path="res://scripts/island/world/island_landmarks.gd" id="16_landmarks"]
+[ext_resource type="Script" path="res://scripts/island/world/island_ferry.gd" id="17_ferry"]
+[ext_resource type="Script" path="res://scripts/island/world/island_sites.gd" id="18_sites"]
+[ext_resource type="Script" path="res://scripts/island/world/island_systems.gd" id="19_systems"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_sky"]
+shader = ExtResource("12_sky")
+shader_parameter/panorama = ExtResource("13_hdri")
+shader_parameter/source_sun_u = 0.6
+shader_parameter/source_sun_elevation = 38.0
+shader_parameter/exposure = 1.0
+shader_parameter/warm_tint = Color(1, 0.86, 0.68, 1)
+shader_parameter/warm_amount = 0.35
+shader_parameter/haze_color = Color(0.62, 0.67, 0.75, 1)
+shader_parameter/haze_height = 0.1
+shader_parameter/haze_amount = 0.55
+shader_parameter/ground_color = Color(0.09, 0.13, 0.15, 1)
+shader_parameter/radiance_clamp = 6.0
+
+[sub_resource type="Sky" id="Sky_main"]
+sky_material = SubResource("ShaderMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_main"]
+background_mode = 2
+sky = SubResource("Sky_main")
+ambient_light_source = 3
+ambient_light_energy = 1.0
+reflected_light_source = 2
+tonemap_mode = 4
+tonemap_exposure = 1.0
+ssao_enabled = true
+ssao_radius = 1.2
+glow_enabled = true
+glow_intensity = 0.6
+glow_bloom = 0.04
+glow_blend_mode = 1
+glow_hdr_threshold = 1.2
+fog_enabled = true
+fog_light_color = Color(0.62, 0.67, 0.75, 1)
+fog_sun_scatter = 0.1
+fog_density = 0.0012
+fog_aerial_perspective = 0.6
+fog_sky_affect = 0.0
+
+[node name="Island" type="Node3D"]
+script = ExtResource("1_world")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_main")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.5, 0.433013, -0.75, 0, 0.866025, 0.5, 0.866025, -0.25, 0.433013, 0, 10, 0)
+light_color = Color(1, 0.86, 0.7, 1)
+light_energy = 2.6
+shadow_enabled = true
+directional_shadow_split_1 = 0.06
+directional_shadow_split_2 = 0.18
+directional_shadow_split_3 = 0.45
+directional_shadow_blend_splits = true
+directional_shadow_max_distance = 140.0
+
+[node name="Ground" type="Node3D" parent="."]
+script = ExtResource("10_ground")
+
+[node name="Sea" type="Node3D" parent="."]
+script = ExtResource("14_sea")
+
+[node name="Vegetation" type="Node3D" parent="."]
+script = ExtResource("11_vegetation")
+
+[node name="Town" type="Node3D" parent="."]
+script = ExtResource("15_town")
+
+[node name="Landmarks" type="Node3D" parent="."]
+script = ExtResource("16_landmarks")
+
+[node name="Ferry" type="Node3D" parent="."]
+script = ExtResource("17_ferry")
+
+[node name="Sites" type="Node3D" parent="."]
+script = ExtResource("18_sites")
+
+[node name="Player" parent="." instance=ExtResource("2_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.85, 151)
+
+[node name="GyoVision" type="CanvasLayer" parent="."]
+layer = 0
+script = ExtResource("5_gyo")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="Controls" type="Label" parent="HUD"]
+offset_left = 16.0
+offset_top = 12.0
+offset_right = 1500.0
+offset_bottom = 84.0
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.6)
+theme_override_constants/shadow_offset_x = 1
+theme_override_constants/shadow_offset_y = 1
+script = ExtResource("9_hints")
+
+[node name="Panels" type="Control" parent="HUD"]
+layout_mode = 3
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 18.0
+offset_top = -168.0
+offset_right = 1134.0
+offset_bottom = -18.0
+grow_vertical = 0
+pivot_offset = Vector2(0, 150)
+scale = Vector2(1.3, 1.3)
+mouse_filter = 2
+
+[node name="AuraHud" type="Control" parent="HUD/Panels"]
+layout_mode = 3
+anchors_preset = 0
+offset_right = 430.0
+offset_bottom = 150.0
+script = ExtResource("3_hud")
+
+[node name="TechniqueHud" type="Control" parent="HUD/Panels"]
+layout_mode = 3
+anchors_preset = 0
+offset_left = 446.0
+offset_right = 818.0
+offset_bottom = 150.0
+script = ExtResource("4_techniques")
+
+[node name="TypeHud" type="Control" parent="HUD/Panels"]
+layout_mode = 3
+anchors_preset = 0
+offset_left = 830.0
+offset_right = 1116.0
+offset_bottom = 150.0
+script = ExtResource("7_type_hud")
+
+[node name="World" type="Node3D" parent="."]
+script = ExtResource("19_systems")

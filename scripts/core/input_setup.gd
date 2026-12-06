@@ -15,6 +15,8 @@ extends Node
 ## heavy, LB Ko, LT guard, RT Ren; d-pad up Gyo, down En, left Hatsu, right
 ## interact (held: Zetsu); L3 Ten, R3 lock on, View journal, Menu pause.
 ##
+## On the Isle of Slips: I (pad Share / touchpad) is the slip case.
+##
 ## Some inputs share a button on purpose and are told apart by context:
 ## - `dodge` is the step on a tap and sprint on a hold. `sprint` has no
 ##   default of its own: PlayerMoves presses it while the step key is held
@@ -76,6 +78,10 @@ const KEYS := {
 	"hatsu_range_prev": [KEY_BRACKETLEFT],
 	"hatsu_range_next": [KEY_BRACKETRIGHT],
 	"hatsu_range_reset": [KEY_BACKSPACE],
+	# The Isle of Slips' slip case (IslandHud): tap pockets the loose slip
+	# nearest to dissolving, hold opens the case. I was never a default in any
+	# layout, so no LAYOUT bump.
+	"island_case": [KEY_I],
 }
 
 const MOUSE_BUTTONS := {
@@ -118,6 +124,9 @@ const JOY_BUTTONS := {
 	"lock_on": [JOY_BUTTON_RIGHT_STICK],
 	"journal": [JOY_BUTTON_BACK],
 	"menu": [JOY_BUTTON_START],
+	# The slip case: every other button is taken, so the extra one modern pads
+	# have (Share / Capture = MISC1, the PlayStation touchpad).
+	"island_case": [JOY_BUTTON_MISC1, JOY_BUTTON_TOUCHPAD],
 }
 
 ## Older default layouts, by version, in the same four tables. Only used to

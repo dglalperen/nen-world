@@ -42,6 +42,7 @@ func _ready() -> void:
 	var dressing := CompoundDressing.new()
 	dressing.name = "Dressing"
 	add_child(dressing)
+	add_child(ValleyPier.new())  # The ferry to Fudajima, at the valley's east edge (scripts/island/world/).
 
 
 func _build_stairs(start: Vector3, steps: int, rise: float, run: float, width: float) -> void:

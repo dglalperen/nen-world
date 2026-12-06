@@ -84,6 +84,12 @@ The aim is the most faithful Nen system we can build. Aura is a finite resource 
 - **Sound:** all audio is procedural or processed CC0 recordings, with a sparse music director.
 - **Interface:** a character creator, a journal, and a settings menu with full rebinding. The UI is sized for Retina screens.
 
+**Fudajima, the Isle of Slips** ([docs/island.md](docs/island.md))
+- **An island apart**, reached by ferry: a town, a dark forest, a marsh and cliffs, and 20 register slips hidden across them. The first visitor to pocket the whole register wins the island.
+- **Finding slips is Nen:** Gyo shows slips hidden with In, En finds buried ones, a Ko blow breaks seals, trials test Ren, Ryu, Shu and Hatsu, and conjured aura beasts carry the rest. Eight one-use workings travel, track, read and steal.
+- **Real stakes:** loose slips dissolve unless pocketed, yielding loses them, and dying bars you from that island for good.
+- **Three AI rival hunters** race you with their own temperaments, techniques and Hatsu.
+
 **Multiplayer** ([docs/multiplayer.md](docs/multiplayer.md))
 - **LAN or direct-address play** in a shared valley, up to 4 players by default (ENet, LAN discovery, reconnects).
 - **Sparring between players:**
@@ -135,7 +141,7 @@ Two layouts: keyboard + mouse, or a controller. Every combat and Nen input sits 
 ```
 nen-world/
 ├── project.godot          engine config, autoloads, Jolt physics
-├── scenes/                main scene (sandbox.tscn) and the player scene; most nodes are built in code
+├── scenes/                main scene (sandbox.tscn), the island (island.tscn) and the player scene; most nodes are built in code
 ├── scripts/
 │   ├── core/              input layout, generation cache, shader warm-up
 │   ├── nen/               AuraState, AuraFlow, NenController, aura visuals, Gyo/En/In/Ken/Shu, classic Hatsu
@@ -144,6 +150,7 @@ nen-world/
 │   ├── player/  camera/  character/   controller, procedural pose, foot IK, camera, appearance and creator
 │   ├── opponent/  wanderers/          Tsumugi's AI and Hatsu, the wandering Nen users
 │   ├── story/             StoryDirector, lessons, trials, the mentor, graduation
+│   ├── island/            Fudajima: rules, slips and cases, the Island autoload, world/, slips/, ui/, rivals/
 │   ├── progression/       NenProgress and the Progress autoload
 │   ├── world/             terrain, vegetation, architecture, time, weather, water, training spots, secrets
 │   ├── net/               multiplayer (Net autoload, snapshots, PvP, Hatsu sync, shared world)
@@ -168,6 +175,7 @@ nen-world/
 | [docs/hatsu.md](docs/hatsu.md) | Classic techniques, composed Hatsu parts, capacity, vows, mastery, colours, the builder, the test range, the duel sim |
 | [docs/hatsu-catalog.md](docs/hatsu-catalog.md) | **Every Hatsu in the game:** all 19 presets move by move (how to cast, what it does, the plan), Tsumugi's and Oboro's Hatsu, wanderers |
 | [docs/story-and-world.md](docs/story-and-world.md) | The apprenticeship and trials, characters, the valley, time and weather, training spots, audio |
+| [docs/island.md](docs/island.md) | Fudajima, the Isle of Slips: rules, the island, slip sources, beasts, workings, the case, AI rivals, the catalog |
 | [docs/multiplayer.md](docs/multiplayer.md) | Sessions, the protocol, snapshots, PvP, Hatsu sync, the shared world |
 | [docs/controls.md](docs/controls.md) | The full input layout for both devices, the combinations, rebinding |
 | [docs/development.md](docs/development.md) | Workflow, tests and playtest suites, the duel sim, launch flags, adding content, asset pipeline |

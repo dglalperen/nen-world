@@ -4,13 +4,14 @@ extends RefCounted
 ## player (`lock_on`); picks whoever is closest to where the camera looks,
 ## and lets go on its own when the target leaves (too far, freed, hidden).
 ## Anyone who can be fought is a candidate: training dummies, the sparring
-## partner, wandering Nen users and other players' avatars.
+## partner, wandering Nen users and other players' avatars, and on the Isle
+## of Slips its conjured beasts (SlipBeast).
 ##
 ## The camera (CameraRig) frames the player and the target together; strikes
 ## turn to and aim at it (PlayerCombat); the body faces it while standing,
 ## guarding or striking, and looks at it while running.
 
-const GROUPS := [&"training_dummy", &"sparring_partner", &"wanderer", &"remote_player"]
+const GROUPS := [&"training_dummy", &"sparring_partner", &"wanderer", &"remote_player", &"slip_beast"]
 ## Pick within this range (m) and this far off the camera's line (deg).
 const PICK_RANGE := 14.0
 const PICK_ANGLE := 75.0

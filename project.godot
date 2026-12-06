@@ -16,6 +16,7 @@ SettingsMenu="*res://scripts/settings/settings_menu.gd"
 Sfx="*res://scripts/audio/sfx.gd"
 Progress="*res://scripts/progression/progress_store.gd"
 Net="*res://scripts/net/net.gd"
+Island="*res://scripts/island/island_session.gd"
 
 [display]
 

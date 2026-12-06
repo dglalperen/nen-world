@@ -3,7 +3,8 @@ extends CanvasLayer
 ## The title over the live valley: the world keeps moving behind a soft blur
 ## (the pause menu's backdrop), the camera drifting slowly over the compound.
 ## Begin apprenticeship / Continue (with a story save) / Free training
-## (everything unlocked) / Appearance / Settings / Quit. Styled like the pause
+## (everything unlocked) / Fudajima (the Isle of Slips, free play) /
+## Appearance / Settings / Quit. Styled like the pause
 ## menu. The first Begin opens the character creator (CreatorUI) first.
 
 const COLOR_TEXT := Color(0.94, 0.96, 1.0)
@@ -40,6 +41,11 @@ func _ready() -> void:
 	_hold_world()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_buttons[0].grab_focus.call_deferred()
+	# Back from Fudajima by ferry: no title, straight into free training (the
+	# ValleyPier stands the player on its landing stage).
+	var island := get_node_or_null(^"/root/Island")
+	if island and bool(island.get(&"arriving_from_island")):
+		_choose.call_deferred("island_return")
 
 
 func _hold_world() -> void:
@@ -122,6 +128,16 @@ func _choose(action: String) -> void:
 			_player.teleport(Vector3.ZERO, PI)
 			_player.camera_rig.set_view(0.0, deg_to_rad(-15))
 			director.start_free_training()
+		"island_return":
+			director.start_free_training()
+		"island":
+			# Fudajima is free play: the crossing starts from free training.
+			director.start_free_training()
+			# Bound to the Island autoload, not to this screen: the title frees
+			# itself (0.4 s) before the fade ends (0.9 s), and a callable on a
+			# freed object is silently invalid, which left the screen black.
+			IslandFade.fade_out(get_tree().current_scene,
+				Callable(get_node(^"/root/Island"), &"go_to_island"))
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
@@ -230,6 +246,7 @@ func _build() -> void:
 	if director.has_saved_story():
 		_button("Continue", "continue", column)
 	_button("Free training  ·  everything unlocked", "free", column)
+	_button("Fudajima  ·  the Isle of Slips", "island", column)
 	_button("Play together  ·  LAN or internet", "together", column)
 	_button("Appearance", "appearance", column)
 	column.add_child(_spacer(12))

@@ -45,7 +45,7 @@ const CATALOG := [
 	["Hatsu range (free training)", [["hatsu_range", "Open / close the Hatsu range"],
 		["hatsu_range_prev", "Range: previous design"], ["hatsu_range_next", "Range: next design"],
 		["hatsu_range_reset", "Range: reset the numbers"]]],
-	["System", [["interact", "Talk / interact / pick up"], ["journal", "Training journal"], ["menu", "Pause menu"],
+	["System", [["interact", "Talk / interact / pick up"], ["journal", "Training journal"], ["island_case", "Slip case (on the island)"], ["menu", "Pause menu"],
 		["hints_toggle", "Full control list on / off"]]],
 ]
 ## Help-strip lines for bindings whose input is shared or combined.

@@ -8,6 +8,7 @@ The start screen (`StartScreen`) shows the title over the live valley. It offers
 |---|---|
 | **Apprenticeship** | The story: an unawakened newcomer meets Nen. Techniques open one by one through Oboro's lessons and trials. Saved per beat, so *Continue* picks up where you were. Single-player |
 | **Free training** | Sandbox: every technique unlocked at seasoned base stats, Tsumugi and the wanderers about, the Hatsu builder free to rewrite. Multiplayer starts from here |
+| **Fudajima** | The Isle of Slips: free training that crosses straight to the island, where you race three AI hunters for the register. Also reached by the ferry at the valley's landing stage, east of the dojo. See [island.md](island.md) |
 | **Character** | The character creator (`CreatorUi`): a turntable with categories for name, body, head and hair, outfit and colours. Saved to `user://appearance.cfg` |
 
 ## The apprenticeship

@@ -8,7 +8,7 @@ An original 3D action game in Godot 4.7.2 (GDScript, Jolt physics, Forward+ on M
 - **Nen realism first.** Mechanics follow the logic of the system: Ten/Zetsu/Ren/Hatsu, Gyo/In/En/Shu/Ko/Ken/Ryu, the six types and their distance penalties, vows and limits strengthening a Hatsu, AP as a finite pool with fatigue. When unsure, pick the behaviour a Nen user in the story would recognise.
 - **Visual quality ships with every mechanic.** A feature is not done until it looks and sounds right: animation, aura response, particles, sound, HUD feedback. The aura is white smoke, and it must move smoothly like the anime, never as particle confetti.
 - **The player experience is the test.** Controls responsive, physics believable, text readable on a Retina MacBook.
-- **No summary/report markdown files** after a task. Report in chat. Project docs live in `README.md` and `docs/` (architecture, nen-system, combat, hatsu, story-and-world, multiplayer, controls, development) and in code comments: when a round changes a system, controls or credits, update the matching doc in the same commit.
+- **No summary/report markdown files** after a task. Report in chat. Project docs live in `README.md` and `docs/` (architecture, nen-system, combat, hatsu, story-and-world, island, multiplayer, controls, development) and in code comments: when a round changes a system, controls or credits, update the matching doc in the same commit.
 
 ## Layout
 
@@ -22,13 +22,14 @@ An original 3D action game in Godot 4.7.2 (GDScript, Jolt physics, Forward+ on M
 | `scripts/hatsu/` | Classic Hatsu, vows, `compose/` (carriers, properties, effects, triggers, presets), `ui/` (builder), `sim/` (duel balance sim) |
 | `scripts/story/` | `StoryDirector`, lessons, trials, dialogue, capstone |
 | `scripts/world/`, `wanderers/` | Terrain, vegetation, architecture, `WorldTime`, weather, wildlife, training spots |
+| `scripts/island/` | Fudajima, the Isle of Slips: rules, catalog, cases, `IslandState`, the `Island` autoload; `world/`, `slips/`, `ui/`, `rivals/` |
 | `scripts/net/` | Multiplayer (ENet, snapshots, PvP, Hatsu mirroring, host-owned world) |
 | `scripts/audio/` | `Sfx` and procedural audio buses |
 | `scripts/settings/`, `ui/` | Settings + menu, HUD, journal, hints, `UiStyle` |
 | `scripts/debug/` | `AutoTest` autoload and `suites/` |
 | `tests/` | Headless unit tests |
 
-Autoloads: InputSetup, AutoTest, Settings, SettingsMenu, Sfx, Progress, Net.
+Autoloads: InputSetup, AutoTest, Settings, SettingsMenu, Sfx, Progress, Net, Island.
 
 ## Code conventions
 

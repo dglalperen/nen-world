@@ -23,6 +23,7 @@ How Nen World is put together: the engine setup, the parts of the game, how one 
 | `Sfx` | `scripts/audio/sfx.gd` | One place to fire one-shot sounds by event name |
 | `Progress` | `scripts/progression/progress_store.gd` | The player's `NenProgress` across sessions (`user://progress.cfg`). Sandbox mode unlocks everything |
 | `Net` | `scripts/net/net.gd` | Multiplayer session, protocol, peers |
+| `Island` | `scripts/island/island_session.gd` | Fudajima: the one door to the island's rules (`IslandState`), its saves (`user://islands/`), scene travel and the lethal check. Idle off the island. See [island.md](island.md) |
 
 ## Scene composition
 

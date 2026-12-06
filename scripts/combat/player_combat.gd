@@ -779,8 +779,19 @@ func receive_strike(strike: Strike) -> DamageModel.Result:
 		if strike.counter_hit:
 			_stagger_left = maxf(_stagger_left, COUNTER_HIT_STUN)
 		cancel()
+	_island_check(strike, result)
 	hurt.emit(result)
 	return result
+
+
+## Fudajima (the Island autoload): on the island a fall to 0 health yields,
+## or dies to a hard clean blow (IslandSession.local_struck decides, with
+## IslandRules). Off the island nothing changes. Looked up by path so -s
+## tests that load this script compile before autoloads exist.
+func _island_check(strike: Strike, result: DamageModel.Result) -> void:
+	var island := get_node_or_null(^"/root/Island")
+	if island and island.active and not _player.remote:
+		island.local_struck(health, max_health, strike, result)
 
 
 ## A zero result for a blow that did nothing (stepped through, parried, a
@@ -1685,6 +1696,7 @@ func _wall_splat(wall: Dictionary) -> void:
 	result.region = R.TORSO
 	health = maxf(0.0, health - result.damage)
 	_regen_wait = regen_delay
+	_island_check(null, result) # A wall never kills: at 0 it is a yield.
 	_stagger_left = maxf(_stagger_left, WALL_SPLAT_OPEN)
 	_reel_left = maxf(_reel_left, WALL_SPLAT_OPEN * 0.8)
 	cancel()
