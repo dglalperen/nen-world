@@ -2,7 +2,8 @@ class_name RivalBrain
 extends RefCounted
 ## The decisions of an AI rival hunter, as a cheap goal-driven planner:
 ## which place to work next, whether it is time to rest (the pace), which
-## working slip to spend on whom, and what to do on meeting someone. Pure
+## working slip to spend on whom, what to do on meeting someone, and whether
+## to turn on someone near without a bow (the ambush: should_ambush). Pure
 ## logic on plain dictionaries (the RivalHunter gathers them from the world),
 ## deterministic per seed: the same rival in the same situation chooses the
 ## same thing, which keeps it readable and testable.
@@ -51,6 +52,60 @@ const ENCOUNTER_COOLDOWN := 240.0
 ## Health share under which a rival won't start a fight.
 const FIGHT_HEALTH := 0.55
 
+# --- Ambush: a hostile rival turning on someone near (tune here) --------------------
+
+## How far a rival notices a visitor worth turning on (metres, needs a clear
+## line of sight): the Hook looks further, the Lantern and the Ledger less.
+const AGGRO_RANGE := 13.0
+const AGGRO_RANGE_BOLD := 15.0
+const AGGRO_RANGE_WARY := 12.0
+## A visitor in Zetsu gives off no presence: only the eyes find them, so the
+## range shrinks to this share (and their case can't be weighed with Gyo).
+const ZETSU_SIGHT := 0.5
+## The tell before it commits (seconds, by tier Novice..Master): the bark,
+## the stance shift and the Ren flare (or the aura snuffed into Zetsu).
+const TELL_SECONDS := [1.0, 0.8, 0.6, 0.6]
+## Closing in: it starts the fight inside STRIKE_RANGE, running at
+## CLOSE_SPEED (above its hunting run, below the player's run of 4.5).
+const STRIKE_RANGE := 2.6
+const CLOSE_SPEED := 3.7
+## Escape: past GIVE_UP_RANGE for its temperament's GIVE_UP_SECONDS (or a
+## whole chase past PURSUIT_MAX), it lets you go; past LOST_RANGE (a recall
+## or ferry working) at once.
+const GIVE_UP_RANGE := 25.0
+const LOST_RANGE := 50.0
+## Seconds past GIVE_UP_RANGE before it gives up, by Hunt (greedy,
+## cautious, ruthless, scholar, sly).
+const GIVE_UP_SECONDS := [5.0, 2.5, 9.0, 2.5, 4.0]
+const PURSUIT_MAX := 40.0
+const PURSUIT_MAX_RUTHLESS := 75.0
+## No second ambush on the same visitor this soon after a fight with them
+## (any bout, ambush or challenge), or after they got away.
+const AMBUSH_COOLDOWN := 180.0
+const ESCAPE_COOLDOWN := 90.0
+## Its own health share needed to start one (the Hook goes in hurt).
+const AMBUSH_HEALTH := 0.5
+const AMBUSH_HEALTH_BOLD := 0.35
+## "Weak": health or AP share under these.
+const WEAK_HEALTH := 0.4
+const WEAK_AP := 0.25
+## Nobody turns on a visitor this low (a bout would stop at once: that would
+## be finishing off the downed, SparringPartner.PLAYER_SPENT is 0.18).
+const DOWNED := 0.25
+## Seconds after someone yielded during which they are left alone.
+const MERCY_SECONDS := 45.0
+## "Losing the race": the best known register count is this far ahead of its own.
+const RACE_BEHIND := 3
+## "Stronger": its power above theirs by this; the Fox won't take on a
+## visitor this far above it unless they are weak.
+const STRONGER_BY := 0.05
+const OUTMATCHED := 0.1
+## Power assumed for a visitor it can't read.
+const UNKNOWN_POWER := 0.6
+## After beating someone it ambushed, a lift working within this reach
+## (the island's lift reach is 6 m).
+const AMBUSH_LIFT_REACH := 5.5
+
 const PLACE_TOWN: Array[StringName] = [&"pier", &"town_square", &"market", &"inn"]
 const PLACE_FOREST: Array[StringName] = [&"forest_edge", &"forest_shrine"]
 
@@ -60,6 +115,8 @@ var can := {"gyo": true, "en": false, "ko": false, "ren": true, "zetsu": true, "
 var power := 0.5
 var pace := 1.0
 var hunt := 0
+## Its tier (OpponentTier.Level): how quick its tell is.
+var level := 1
 ## The last scores choose_place() worked out (place -> score), for tests and debugging.
 var last_scores := {}
 
@@ -76,6 +133,7 @@ static func for_identity(id: RivalIdentity) -> RivalBrain:
 	b.power = id.power
 	b.pace = id.pace
 	b.hunt = id.hunt
+	b.level = id.level
 	return b
 
 
@@ -275,3 +333,119 @@ func encounter(ctx: Dictionary) -> StringName:
 		fight = 0.0
 	var options := [maxf(fight, 0.0), float(weights.social) * 0.7, 0.45]
 	return [&"challenge", &"bargain", &"nod"][WandererIdentity.pick_weighted(rng, options)]
+
+
+# --- Ambush ---------------------------------------------------------------------------
+
+## How far this rival notices someone worth turning on (`zetsu`: they hide
+## their presence, so only the eyes find them).
+func aggro_range(zetsu := false) -> float:
+	var r := AGGRO_RANGE
+	if hunt == RivalIdentity.Hunt.RUTHLESS:
+		r = AGGRO_RANGE_BOLD
+	elif hunt in [RivalIdentity.Hunt.CAUTIOUS, RivalIdentity.Hunt.SCHOLAR]:
+		r = AGGRO_RANGE_WARY
+	return r * (ZETSU_SIGHT if zetsu else 1.0)
+
+
+## Why a rival of temperament `hunt` with power `power` would turn on
+## someone (&"" = it wouldn't), from the odds alone. Pure and deterministic
+## (no dice: the same odds, the same answer, so a player can learn it).
+## `ctx`: health (own share), their_health, their_ap (shares), their_power
+## (0..1, -1 unknown), their_slips (register slips they carry, -1 unknown),
+## mine (its own), best_other (most register slips anyone is known to hold,
+## -1 unknown).
+##   ruthless          on sight                                -> &"on_sight"
+##   greedy            richer, or weak, or it's behind          -> &"richer" / &"weak" / &"behind"
+##   sly               (richer or behind) and not outmatched,
+##                     or weak                                  -> the same reasons
+##   cautious, scholar weak and it is stronger                  -> &"weak"
+static func hostility_of(hunt_: int, power_: float, ctx: Dictionary) -> StringName:
+	var their_health: float = ctx.get("their_health", 1.0)
+	var their_ap: float = ctx.get("their_ap", 1.0)
+	var theirs: float = ctx.get("their_power", -1.0)
+	if theirs < 0.0:
+		theirs = UNKNOWN_POWER
+	var slips: int = ctx.get("their_slips", -1)
+	var mine: int = ctx.get("mine", 0)
+	var best: int = maxi(int(ctx.get("best_other", -1)), slips)
+	var weak := their_health < WEAK_HEALTH or their_ap < WEAK_AP
+	var richer := slips >= 0 and slips > mine
+	var behind := best >= 0 and best - mine >= RACE_BEHIND
+	var stronger := power_ > theirs + STRONGER_BY
+	match hunt_:
+		RivalIdentity.Hunt.RUTHLESS:
+			return &"on_sight"
+		RivalIdentity.Hunt.GREEDY:
+			if richer: return &"richer"
+			if weak: return &"weak"
+			if behind: return &"behind"
+		RivalIdentity.Hunt.SLY:
+			if weak: return &"weak"
+			if theirs - power_ <= OUTMATCHED:
+				if richer: return &"richer"
+				if behind: return &"behind"
+		RivalIdentity.Hunt.CAUTIOUS, RivalIdentity.Hunt.SCHOLAR:
+			if weak and stronger: return &"weak"
+	return &""
+
+
+## This rival's hostility from the odds (see hostility_of).
+func hostility(ctx: Dictionary) -> StringName:
+	return hostility_of(hunt, power, ctx)
+
+
+## Whether to ambush now, and why (&"" = no). The gates come first, then
+## the odds. `ctx` is hostility_of's plus:
+##   grace: bool (either of them in arrival grace), cooldown: bool (fought
+##   them lately or they got away), mercy: bool (they yielded moments ago),
+##   busy: bool (they're in a bout or a talk already), dist: metres,
+##   sight: bool (a clear line), zetsu: bool (they hide their presence).
+## `ignore_range`: everything but the distance and the sight line (is it
+## hostile at all right now?).
+func should_ambush(ctx: Dictionary, ignore_range := false) -> StringName:
+	if bool(ctx.get("grace", false)) or bool(ctx.get("cooldown", false)) \
+			or bool(ctx.get("mercy", false)) or bool(ctx.get("busy", false)):
+		return &""
+	if float(ctx.get("their_health", 1.0)) <= DOWNED:
+		return &""
+	var floor_health := AMBUSH_HEALTH_BOLD if hunt == RivalIdentity.Hunt.RUTHLESS else AMBUSH_HEALTH
+	if float(ctx.get("health", 1.0)) < floor_health:
+		return &""
+	if not ignore_range:
+		if not bool(ctx.get("sight", true)):
+			return &""
+		if float(ctx.get("dist", INF)) > aggro_range(bool(ctx.get("zetsu", false))):
+			return &""
+	return hostility(ctx)
+
+
+## Seconds of tell before it commits.
+func tell_seconds() -> float:
+	return float(TELL_SECONDS[clampi(level, 0, TELL_SECONDS.size() - 1)])
+
+
+## How it shows the tell: &"flare" (a Ren flare and a stance shift, plain
+## to anyone looking) or &"zetsu" (an Adept snuffs its aura out and comes in
+## unseen: the aura going dark is the tell, and En still feels it coming).
+## The Lantern and the Ledger never sneak: they only fight the weak, openly.
+func tell_style() -> StringName:
+	if bool(can.get("in", false)) and not hunt in [RivalIdentity.Hunt.CAUTIOUS, RivalIdentity.Hunt.SCHOLAR]:
+		return &"zetsu"
+	return &"flare"
+
+
+## Seconds past GIVE_UP_RANGE it keeps after someone.
+func give_up_seconds() -> float:
+	return float(GIVE_UP_SECONDS[clampi(hunt, 0, GIVE_UP_SECONDS.size() - 1)])
+
+
+## True while it keeps chasing: `dist` metres away, `beyond_for` seconds
+## past GIVE_UP_RANGE, `chased_for` seconds into the chase.
+func keeps_chasing(dist: float, beyond_for: float, chased_for: float) -> bool:
+	if dist > LOST_RANGE:
+		return false
+	if beyond_for > give_up_seconds():
+		return false
+	var cap := PURSUIT_MAX_RUTHLESS if hunt == RivalIdentity.Hunt.RUTHLESS else PURSUIT_MAX
+	return chased_for <= cap

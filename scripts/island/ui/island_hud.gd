@@ -168,6 +168,7 @@ func _on_died(visitor: String) -> void:
 		return
 	if panel.is_open():
 		panel.close()
+	_win = {} # Won, stayed, then fell: the win line no longer shows under the death card.
 	_death = {"age": 0.0}
 	NenSfx.play(&"slab_dissolve", null, -2.0, 0.6)
 
@@ -213,6 +214,19 @@ func show_trace(target: String, result: Dictionary) -> void:
 
 func toasts() -> Array[Dictionary]:
 	return _toasts
+
+
+## The register strip's rect in viewport (logical) px, the notice line under
+## it included; empty while it is hidden. The control hints and the combat
+## tips keep clear of it (both sit at the top too, and the strip grows a row
+## when slips are loose).
+func strip_rect() -> Rect2:
+	var c := _local_case()
+	if c == null or _strip_alpha <= 0.0 or not is_instance_valid(_canvas):
+		return Rect2()
+	var h := 58.0 + (54.0 if not c.loose.is_empty() else 0.0) + (22.0 if not _active_task().is_empty() else 0.0)
+	var w := STRIP_W + (120.0 if not _active_task().is_empty() else 0.0)
+	return Rect2(((_canvas.size.x - w) * 0.5) * _scale, 14.0 * _scale, w * _scale, h * _scale)
 
 
 func card() -> Dictionary:
@@ -484,7 +498,11 @@ func _draw_trace(size: Vector2) -> void:
 	var local := camera.global_transform.affine_inverse() * at
 	var dir := Vector2(local.x, -local.y)
 	if local.z > 0.0:
-		dir = -dir if dir.length() > 0.01 else Vector2(0, 1)
+		# Behind the camera: the arrow goes on the side to turn toward. The
+		# old flip of the whole vector sent a target behind and below (a
+		# rival walking the ground) to the top centre, on the register
+		# strip, and mirrored left and right.
+		dir = Vector2(1.0 if local.x >= 0.0 else -1.0, 0.0)
 	dir = dir.normalized() if dir.length() > 0.001 else Vector2.UP
 	var k := minf((centre.x - 44.0) / maxf(absf(dir.x), 0.001), (centre.y - 44.0) / maxf(absf(dir.y), 0.001))
 	var edge := centre + dir * k

@@ -336,6 +336,13 @@ func _draw() -> void:
 	var font := get_theme_default_font()
 	var width := get_viewport_rect().size.x - position.x * 2.0
 	var compact := 1.0 - _expanded
+	# On Fudajima the register strip sits top centre: the compact row wraps
+	# before it instead of running underneath.
+	var island_hud := get_tree().get_first_node_in_group(&"island_hud") if compact > 0.01 else null
+	if island_hud and island_hud.has_method(&"strip_rect"):
+		var strip: Rect2 = island_hud.call(&"strip_rect")
+		if strip.size.x > 0.0:
+			width = minf(width, strip.position.x - global_position.x - 12.0)
 	if compact > 0.01:
 		_draw_row(font, Vector2(0, SIZE + 4.0), _items, _alpha * UiStyle.smooth(compact), width, true)
 	if _expanded > 0.01:

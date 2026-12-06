@@ -130,6 +130,11 @@ var _seen_marked := false
 var _drift_velocity := Vector3.ZERO
 var _drift_left := 0.0
 var _drift_rng := RandomNumberGenerator.new()
+## Drift: its flight is over and it is coming down. Without this, a slip
+## whose sideways drift died out before it reached the ground (it comes
+## down at 0.6 m/s from up to 4 m, the drift stops after ~4.7 s) took off on
+## a fresh flight instead of settling.
+var _drift_falling := false
 var _hatsu_was := {}
 
 
@@ -218,6 +223,7 @@ func set_slip(id: StringName) -> void:
 	if source == &"drift":
 		settled = false
 		_drift_left = 0.0
+		_drift_falling = false
 	if source == &"trial" and id != &"":
 		trial = trial_for(_entry(id))
 	if source == &"task" and id != &"" and int(_entry(id).get("rarity", 0)) >= 3:
@@ -349,6 +355,9 @@ func _complete(visitor: String, skills: Dictionary) -> void:
 
 
 func _near_place(at: Vector3, place_id: Variant) -> bool:
+	# "The end of the pier": the whole deck counts, not only the quay end.
+	if StringName(str(place_id)) == &"pier" and IslandLayout.PIER_RECT.grow(1.0).has_point(_flat(at)):
+		return true
 	var p := IslandLayout.place(StringName(str(place_id)))
 	if p.is_empty():
 		return _flat(at).distance_to(_flat(global_position)) <= 6.0
@@ -687,6 +696,12 @@ func _process(delta: float) -> void:
 	_claim = INF
 	if near and available():
 		_step_local(player, delta)
+	elif player != null and source == &"task" and available() and StringName(task.get("kind", &"")) in [&"zetsu_at", &"ren_at", &"visits"] \
+			and _accepted.has(IslandSkills.visitor_of(player)):
+		# An accepted errand keeps counting away from the board: it is done
+		# elsewhere (Zetsu at the shrine, Ren on the pier, places walked).
+		# "Show the board a slip" still means coming back to the board.
+		report(IslandSkills.visitor_of(player), IslandSkills.of_player(player), delta, player.global_position)
 	_update_prompt(player)
 
 
@@ -873,7 +888,7 @@ func _reset_mound() -> void:
 func _step_drift(delta: float) -> void:
 	if not available() or settled:
 		return
-	if _drift_left <= 0.0 and _drift_velocity == Vector3.ZERO:
+	if _drift_left <= 0.0 and _drift_velocity == Vector3.ZERO and not _drift_falling:
 		_drift_left = _drift_rng.randf_range(40.0, 80.0)
 		_drift_velocity = Vector3(_drift_rng.randf_range(-1, 1), 0, _drift_rng.randf_range(-1, 1)).normalized() * 1.4
 	_drift_left -= delta
@@ -887,6 +902,7 @@ func _step_drift(delta: float) -> void:
 	if _drift_left > 0.0:
 		p.y = lerpf(p.y, cruise, 1.0 - exp(-0.8 * delta))
 	else:
+		_drift_falling = true
 		_drift_velocity = _drift_velocity.move_toward(Vector3.ZERO, delta * 0.3)
 		p.y = move_toward(p.y, ground + 0.08, delta * 0.6)
 		if p.y <= ground + 0.09:

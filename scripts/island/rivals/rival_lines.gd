@@ -12,7 +12,8 @@ const H := RivalIdentity.Hunt
 ## Keys every temperament answers (the brain and the body call these).
 const KEYS: Array[StringName] = [&"took_slip", &"spot_player", &"nod", &"bargain", &"challenge",
 	&"challenge_dropped", &"yield", &"won_island", &"lost_island", &"lift_done", &"lift_failed",
-	&"beast", &"recall", &"grace_refuse", &"ferry", &"loose_lost"]
+	&"beast", &"recall", &"grace_refuse", &"ferry", &"loose_lost",
+	&"ambush_rich", &"ambush_weak", &"ambush_behind", &"ambush_sight", &"ambush_give_up"]
 
 const COMMON := {
 	&"took_slip": ["One more for the case.", "There you are.", "Mine."],
@@ -31,6 +32,12 @@ const COMMON := {
 	&"grace_refuse": ["You've only just landed. Find your feet first.", "Not while the island still shields you."],
 	&"ferry": ["Too far to walk.", "The slip knows the way."],
 	&"loose_lost": ["It dissolved. Careless.", "Gone. I should have pocketed it."],
+	# Turning on someone without a bow (RivalHunter's ambush), by the reason.
+	&"ambush_rich": ["That case looks heavy.", "You've been busy. Let me lighten that."],
+	&"ambush_weak": ["You're spent. Bad place to be spent.", "Limping? Then this is quick."],
+	&"ambush_behind": ["You're ahead of me. Not for long.", "Too many slips, too fast. Hold still."],
+	&"ambush_sight": ["Hold still.", "No bowing here."],
+	&"ambush_give_up": ["Run, then. The island's small.", "Keep your legs. I'll find you later."],
 }
 
 const BY_HUNT := {
@@ -41,6 +48,7 @@ const BY_HUNT := {
 		&"challenge": ["Hand me your case or fight for it.", "Your slips look heavy. Let me carry them."],
 		&"won_island": ["All of it! Every last slip!", "The whole register. Mine!"],
 		&"lost_island": ["No... it was supposed to be mine.", "Robbed. That's what it is."],
+		&"ambush_rich": ["That case looks heavy. Give it here.", "All those slips, and nobody watching."],
 	},
 	H.CAUTIOUS: {
 		&"took_slip": ["Pocket it. Now.", "Careful... sealed."],
@@ -49,6 +57,7 @@ const BY_HUNT := {
 		&"challenge": ["If we must. Then let's be quick.", "I'd rather not. But fine."],
 		&"yield": ["I yield. I pocketed what mattered.", "Enough. I'd like to live."],
 		&"won_island": ["Slowly, carefully... done.", "The register's whole. I can breathe."],
+		&"ambush_weak": ["Sorry. You're hurt and I'm not. That's the island.", "I don't like this either. Hold still."],
 	},
 	H.RUTHLESS: {
 		&"took_slip": ["Hm.", "Next."],
@@ -58,6 +67,8 @@ const BY_HUNT := {
 		&"yield": ["...Fine. Take it.", "This once."],
 		&"won_island": ["Done. Nobody else gets off this island with a case.", "Whole. Get out of my way."],
 		&"lift_done": ["Yours was mine anyway.", "Thanks for carrying it."],
+		&"ambush_sight": ["You. Here. Now.", "No bow. The island's rules are enough."],
+		&"ambush_give_up": ["Run. I'll be waiting at the pier.", "Next time you won't see me coming."],
 	},
 	H.SCHOLAR: {
 		&"took_slip": ["So that's how the seal answers.", "Noted. And taken."],
@@ -66,6 +77,7 @@ const BY_HUNT := {
 		&"challenge": ["A practical test, then.", "Let's compare methods. Bow in."],
 		&"won_island": ["The register is complete. Remarkable work, old master.", "Whole. I understand it now."],
 		&"lost_island": ["Ah. Someone read the island faster.", "Well. I'll publish anyway."],
+		&"ambush_weak": ["Spent, alone, carrying slips. The arithmetic is simple.", "A practical lesson in resting somewhere safe."],
 	},
 	H.SLY: {
 		&"took_slip": ["Nobody saw that.", "Shh."],
@@ -75,6 +87,8 @@ const BY_HUNT := {
 		&"challenge": ["Shall we dance?", "Oh, alright, let's play."],
 		&"lift_done": ["Oops. Was that yours?", "Finders keepers."],
 		&"won_island": ["Ta-da. Every slip.", "And nobody saw it coming."],
+		&"ambush_rich": ["Oh, what a full case. Shame if it got lighter.", "Don't mind me. Just your slips."],
+		&"ambush_weak": ["Tired? Let me help.", "Oops. Wrong place, wrong time."],
 	},
 }
 
@@ -86,6 +100,20 @@ static func lines_for(hunt: int) -> Dictionary:
 	for key: StringName in own:
 		out[key] = own[key]
 	return out
+
+
+## The bark for an ambush's reason (RivalBrain.hostility_of).
+static func ambush_key(reason: StringName) -> StringName:
+	match reason:
+		&"richer": return &"ambush_rich"
+		&"weak": return &"ambush_weak"
+		&"behind": return &"ambush_behind"
+	return &"ambush_sight"
+
+
+## What Gyo reads off a rival who means to turn on you: its aura already
+## leans your way before any bark.
+const HOSTILE_READ := "Their aura leans toward you, bristling. They mean to fight."
 
 
 ## The greeting in the dialogue box: who they are, why they came.

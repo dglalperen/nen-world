@@ -488,7 +488,7 @@ func _pushing_forward() -> bool:
 
 ## The locked-on target (null = none).
 func lock_target() -> Node3D:
-	return lock.target
+	return lock.target if is_instance_valid(lock.target) else null
 
 
 ## Locked onto someone close, standing or walking: the hands stay up.

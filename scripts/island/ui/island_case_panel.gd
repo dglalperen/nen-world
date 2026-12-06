@@ -532,6 +532,11 @@ func _draw_sheet() -> void:
 	var ci := _sheet
 	var font := SlipFace.serif()
 	var ui := ThemeDB.fallback_font
+	# A shade over the whole screen first: through the sheet's 0.92 glass the
+	# HUD under it (toasts, the census card, the combat tips, the aura and
+	# type panels) read as a jumble of half-text.
+	var k := maxf(_sheet.scale.x, 0.01)
+	ci.draw_rect(Rect2(-_sheet.position / k, _sheet.get_viewport_rect().size / k), Color(0.0, 0.0, 0.0, 0.45))
 	ci.draw_style_box(UiStyle.panel(UiStyle.COLOR_PANEL_SOLID, 14), Rect2(Vector2.ZERO, BASE))
 	# Header: 札, title, tabs, register count, close.
 	ci.draw_string(UiStyle.kanji_font(), Vector2(24, 52), "札", HORIZONTAL_ALIGNMENT_LEFT, -1, 34, Color(SlipFace.SEAL_RED.lightened(0.2), 0.95))
@@ -632,8 +637,11 @@ func _draw_pane(c: SlipCase) -> void:
 	if not _choosing.is_empty():
 		ci.draw_string(font, Vector2(x, y), "Use it on…", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL, UiStyle.COLOR_DIM)
 		y += 10.0
-		var first := clampi(_choice - 5, 0, maxi(_choices.size() - 7, 0))
-		for i in range(first, mini(_choices.size(), first + 7)):
+		# As many rows as fit above the Enter / Esc line (seven drawn under a
+		# three-line text ran over it: the census list, 21 rows).
+		var shown := clampi(int((BASE.y - 64.0 - y) / 30.0), 1, 7)
+		var first := clampi(_choice - (shown - 2), 0, maxi(_choices.size() - shown, 0))
+		for i in range(first, mini(_choices.size(), first + shown)):
 			var row: Dictionary = _choices[i]
 			var r := Rect2(x - 6, y, w + 12, 26)
 			var on := i == _choice

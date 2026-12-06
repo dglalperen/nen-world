@@ -14,6 +14,10 @@ extends Wanderer
 ##   RivalCombatProxy stands in for the player's combat, lent only for the
 ##   striker's own step (_get), and the bout HUD, card and the player's bow
 ##   stay out of it.
+## - Ambushes (RivalHunter's hostile side): ambush_tell() shows the tell (the
+##   stance shift with a Ren flare, or an Adept's aura snuffed into Zetsu),
+##   chase() runs at the visitor, and ambush() opens a real bout at once,
+##   with no bow: the bout HUD and card as for a challenge, the 襲 banner.
 ## - The island's stakes (RivalStakes): it yields at its own yield point;
 ##   a hard clean blow that takes it to 0 health kills it (outside grace):
 ##   it falls, its aura goes out, it dissolves and is gone.
@@ -225,6 +229,79 @@ func hold_zetsu(seconds: float) -> void:
 func hold_lean(seconds: float) -> void:
 	if not dead:
 		_lean_left = maxf(_lean_left, seconds)
+
+
+# --- Ambush ---------------------------------------------------------------------------
+
+## The tell before an ambush, held for `seconds`: it squares up into its
+## fighting stance where it stands and either flares Ren (`style` &"flare":
+## the aura bursts outward, plain to anyone looking) or snuffs its aura out
+## (&"zetsu": an Adept going dark to come in unseen; the vanishing is the
+## tell, and En still feels the body).
+func ambush_tell(style: StringName, seconds: float) -> void:
+	if dead or in_bout:
+		return
+	halt()
+	_stop_activity()
+	stop_working()
+	_enter_fight_mode()
+	if style == &"zetsu":
+		NenSfx.play(&"zetsu_close", self, -4.0)
+		hold_zetsu(seconds + 0.6)
+	else:
+		NenSfx.play(&"ren_burst", self, -5.0, 1.08)
+		flare_ren(seconds + 0.3)
+		if aura_view:
+			aura_view.burst(0.55)
+
+
+## Runs at `point` (re-aimed every think as the quarry moves) without
+## restarting the walk each time, so stepping round obstacles holds. Also
+## cuts short the bow-out of a bout the quarry ran from.
+func chase(point: Vector3, speed := RivalBrain.CLOSE_SPEED) -> void:
+	if dead or drilling:
+		return
+	if in_bout:
+		if phase != Phase.BOWING_OUT:
+			return
+		_sequence += 1 # No bow to someone running away, no walk home.
+		_goal.bow = 0.0
+		opponent = null
+		phase = Phase.WAITING
+		_leave_fight_mode()
+	if phase == Phase.WALKING and not _walk_path.is_empty():
+		_walk_path[_walk_path.size() - 1] = point
+		travel_speed = speed
+		return
+	travel([point], speed)
+
+
+## Opens a bout with `who` at once: the challenge's bookkeeping and HUD, but
+## no bow-in and no hold on the player; it keeps the health and aura it has
+## (an ambusher doesn't get to heal first) and goes straight for a blow.
+func ambush(who: Node3D) -> void:
+	if dead or who == null or in_bout:
+		return
+	var keep_health := health
+	var keep_reserve := aura.reserve
+	challenge(who) # RivalBody's: refuses in grace.
+	if not in_bout or phase != Phase.BOWING_IN:
+		return
+	_sequence += 1 # Cuts the bow-in coroutine at its first wait.
+	health = keep_health
+	aura.reserve = keep_reserve
+	_hold_player(false)
+	_goal.bow = 0.0
+	_enter_fight_mode()
+	hud.banner("襲", "ambush")
+	phase = Phase.FIGHTING
+	_think = 0.0
+	_since_attack = 10.0
+	bout_started.emit()
+	# The opening blow, with its own tell (the wind-up of a heavy; Ko in it
+	# when it has Ko).
+	if _flat_distance(who.global_position) < profile.reach + 1.2:
+		_start_move(Move.HEAVY, R.TORSO, identity is RivalIdentity and bool((identity as RivalIdentity).can.get("ko", false)))
 
 
 func stop_working() -> void:
@@ -463,6 +540,10 @@ func _land(contact: Vector3) -> void:
 func take_strike(strike: Strike) -> DamageModel.Result:
 	if dead:
 		return DamageModel.Result.new()
+	# Struck first while it was winding up an ambush: the fight is on, no bow.
+	if not in_bout and _is_player(strike.attacker) and hunter and hunter.has_method(&"strike_now") \
+			and hunter.has_method(&"ambushing") and bool(hunter.call(&"ambushing")):
+		hunter.call(&"strike_now", strike.attacker)
 	var was_yielding := phase == Phase.YIELDING
 	var result := super(strike)
 	if was_yielding or result == null:
@@ -531,3 +612,5 @@ func _show_reading(seen: float, delta: float) -> void:
 	super(seen, delta)
 	if type_read and _reading.alpha > 0.01 and hunter and hunter.has_method(&"register_fraction"):
 		_reading.lines.append(RivalLines.case_read(float(hunter.call(&"register_fraction"))))
+		if hunter.has_method(&"is_hostile") and bool(hunter.call(&"is_hostile")):
+			_reading.lines.append(RivalLines.HOSTILE_READ)

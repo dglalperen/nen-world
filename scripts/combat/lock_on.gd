@@ -80,7 +80,15 @@ static func lockable(node: Node3D) -> bool:
 
 ## Drops the target if it left. Call every frame.
 func update(player: Player) -> void:
-	if target == null:
+	# A freed target compares equal to null, so `target == null` alone kept a
+	# beaten island beast (freed after it unravels) as the lock, and every
+	# reader of lock_target() was handed a freed object.
+	if not is_instance_valid(target):
+		target = null
+		return
+	# Left every lockable group (a beast beaten, unravelling): let go now.
+	if not GROUPS.any(func(g: StringName) -> bool: return target.is_in_group(g)):
+		target = null
 		return
 	if not lockable(target) or player.global_position.distance_to(target.global_position) > KEEP_RANGE:
 		target = null

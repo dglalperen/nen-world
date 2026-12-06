@@ -237,6 +237,10 @@ func _send_shape(hold: float) -> void:
 ## skeleton reports itself updated: read the capsules here, where they match
 ## the drawn body, and where the body is drawn (interpolated) this frame.
 func _on_skeleton_updated() -> void:
+	# A scene change (the island crossing) frees the old scene while its
+	# skeletons still report: out of the tree there is no transform to read.
+	if not is_inside_tree() or not rig.is_inside_tree():
+		return
 	var xf := rig.get_global_transform_interpolated()
 	_hips_at = xf * rig.get_bone_global_pose(_hips).origin
 	if not visible:

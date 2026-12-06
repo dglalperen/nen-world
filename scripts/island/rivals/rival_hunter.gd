@@ -18,6 +18,9 @@ extends Node3D
 ##           report it to the source each tick until it grants the slip
 ##   BEAST   fight a slip beast in reach (hit(damage, by_visitor))
 ##   MEET    met the player: nod, bargain, or challenge (a real bout)
+##   AMBUSH  a hostile rival turning on the player in its near range: the
+##           tell (bark, stance, Ren flare or Zetsu), then closing in; the
+##           fight itself is a BOUT opened without a bow (attack_state)
 ##   BOUT    in a bout (the body's own rules); off-screen, an abstract one
 ##   REST    seiza: ahead of its pace, licking its wounds, or waiting
 ##   WON / DONE / DEAD
@@ -30,9 +33,14 @@ extends Node3D
 ## are within REAL_FIGHT_RANGE of the player.
 
 signal gone(hunter: RivalHunter)
+## It turned on `target` (a visitor id): the tell has begun.
+signal ambush_started(target: String)
 
-enum Task { IDLE, TRAVEL, SEARCH, SEAL, BEAST, MEET, BOUT, REST, WON, DONE, DEAD, ERRAND }
-const TASK_NAMES := ["idle", "travel", "search", "seal", "beast", "meet", "bout", "rest", "won", "done", "dead", "errand"]
+enum Task { IDLE, TRAVEL, SEARCH, SEAL, BEAST, MEET, BOUT, REST, WON, DONE, DEAD, ERRAND, AMBUSH }
+const TASK_NAMES := ["idle", "travel", "search", "seal", "beast", "meet", "bout", "rest", "won", "done", "dead", "errand", "ambush"]
+## Tasks it may break off to ambush someone (not a seal blow, a beast, a
+## meeting or a bout).
+const AMBUSH_FROM := [Task.IDLE, Task.TRAVEL, Task.SEARCH, Task.REST, Task.ERRAND]
 
 ## Brain ticks per second (staggered per rival).
 const THINK_HZ := 6.0
@@ -104,6 +112,13 @@ var have_at_arrival := 0
 var knowledge := {}
 ## Every take it made this visit (tests and debugging).
 var takes: Array[StringName] = []
+## Where its hostile side stands toward the player: &"" (nothing), &"tell"
+## (barking, squaring up, flaring), &"closing" (running in), &"fighting" (an
+## ambush bout), &"cooldown" (fought them or lost them lately).
+var attack_state: StringName = &""
+## Why it turned (RivalBrain.hostility_of) and how it tells (&"flare" / &"zetsu").
+var ambush_reason: StringName = &""
+var ambush_style: StringName = &""
 
 var _clock := 0.0
 var _think_acc := 0.0
@@ -140,6 +155,14 @@ var _hatsu_shown := false
 var _bout_time := 0.0
 ## A rest spent on its feet (stepping off the boat), not in seiza.
 var _standing := false
+var _ambush_target: Node3D
+var _ambush_bout := false
+var _chase_for := 0.0
+var _beyond_for := 0.0
+## visitor id -> island clock before which it won't ambush them again.
+var _cool_until := {}
+## visitor id -> when they last yielded (left alone a while after).
+var _yielded_at := {}
 
 
 ## Sets who it is, where it starts, which session it talks to and its body
@@ -297,9 +320,9 @@ func fight_allowed(who: Node) -> bool:
 	return other == "" or not in_grace(other)
 
 
-## The player may greet or challenge it now.
+## The player may greet or challenge it now (not while it is turning on them).
 func accepts_player() -> bool:
-	return task not in [Task.DEAD]
+	return task not in [Task.DEAD] and not ambushing()
 
 
 func _player() -> Node3D:
@@ -355,6 +378,8 @@ func think(dt: float) -> void:
 			_step_meet(dt)
 		Task.BOUT:
 			_step_bout(dt)
+		Task.AMBUSH:
+			_step_ambush(dt)
 		Task.REST, Task.WON:
 			task_left -= dt
 			if task_left <= 0.0 and task == Task.REST:
@@ -370,6 +395,8 @@ func think(dt: float) -> void:
 			try_working()
 	if near:
 		_watch_player()
+	if attack_state == &"cooldown" and not _cooling(_player_id()):
+		attack_state = &""
 
 
 func _set_task(t: int, seconds := 0.0) -> void:
@@ -1003,6 +1030,13 @@ func _use(effect: StringName, target: String, ctx := {}) -> Dictionary:
 	match effect:
 		&"recall":
 			_bark(&"recall", true)
+			if _ambush_bout or ambushing():
+				# Out of its own ambush: the bout simply stops (no bout_ended).
+				var pid := _player_id()
+				_ambush_bout = false
+				_ambush_target = null
+				_cool_until[pid] = maxf(float(_cool_until.get(pid, -INF)), _clock + RivalBrain.AMBUSH_COOLDOWN)
+				attack_state = &"cooldown"
 			if body and body.in_bout:
 				body.reset_to(body.global_position, body.facing)
 			_after_teleport()
@@ -1059,6 +1093,8 @@ func _watch_player() -> void:
 		_spotted_at = _clock
 		_bark(&"spot_player", true)
 	var pid := id_of(player)
+	if task in AMBUSH_FROM and try_ambush(player):
+		return
 	if d < MEET_RANGE and task in [Task.IDLE, Task.TRAVEL, Task.SEARCH, Task.REST] \
 			and _clock - float(_met.get(pid, -INF)) > RivalBrain.ENCOUNTER_COOLDOWN:
 		meet(player)
@@ -1217,6 +1253,250 @@ func _die_offscreen() -> void:
 		body = null
 
 
+
+# --- Ambush: the hostile side -----------------------------------------------------------
+
+## True if it means to turn on the player: mid-ambush, or the odds say so
+## right now (RivalBrain.should_ambush without the range and sight checks).
+## What Gyo reads off its aura (RivalBody._show_reading).
+func is_hostile() -> bool:
+	if attack_state in [&"tell", &"closing", &"fighting"]:
+		return true
+	if task in [Task.DEAD, Task.WON, Task.DONE] or not is_inside_tree():
+		return false
+	var player := _player()
+	if player == null:
+		return false
+	return brain.should_ambush(ambush_context(player, false), true) != &""
+
+
+## In the tell or closing in (the body asks before a bow-in, and when struck).
+func ambushing() -> bool:
+	return task == Task.AMBUSH and attack_state in [&"tell", &"closing"]
+
+
+func _player_id() -> String:
+	return String(island.get(&"local_id")) if island and island.get(&"local_id") != null else "you"
+
+
+func _cooling(visitor: String) -> bool:
+	return _clock < float(_cool_until.get(visitor, -INF))
+
+
+## What RivalBrain.should_ambush weighs, read off the island and `who` (the
+## player): their health and AP, their Nen, whether they hide in Zetsu, how
+## many register slips they carry (a glance's count, else Gyo weighing the
+## case on their aura; Zetsu hides it), the race, grace, cooldown, mercy, the
+## distance and (`with_sight`) a clear line of sight. Public for tests.
+func ambush_context(who: Node3D, with_sight := true) -> Dictionary:
+	var pid := id_of(who)
+	var h := NenTarget.health_of(who)
+	var their_health := h.x / maxf(h.y, 1.0) if h.x >= 0.0 else 1.0
+	var aura := NenTarget.aura_state(who)
+	var their_ap := aura.reserve_ratio if aura else 1.0
+	var zetsu := aura != null and aura.mode == AuraState.Mode.ZETSU
+	var nen: Variant = who.get(&"nen")
+	var their_power := -1.0
+	if nen is Object and is_instance_valid(nen):
+		their_power = IslandSkills.power_of(nen.get(&"progress"))
+	var slips := -1
+	var st = _state()
+	if knowledge.has(pid):
+		slips = int(knowledge[pid].count)
+	elif not zetsu and st and st.case_of(pid):
+		slips = register_carried(st.case_of(pid))
+	var best := slips
+	for vid: String in knowledge:
+		if vid != visitor_id and vid != MARKET_VISITOR:
+			best = maxi(best, int(knowledge[vid].count))
+	var busy := false
+	if body:
+		busy = body.talking or body._player_busy(who)
+	var dist := _flat(who.global_position, position_now())
+	var sight := with_sight
+	if with_sight and dist <= brain.aggro_range(zetsu):
+		sight = _sees(who)
+	return {"health": health_share(), "their_health": their_health, "their_ap": their_ap,
+		"their_power": their_power, "their_slips": slips, "mine": register_carried(_case()), "best_other": best,
+		"grace": in_grace() or (pid != "" and in_grace(pid)), "cooldown": _cooling(pid),
+		"mercy": _clock - float(_yielded_at.get(pid, -INF)) < RivalBrain.MERCY_SECONDS,
+		"busy": busy, "dist": dist, "zetsu": zetsu, "sight": sight}
+
+
+## Distinct register slips in case `c`, loose ones too: what a case weighs
+## (and what a yield or a lift would put at stake).
+static func register_carried(c: SlipCase) -> int:
+	if c == null:
+		return 0
+	var register := SlipCatalog.register()
+	var n := 0
+	for id: StringName in c.held():
+		if id in register:
+			n += 1
+	return n
+
+
+## A clear line from its eyes to `who`'s chest (the world and other bodies
+## block it; trees too, which is what makes the forest an ambusher's place).
+func _sees(who: Node3D) -> bool:
+	if body == null or not near or not body.is_inside_tree():
+		return true
+	var space := body.get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(body.global_position + Vector3.UP * 1.6,
+		who.global_position + Vector3.UP * 1.2)
+	var skip: Array[RID] = [body.get_rid()]
+	if who is CollisionObject3D:
+		skip.append((who as CollisionObject3D).get_rid())
+	q.exclude = skip
+	var hit := space.intersect_ray(q)
+	return hit.is_empty() or hit.get("collider") == who
+
+
+## Turns on `who` if the brain says so. True if the ambush began.
+func try_ambush(who: Node3D) -> bool:
+	if who == null or not fight_allowed(who):
+		return false
+	var reason := brain.should_ambush(ambush_context(who))
+	if reason == &"":
+		return false
+	begin_ambush(who, reason)
+	return true
+
+
+## The tell: it stops what it was doing, faces `who`, barks why, squares up
+## and flares (or snuffs its aura out). It commits after RivalBrain.tell_seconds.
+func begin_ambush(who: Node3D, reason: StringName) -> void:
+	var pid := id_of(who)
+	if task == Task.ERRAND:
+		_end_errand(_errand)
+	_ambush_target = who
+	ambush_reason = reason
+	ambush_style = brain.tell_style()
+	_chase_for = 0.0
+	_beyond_for = 0.0
+	_met[pid] = _clock # No polite meeting on top of it.
+	_set_task(Task.AMBUSH, brain.tell_seconds())
+	attack_state = &"tell"
+	if body and near:
+		if body.drilling:
+			body.end_drill()
+		body._face_target_yaw(who.global_position)
+		body.ambush_tell(ambush_style, task_left)
+		_bark(RivalLines.ambush_key(reason), true)
+	_toast_ambush(pid)
+	print("[rival] %s turns on %s (%s, %s)" % [identity.given, pid, reason, ambush_style])
+	ambush_started.emit(pid)
+
+
+## The island HUD says it plainly: this is an ambush, not a bout you agreed to.
+func _toast_ambush(pid: String) -> void:
+	if pid != _player_id() or not is_inside_tree():
+		return
+	var hud := get_tree().get_first_node_in_group(&"island_hud")
+	if hud and hud.has_method(&"toast"):
+		hud.toast(&"", "Ambush", "%s turns on you" % identity.island_name, true)
+
+
+func _step_ambush(dt: float) -> void:
+	var who := _ambush_target
+	if who == null or not is_instance_valid(who) or not who.is_inside_tree() or body == null or not near:
+		give_up_ambush()
+		return
+	if body.in_bout and body.phase != SparringPartner.Phase.BOWING_OUT:
+		_set_task(Task.BOUT)
+		return
+	var d := _flat(who.global_position, position_now())
+	if attack_state == &"tell":
+		task_left -= dt
+		body._face_target_yaw(who.global_position)
+		if ambush_style == &"zetsu":
+			body.hold_zetsu(0.6)
+		if task_left > 0.0:
+			return
+		attack_state = &"closing"
+	_chase_for += dt
+	_beyond_for = _beyond_for + dt if d > RivalBrain.GIVE_UP_RANGE else 0.0
+	if not brain.keeps_chasing(d, _beyond_for, _chase_for) or not fight_allowed(who) or body._player_busy(who):
+		give_up_ambush()
+		return
+	if ambush_style == &"zetsu":
+		body.hold_zetsu(0.6) # Dark all the way in.
+	if d <= RivalBrain.STRIKE_RANGE:
+		strike_now(who)
+		return
+	body.chase(_stand_near(who.global_position), RivalBrain.CLOSE_SPEED)
+
+
+## In reach (or struck first): the fight begins, no bow.
+func strike_now(who: Node3D) -> void:
+	if body == null or body.dead or (body.in_bout and body.phase != SparringPartner.Phase.BOWING_OUT):
+		return
+	if body.phase == SparringPartner.Phase.BOWING_OUT:
+		body.chase(body.global_position) # Drops what is left of the last bout.
+	if ambush_style == &"zetsu":
+		body.stop_working() # Out of Zetsu: the aura comes back with the blow.
+		body.flare_ren(0.4)
+	_ambush_bout = true
+	_player_yielded = false
+	attack_state = &"fighting"
+	print("[rival] %s strikes (%s)" % [identity.given, ambush_reason])
+	body.ambush(who)
+	if body.in_bout:
+		_set_task(Task.BOUT)
+	else:
+		_ambush_bout = false
+		give_up_ambush()
+
+
+## It lets them go: a parting word, then back to the hunt; not again for a while.
+func give_up_ambush() -> void:
+	var pid := id_of(_ambush_target)
+	_ambush_target = null
+	_ambush_bout = false
+	if pid != "":
+		_cool_until[pid] = maxf(float(_cool_until.get(pid, -INF)), _clock + RivalBrain.ESCAPE_COOLDOWN)
+	attack_state = &"cooldown" if pid != "" else &""
+	if body and near and not body.dead:
+		_bark(&"ambush_give_up", true)
+		body.stop_working()
+		if body.phase == SparringPartner.Phase.BOWING_OUT:
+			body.chase(body.global_position)
+		body.halt()
+		body._leave_fight_mode()
+	print("[rival] %s gives up on %s" % [identity.given, pid])
+	if task == Task.AMBUSH:
+		_resume()
+
+
+## They ran out of the bout it started: after them, while it still can.
+## Gives up at once when they're already too far (a recall, a ferry).
+## True if it took the ending in hand.
+func _resume_chase(who: Node3D) -> bool:
+	if who == null or not is_instance_valid(who) or body == null or body.dead:
+		return false
+	_ambush_target = who
+	var d := _flat(who.global_position, position_now())
+	if not near or not brain.keeps_chasing(d, 0.0, _chase_for) or not fight_allowed(who):
+		give_up_ambush()
+		_set_task(Task.IDLE)
+		return true
+	attack_state = &"closing"
+	_set_task(Task.AMBUSH)
+	body.chase(_stand_near(who.global_position), RivalBrain.CLOSE_SPEED)
+	return true
+
+
+## Having beaten someone it ambushed: a lift working on them, if it has one
+## and they're in reach (the island refuses a latched or grace-shielded case).
+func _lift_after_ambush(who: Node3D) -> void:
+	var pid := id_of(who)
+	if pid == "" or not held_workings().has(&"lift") or in_grace(pid):
+		return
+	if _flat(who.global_position, position_now()) > RivalBrain.AMBUSH_LIFT_REACH:
+		return
+	_use(&"lift", pid)
+
+
 # --- Bouts ----------------------------------------------------------------------------
 
 func on_bout_started() -> void:
@@ -1225,6 +1505,8 @@ func on_bout_started() -> void:
 		_set_task(Task.BOUT)
 		if body and body.opponent and body.opponent.is_in_group(&"player"):
 			_player_yielded = false
+			if _ambush_bout:
+				attack_state = &"fighting"
 
 
 func _step_bout(dt: float) -> void:
@@ -1260,6 +1542,15 @@ func on_bout_ended(outcome: String, opponent: Node) -> void:
 		return
 	var other := _bout_with
 	_bout_with = null
+	var was_ambush := _ambush_bout
+	_ambush_bout = false
+	var with_player := opponent != null and is_instance_valid(opponent) and opponent.is_in_group(&"player")
+	if with_player:
+		# Any fight with them (ambush or challenge): not again for a while.
+		_cool_until[id_of(opponent)] = _clock + RivalBrain.AMBUSH_COOLDOWN
+		attack_state = &"cooldown"
+	if was_ambush and with_player and outcome == "abandoned" and _resume_chase(opponent as Node3D):
+		return
 	if outcome == "yielded":
 		_report_yield()
 		if other and other.body and other.body.in_bout:
@@ -1276,12 +1567,15 @@ func on_bout_ended(outcome: String, opponent: Node) -> void:
 			var pid := id_of(opponent)
 			if island and pid != "" and not in_grace(pid):
 				island.report_yield(pid)
+				if was_ambush:
+					_lift_after_ambush(opponent as Node3D)
 	_set_task(Task.IDLE)
 
 
 ## The island says someone yielded: if it is the player it is fighting, it
 ## stops pressing them.
 func _on_visitor_yielded(visitor: String) -> void:
+	_yielded_at[visitor] = _clock
 	if body == null or not body.in_bout or visitor != id_of(body.opponent):
 		return
 	_player_yielded = true
@@ -1312,6 +1606,8 @@ func _mark_dead() -> void:
 		return
 	task = Task.DEAD
 	path.clear()
+	attack_state = &""
+	_ambush_bout = false
 	gone.emit(self)
 
 

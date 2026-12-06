@@ -6,8 +6,11 @@ extends SceneTree
 ## without it), pocketing (and a greedy one's delay), yield against death
 ## (the rule, the island's reports, and a real body killed by a hard clean
 ## blow), arrival grace, off-screen fights, workings, the pace (a simulated
-## uninterrupted hunt finishes in roughly an hour to an hour and a half), and
-## every temperament's voice. Run headless:
+## uninterrupted hunt finishes in roughly an hour to an hour and a half),
+## every temperament's voice, and the hostile side: the ambush decision table
+## per temperament with its gates, the chase and giving up, and a real body
+## that tells, closes in and opens a bout without a bow, lets a runaway go,
+## and lifts from a beaten visitor. Run headless:
 ##   godot --headless --path . -s tests/test_island_rivals.gd
 ## Exits with code 1 if any check fails.
 ##
@@ -90,10 +93,15 @@ func _initialize() -> void:
 	_test_workings()
 	_test_pace()
 	_test_lines()
+	_test_ambush_table()
+	_test_ambush_context()
 	await _test_real_body()
 	await _test_real_rival_bout()
 	await _test_real_beast()
 	_test_real_sources()
+	await _test_real_ambush()
+	await _test_real_ambush_lift()
+	await _test_real_ambush_run()
 	print("%d/%d checks passed" % [_checks - _failures, _checks])
 	_world.queue_free()
 	await process_frame
@@ -817,3 +825,341 @@ func _test_real_sources() -> void:
 
 func SlipSourceTrial(id: StringName) -> StringName:
 	return load("res://scripts/island/slips/slip_source.gd").trial_for(SlipCatalog.entry(id))
+
+
+# --- The hostile side: ambushes -------------------------------------------------------------
+
+const H := RivalIdentity.Hunt
+
+
+## A neutral meeting: both healthy, the same slips, nobody far ahead, in
+## range with a clear line. Overrides on top.
+func _odds(over := {}) -> Dictionary:
+	var ctx := {"health": 1.0, "their_health": 1.0, "their_ap": 1.0, "their_power": 0.6, "their_slips": 3,
+		"mine": 3, "best_other": 3, "grace": false, "cooldown": false, "mercy": false, "busy": false,
+		"dist": 8.0, "sight": true, "zetsu": false}
+	for k in over:
+		ctx[k] = over[k]
+	return ctx
+
+
+func _brain_of(hunt: int, power := 0.6, level := 1, can_in := false) -> RivalBrain:
+	var b := RivalBrain.new(hunt * 7 + 1)
+	b.hunt = hunt
+	b.power = power
+	b.level = level
+	b.can = RivalIdentity.techniques_for(3 if can_in else level)
+	return b
+
+
+func _test_ambush_table() -> void:
+	var neutral := _odds()
+	var richer := _odds({"their_slips": 6})
+	var weak := _odds({"their_health": 0.35})
+	var spent := _odds({"their_ap": 0.2})
+	var behind := _odds({"best_other": 7})
+	var expect := {
+		H.RUTHLESS: [&"on_sight", &"on_sight", &"on_sight", &"on_sight", &"on_sight"],
+		H.GREEDY: [&"", &"richer", &"weak", &"weak", &"behind"],
+		H.SLY: [&"", &"richer", &"weak", &"weak", &"behind"],
+		H.CAUTIOUS: [&"", &"", &"", &"", &""],
+		H.SCHOLAR: [&"", &"", &"", &"", &""],
+	}
+	for hunt: int in expect:
+		var b := _brain_of(hunt)
+		var got := []
+		for ctx in [neutral, richer, weak, spent, behind]:
+			got.append(b.should_ambush(ctx))
+		_check("%s: who it turns on at even power (neutral, richer, weak, spent, behind)" % RivalIdentity.HUNT_NAMES[hunt],
+			got == expect[hunt], str(got))
+	# Cautious and scholar: only the weak, and only when stronger.
+	for hunt: int in [H.CAUTIOUS, H.SCHOLAR]:
+		var strong := _brain_of(hunt, 0.85)
+		_check("%s stronger: turns on the weak" % RivalIdentity.HUNT_NAMES[hunt], strong.should_ambush(weak) == &"weak")
+		_check("...and the spent", strong.should_ambush(spent) == &"weak")
+		_check("...never on the rich or the leader", strong.should_ambush(richer) == &"" and strong.should_ambush(behind) == &"")
+		_check("...not on a weak one it can't read and isn't above", _brain_of(hunt, 0.6).should_ambush(_odds({"their_health": 0.35, "their_power": -1.0})) == &"")
+	# The Fox weighs who it picks; the Magpie doesn't.
+	var outmatched := _odds({"their_slips": 6, "their_power": 1.0})
+	_check("sly: not a richer visitor far above it", _brain_of(H.SLY, 0.6).should_ambush(outmatched) == &"")
+	_check("...unless they're weak", _brain_of(H.SLY, 0.6).should_ambush(_odds({"their_power": 1.0, "their_health": 0.3})) == &"weak")
+	_check("greedy: a richer visitor whatever their power", _brain_of(H.GREEDY, 0.35).should_ambush(outmatched) == &"richer")
+	_check("an unread case is not 'richer'", _brain_of(H.GREEDY).should_ambush(_odds({"their_slips": -1, "best_other": -1})) == &"")
+	# The gates hold for everyone, the Hook included.
+	var hook := _brain_of(H.RUTHLESS)
+	var greedy := _brain_of(H.GREEDY)
+	_check("no ambush in arrival grace", hook.should_ambush(_odds({"grace": true})) == &"")
+	_check("no ambush on cooldown after a fight", hook.should_ambush(_odds({"cooldown": true})) == &"")
+	_check("no ambush moments after they yielded", hook.should_ambush(_odds({"mercy": true})) == &"")
+	_check("no ambush while they're in a bout or a talk", hook.should_ambush(_odds({"busy": true})) == &"")
+	_check("nobody finishes off the downed", greedy.should_ambush(_odds({"their_health": 0.2})) == &""
+		and hook.should_ambush(_odds({"their_health": 0.2})) == &"")
+	_check("a hurt rival holds back", greedy.should_ambush(_odds({"their_slips": 6, "health": 0.45})) == &"")
+	_check("...the Hook goes in hurt, but not half dead", hook.should_ambush(_odds({"health": 0.45})) == &"on_sight"
+		and hook.should_ambush(_odds({"health": 0.3})) == &"")
+	_check("no line of sight, no ambush", hook.should_ambush(_odds({"sight": false})) == &"")
+	_check("aggro range 12..15 m by temperament", is_equal_approx(hook.aggro_range(), 15.0)
+		and is_equal_approx(greedy.aggro_range(), 13.0) and is_equal_approx(_brain_of(H.CAUTIOUS).aggro_range(), 12.0))
+	_check("out of range, no ambush", hook.should_ambush(_odds({"dist": 16.0})) == &""
+		and greedy.should_ambush(_odds({"dist": 14.0, "their_slips": 6})) == &"")
+	_check("Zetsu hides you: only the eyes find you, at half the range", hook.should_ambush(_odds({"dist": 9.0, "zetsu": true})) == &""
+		and hook.should_ambush(_odds({"dist": 7.0, "zetsu": true})) == &"on_sight")
+	_check("is it hostile at all (range ignored)", hook.should_ambush(_odds({"dist": 90.0, "sight": false}), true) == &"on_sight"
+		and greedy.should_ambush(_odds({"dist": 90.0}), true) == &"")
+	# Deterministic: no dice, the same odds the same answer, whatever the seed.
+	var same := true
+	for i in 40:
+		var b := RivalBrain.new(i * 977)
+		b.hunt = H.SLY
+		same = same and b.should_ambush(richer) == &"richer" and b.should_ambush(neutral) == &""
+	_check("the decision is deterministic (no dice, any seed)", same)
+	# The tell and the chase.
+	var tells := []
+	for level in 4:
+		tells.append(_brain_of(H.GREEDY, 0.6, level).tell_seconds())
+	_check("a short tell before it commits (0.6..1.0 s, quicker by tier)", tells.min() >= 0.6 and tells.max() <= 1.0
+		and tells[0] > tells[2], str(tells))
+	_check("Adepts sneak in Zetsu; the Lantern and Ledger never sneak; others flare",
+		_brain_of(H.SLY, 0.85, 2, true).tell_style() == &"zetsu" and _brain_of(H.RUTHLESS, 0.85, 2, true).tell_style() == &"zetsu"
+		and _brain_of(H.CAUTIOUS, 0.85, 2, true).tell_style() == &"flare" and _brain_of(H.RUTHLESS, 0.6, 1).tell_style() == &"flare")
+	_check("it keeps chasing while you're close", greedy.keeps_chasing(10.0, 0.0, 5.0))
+	_check("past 25 m most give up after a few seconds", not greedy.keeps_chasing(30.0, 6.0, 12.0)
+		and not _brain_of(H.CAUTIOUS).keeps_chasing(30.0, 3.0, 8.0))
+	_check("...the Hook keeps on longer", hook.keeps_chasing(30.0, 6.0, 12.0) and not hook.keeps_chasing(30.0, 10.0, 15.0))
+	_check("a recall or ferry (far away at once) ends the chase", not hook.keeps_chasing(RivalBrain.LOST_RANGE + 1.0, 0.0, 1.0))
+	_check("no endless chases", not greedy.keeps_chasing(10.0, 0.0, RivalBrain.PURSUIT_MAX + 1.0)
+		and hook.keeps_chasing(10.0, 0.0, RivalBrain.PURSUIT_MAX + 1.0) and not hook.keeps_chasing(10.0, 0.0, RivalBrain.PURSUIT_MAX_RUTHLESS + 1.0))
+	_check("every reason has its bark", RivalLines.ambush_key(&"richer") == &"ambush_rich" and RivalLines.ambush_key(&"weak") == &"ambush_weak"
+		and RivalLines.ambush_key(&"behind") == &"ambush_behind" and RivalLines.ambush_key(&"on_sight") == &"ambush_sight")
+
+
+const STANDIN := """
+extends Node3D
+## The player as a rival sees it: a body in group player with health (and,
+## when set, a combat that takes blows without feeling them).
+var health := 100.0
+var max_health := 100.0
+var aura: AuraState = null
+var combat = null
+func _ready() -> void:
+	add_to_group(&\"player\")
+"""
+
+const STANDIN_COMBAT := """
+extends RefCounted
+var health := 100.0
+var max_health := 100.0
+var hits := 0
+var striking := false
+var guarding := false
+var guard_broken_now := false
+var seq = null
+func hit_stop(_s: float) -> void:
+	pass
+func cancel() -> void:
+	pass
+func receive_strike(_strike) -> DamageModel.Result:
+	hits += 1
+	return DamageModel.Result.new()
+"""
+
+
+func _standin(session: Node, at: Vector3) -> Node3D:
+	var script := GDScript.new()
+	script.source_code = STANDIN
+	script.reload()
+	var p: Node3D = script.new()
+	p.name = "Player"
+	_world.add_child(p)
+	p.global_position = at
+	session.request_arrive("you", "You")
+	session.register_body("you", p)
+	return p
+
+
+## An identity of temperament `hunt` (searching seeds: index 0's temperament
+## is the island seed's rotation).
+func _rival_with(hunt: int, player_level := 0) -> RivalIdentity:
+	for s in range(1, 400):
+		var id := RivalIdentity.make(s, 0, player_level)
+		if id.hunt == hunt and id.level < OpponentTier.Level.ADEPT:
+			return id
+	return null
+
+
+## The hunter reads the odds off the island and the player's body.
+func _test_ambush_context() -> void:
+	_clear_world()
+	var session := _session(141)
+	var p := _standin(session, Vector3(0, 0, 8))
+	var id := _rival_with(H.GREEDY)
+	var h := _hunter(session, id, Vector3.ZERO)
+	session.state.clock = 100.0
+	p.health = 30.0
+	var aura := AuraState.new()
+	aura.reserve = aura.reserve * 0.5
+	p.aura = aura
+	var reg := _register_of(&"hidden")
+	session.state.grant("you", reg[0], &"test")
+	session.state.grant("you", reg[1], &"test")
+	var ctx: Dictionary = h.ambush_context(p)
+	_check("it reads your health", is_equal_approx(float(ctx.their_health), 0.3), str(ctx.their_health))
+	_check("...your AP", absf(float(ctx.their_ap) - aura.reserve_ratio) < 0.01, str(ctx.their_ap))
+	_check("...and weighs your case with Gyo (loose slips too)", int(ctx.their_slips) == 2 and int(ctx.mine) == 0, str(ctx.their_slips))
+	_check("...and the distance", absf(float(ctx.dist) - 8.0) < 0.01)
+	aura.set_mode(AuraState.Mode.ZETSU)
+	ctx = h.ambush_context(p)
+	_check("in Zetsu your case can't be weighed", int(ctx.their_slips) == -1 and bool(ctx.zetsu))
+	aura.set_mode(AuraState.Mode.TEN)
+	h.knowledge["you"] = {"count": 5, "t": 0.0}
+	_check("a glance's count beats a guess", int(h.ambush_context(p).their_slips) == 5)
+	h.knowledge.clear()
+	_check("weak and richer: the Magpie is hostile", h.is_hostile())
+	session.state.clock = 0.0
+	_check("...not while you're in arrival grace", not h.is_hostile() and not h.try_ambush(p))
+	session.state.clock = 100.0
+	var fired := []
+	h.ambush_started.connect(func(t: String) -> void: fired.append(t))
+	_check("it turns on you", h.try_ambush(p) and fired == ["you"] and h.attack_state == &"tell"
+		and h.task == _task.AMBUSH and h.ambush_reason == &"richer", "%s %s" % [fired, h.attack_state])
+	h.think(0.2) # Body-less: nothing to close with; it lets go.
+	_check("...without a body to fight with it gives up, and cools off", h.attack_state == &"cooldown"
+		and h.task != _task.AMBUSH and not h.is_hostile())
+	_check("...and won't turn on you again for a while", not h.try_ambush(p))
+	_clear_world()
+
+
+## Frames until `cond` holds (or `limit` frames pass); returns frames waited.
+func _until(cond: Callable, limit: int) -> int:
+	var n := 0
+	while n < limit and not cond.call():
+		await physics_frame
+		n += 1
+	return n
+
+
+## A real ruthless body: it notices you at ~10 m, tells (bark, stance, Ren),
+## runs in, opens the bout with no bow; you get away (a recall-sized jump),
+## it lets you go and cools off.
+func _test_real_ambush() -> void:
+	_clear_world()
+	_floor()
+	var session := _session(151)
+	var p := _standin(session, Vector3(0, 0, 50))
+	var id := _rival_with(H.RUTHLESS)
+	var h := _bodied(session, id, Vector3(0, 0.05, 39))
+	session.state.clock = 100.0
+	h.hunting_for = 1e6
+	h.hold_for(1e6) # Standing about: free to notice you.
+	var fired := []
+	h.ambush_started.connect(func(t: String) -> void: fired.append(t))
+	await _until(func() -> bool: return not fired.is_empty(), 120)
+	_check("the Hook turns on you on sight (~11 m)", fired == ["you"] and h.attack_state == &"tell", "%s %s" % [fired, h.attack_state])
+	_check("...with a bark and its stance", h.body.barks.last_key == &"ambush_sight" and h.body._goal.fight > 0.5,
+		"%s fight %.2f" % [h.body.barks.last_key, h.body._goal.fight])
+	_check("...and a Ren flare", h.body.aura.mode == AuraState.Mode.REN, str(h.body.aura.mode))
+	_check("...no bow-in offered meanwhile", not h.accepts_player())
+	var tell_frames := await _until(func() -> bool: return h.attack_state != &"tell", 120)
+	_check("the tell lasts about a second", tell_frames >= 30 and tell_frames <= 75, "%d frames" % tell_frames)
+	_check("then it closes in", h.attack_state == &"closing")
+	await _until(func() -> bool: return h.attack_state == &"fighting", 600)
+	_check("in reach it strikes: a real bout", h.attack_state == &"fighting" and h.body.in_bout and h.body.opponent == p)
+	await _frames(3)
+	_check("...with no bow (straight to fighting)", h.body.phase == 2, str(h.body.phase)) # Phase.FIGHTING (SparringPartner names an autoload)
+	_check("...the bout HUD on your screen, the ambush banner up", h.body.hud.visible and h.body.hud._banner_kanji == "襲")
+	_check("it is hostile", h.is_hostile())
+	# A recall: you're suddenly far away. The bout lapses, and it lets you go.
+	p.global_position = h.body.global_position + Vector3(0, 0, RivalBrain.LOST_RANGE + 6.0)
+	Engine.time_scale = 3.0
+	await _until(func() -> bool: return h.attack_state == &"cooldown", 60 * 12)
+	Engine.time_scale = 1.0
+	_check("out of reach, it gives you up", h.attack_state == &"cooldown" and not h.body.in_bout, h.attack_state)
+	_check("...with a parting word", h.body.barks.last_key == &"ambush_give_up", str(h.body.barks.last_key))
+	_check("...and leaves you alone for a while", not h.is_hostile() and not h.try_ambush(p))
+	_clear_world()
+
+
+## Beaten in an ambush, you yield your loose slips; a hostile rival with a
+## lift working in reach takes a pocketed one too. Nobody finishes you off.
+func _test_real_ambush_lift() -> void:
+	_clear_world()
+	_floor()
+	var session := _session(161)
+	var p := _standin(session, Vector3(0, 0, 41.5))
+	var combat_script := GDScript.new()
+	combat_script.source_code = STANDIN_COMBAT
+	combat_script.reload()
+	p.combat = combat_script.new()
+	var id := _rival_with(H.GREEDY)
+	var h := _bodied(session, id, Vector3(0, 0.05, 39))
+	session.state.clock = 100.0
+	h.hunting_for = 1e6
+	h.hold_for(1e6)
+	var reg := _register_of(&"hidden")
+	session.state.grant("you", reg[0], &"test")
+	session.state.pocket("you", 0)
+	session.state.grant("you", reg[1], &"test") # Loose.
+	var lift := SlipCatalog.working_for(&"lift")
+	session.state.grant(id.visitor_id, lift, &"test")
+	session.state.pocket(id.visitor_id, 0)
+	h._pocket_wait = 1e9
+	await _until(func() -> bool: return h.attack_state == &"fighting", 300)
+	_check("richer than it: the Magpie ambushes", h.attack_state == &"fighting" and h.ambush_reason == &"richer",
+		"%s %s" % [h.attack_state, h.ambush_reason])
+	await _frames(30)
+	p.combat.health = 10.0 # Spent: the bout stops.
+	p.health = 10.0
+	Engine.time_scale = 3.0
+	await _until(func() -> bool: return not h.body.in_bout, 60 * 6)
+	await _frames(10)
+	Engine.time_scale = 1.0
+	_check("the bout stops at your yield point", not h.body.in_bout)
+	_check("you yield: the loose slip dissolves", session.state.held_by("you", reg[1]) == 0)
+	_check("it lifts your pocketed slip", session.state.held_by("you", reg[0]) == 0 and session.state.held_by(id.visitor_id, reg[0]) == 1
+		and session.state.held_by(id.visitor_id, lift) == 0)
+	_check("...and stops there (no blow on the downed, no second ambush)", h.attack_state == &"cooldown" and not h.try_ambush(p))
+	_clear_world()
+
+
+## You see it coming and run: it chases at its closing speed, you outrun it
+## at a run, and past 25 m it gives up after a few seconds.
+func _test_real_ambush_run() -> void:
+	_clear_world()
+	var ground := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(60, 1, 220)
+	shape.shape = box
+	ground.add_child(shape)
+	_world.add_child(ground)
+	ground.global_position = Vector3(0, -0.5, 40)
+	var session := _session(171)
+	var p := _standin(session, Vector3(0, 0, -29))
+	var id := _rival_with(H.GREEDY)
+	var h := _bodied(session, id, Vector3(0, 0.05, -40))
+	session.state.clock = 100.0
+	h.hunting_for = 1e6
+	h.hold_for(1e6)
+	session.state.grant("you", _register_of(&"hidden")[0], &"test")
+	await _until(func() -> bool: return h.attack_state == &"closing", 240)
+	_check("it comes for you", h.attack_state == &"closing", h.attack_state)
+	var frames := 0
+	var ran_from := p.global_position.z
+	var closest := INF
+	while frames < 60 * 45 and h.attack_state == &"closing":
+		await physics_frame
+		frames += 1
+		p.global_position.z += 4.5 / 60.0 # The player's run.
+		closest = minf(closest, _flat_d(p.global_position, h.body.global_position))
+	var gap := _flat_d(p.global_position, h.body.global_position)
+	print("      (ran %.0f m in %.1f s; gap %.1f m when it stopped, closest %.1f m)" % [p.global_position.z - ran_from,
+		frames / 60.0, gap, closest])
+	_check("you outrun it at a run and it gives up past 25 m", h.attack_state == &"cooldown" and gap > RivalBrain.GIVE_UP_RANGE
+		and not h.body.in_bout, "%s gap %.1f" % [h.attack_state, gap])
+	_check("...it never caught you", closest > RivalBrain.STRIKE_RANGE, "%.1f" % closest)
+	_check("...and it goes back to the hunt", h.task != _task.AMBUSH)
+	_clear_world()
+
+
+static func _flat_d(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()

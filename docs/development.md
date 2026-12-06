@@ -67,6 +67,7 @@ godot --path . -- --autotest="$OUT" --suite=combat_moves,ryu_split
 
   The pairs are `net_host`/`net_client`, `net_social_*` and `net_spar_*`. `net_quad` is one host plus three clients (`--quad=host` / `--quad=client`; the clients can run headless).
 - **Write output to a fresh `mktemp -d`, never inside the repo.** Look at the screenshots, then delete the PNGs; old screenshots once filled 45 GB of disk. Kill leftover `godot` processes when you abandon a run.
+- **Island suites:** `island_world`, `island_slips`, `island_ui`, `island_rivals` (shared helpers in `island_common.gd`) drive Fudajima end to end: the crossings, every slip source, the HUD and case panel, every working, win and death, rivals and ambushes. They run in one process in about 10 minutes.
 - **The full set** (every suite, in batches) takes most of an hour and takes over the machine. Run it before a release or at the end of a round, not for small changes.
 
 | Group | Suites |

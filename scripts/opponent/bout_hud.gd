@@ -131,26 +131,38 @@ func _player_gyo() -> float:
 	return smoothstep(0.15, 0.6, flow.gyo_strength) * player.nen.aura.stats.gyo_clarity
 
 
+## The bars' line: TOP, or under Fudajima's register strip (top centre,
+## taller with loose slips), which the bars used to run through.
+func _top() -> float:
+	var island_hud := get_tree().get_first_node_in_group(&"island_hud") if is_inside_tree() else null
+	if island_hud and island_hud.has_method(&"strip_rect"):
+		var strip: Rect2 = island_hud.call(&"strip_rect")
+		if strip.size.y > 0.0:
+			return maxf(TOP, strip.end.y + 26.0)
+	return TOP
+
+
 func _draw_canvas() -> void:
 	var view := _canvas.get_viewport_rect().size
 	var a := _shown * _shown * (3.0 - 2.0 * _shown)
 	var font := ThemeDB.fallback_font
+	var top := _top()
 	if a > 0.01 and partner:
 		var ratios := _ratios()
 		var mid := view.x * 0.5
-		_bar(Vector2(mid - 40.0 - BAR_W, TOP), ratios[0], _trail[0], _flash[0], a, false)
-		_bar(Vector2(mid + 40.0, TOP), ratios[1], _trail[1], _flash[1], a, true)
-		_canvas.draw_string(font, Vector2(mid - 40.0 - BAR_W, TOP - 8.0), "YOU", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(INK, a))
+		_bar(Vector2(mid - 40.0 - BAR_W, top), ratios[0], _trail[0], _flash[0], a, false)
+		_bar(Vector2(mid + 40.0, top), ratios[1], _trail[1], _flash[1], a, true)
+		_canvas.draw_string(font, Vector2(mid - 40.0 - BAR_W, top - 8.0), "YOU", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(INK, a))
 		var label := "%s  ·  %s" % [partner.display_name.to_upper(), OpponentTier.NAMES[partner.level].to_upper()]
-		_canvas.draw_string(font, Vector2(mid + 40.0, TOP - 8.0), label, HORIZONTAL_ALIGNMENT_RIGHT, BAR_W, 14, Color(INK, a))
-		_canvas.draw_string(_kanji, Vector2(mid - 14.0, TOP + 12.0), "対", HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color(INK, a * 0.8))
+		_canvas.draw_string(font, Vector2(mid + 40.0, top - 8.0), label, HORIZONTAL_ALIGNMENT_RIGHT, BAR_W, 14, Color(INK, a))
+		_canvas.draw_string(_kanji, Vector2(mid - 14.0, top + 12.0), "対", HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color(INK, a * 0.8))
 		if partner.round_seconds > 0.0:
 			var left := maxf(partner.round_left, 0.0)
 			var clock := "%d:%02d" % [floori(left / 60.0), floori(fmod(left, 60.0))]
 			var low := left < 10.0
-			_canvas.draw_string(_serif, Vector2(mid - 40.0, TOP + 36.0), clock, HORIZONTAL_ALIGNMENT_CENTER, 80.0, 16,
+			_canvas.draw_string(_serif, Vector2(mid - 40.0, top + 36.0), clock, HORIZONTAL_ALIGNMENT_CENTER, 80.0, 16,
 				Color(Color(1.0, 0.78, 0.6) if low else INK, a * 0.85))
-		_reading(Vector2(mid + 40.0, TOP + 26.0), a)
+		_reading(Vector2(mid + 40.0, top + 26.0), a)
 	_draw_banner(view)
 	_draw_card(view)
 
@@ -231,7 +243,9 @@ func _draw_banner(view: Vector2) -> void:
 		return
 	var t := _banner_age / BANNER_TIME
 	var a := smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.65, 1.0, t))
-	var y := view.y * 0.24
+	# Under the bars and a combat tip's plate when the island strip pushes
+	# them down (the 死 / 襲 calls landed on the plate).
+	var y := maxf(view.y * 0.24, _top() + 190.0) if _top() > TOP else view.y * 0.24
 	var size := 64
 	var w := _kanji.get_string_size(_banner_kanji, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	_canvas.draw_string(_kanji, Vector2(view.x * 0.5 - w * 0.5 + 2.0, y + 2.0), _banner_kanji, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(0, 0, 0, 0.5 * a))

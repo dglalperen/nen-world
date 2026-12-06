@@ -355,6 +355,19 @@ func _fight_nearby() -> bool:
 	return false
 
 
+## The plate's top: 13% down, or on Fudajima under the register strip
+## (which grows a row with loose slips and ran straight through the plate)
+## and the line a bout's health bars take under it (BoutHud._top).
+func _top() -> float:
+	var top := size.y * 0.13
+	var island_hud := get_tree().get_first_node_in_group(&"island_hud") if is_inside_tree() else null
+	if island_hud and island_hud.has_method(&"strip_rect"):
+		var strip: Rect2 = island_hud.call(&"strip_rect")
+		if strip.size.y > 0.0:
+			top = maxf(top, strip.end.y + 60.0) # Room for a bout's health bars between.
+	return top
+
+
 func _draw() -> void:
 	if _tip.is_empty() or _alpha <= 0.001:
 		return
@@ -374,7 +387,7 @@ func _draw() -> void:
 	var pad := Vector2(18.0, 12.0) * scale_
 	var height := size_ * 1.6 + title_size * 1.6 + pad.y * 2.0
 	var rise := (1.0 - UiStyle.smooth(_alpha)) * 10.0
-	var rect := Rect2((size.x - total) * 0.5 - pad.x, size.y * 0.13 + rise, total + pad.x * 2.0, height)
+	var rect := Rect2((size.x - total) * 0.5 - pad.x, _top() + rise, total + pad.x * 2.0, height)
 	var plate := UiStyle.panel()
 	plate.bg_color.a *= _alpha
 	plate.border_color.a *= _alpha
