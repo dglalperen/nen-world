@@ -472,9 +472,9 @@ func _steer(delta: float) -> void:
 		_seek_target = _find_seek_target()
 	if _seek_target == null:
 		return
-	var aim := _seek_target.global_position + Vector3.UP * 1.1
-	if _seek_target.has_method("get_aim_point"):
-		aim = _seek_target.get_aim_point()
+	# Strike.aim_point: a body's chest, or down at a low target (a chest, a
+	# hovering beast) instead of the air over it.
+	var aim := Strike.aim_point(_seek_target)
 	var want := (aim - global_position).normalized()
 	var angle := _direction.angle_to(want)
 	if angle < 0.0001:
@@ -499,7 +499,7 @@ func _find_seek_target() -> Node3D:
 		if target == null or target == shooter or seen.has(target):
 			continue
 		seen[target] = true
-		var to := target.global_position + Vector3.UP * 1.1 - global_position
+		var to := Strike.aim_point(target) - global_position
 		var angle := rad_to_deg(_direction.angle_to(to))
 		if angle > SEEK_CONE:
 			continue

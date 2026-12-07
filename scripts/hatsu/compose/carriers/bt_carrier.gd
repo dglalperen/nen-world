@@ -183,11 +183,15 @@ static func reachable_of(node: Object) -> Node3D:
 	return node as RigidBody3D
 
 
-## Where on `target` an ability aims (a body's chest, a prop's centre).
+## Where on `target` an ability aims (a body's chest, a prop's centre, the
+## top of a low target: Strike.low_aim_y).
 static func aim_point(target: Node3D) -> Vector3:
 	if target is RigidBody3D:
 		return target.global_position
-	return target.global_position + Vector3.UP * 1.1
+	var low := Strike.low_aim_y(target)
+	if not is_nan(low):
+		return Vector3(target.global_position.x, low, target.global_position.z)
+	return target.global_position + Vector3.UP * Strike.CHEST_HEIGHT
 
 
 # --- Aura --------------------------------------------------------------------------

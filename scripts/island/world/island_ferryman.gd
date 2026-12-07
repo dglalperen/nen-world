@@ -6,11 +6,13 @@ extends Node3D
 ## standing at ease (the rig's idle clip), turning to face a visitor and
 ## nodding when spoken to.
 ##
-## He is how both piers are used. Walk up: "[E]  <prompt>" floats over him
-## in the game's interact-prompt style (as Tsumugi's "bow in" does). Press
-## interact: `interacted` fires (the pier decides what happens). He speaks
-## in lines over his head that fade in and out, held long enough to read.
-## Nothing here scales with quality: the Low path is the same man.
+## He is how both piers are used. Walk up: "[E]  <prompt>" shows over him
+## as a screen-space prompt (IslandPrompt: HUD-sized, never clipped by a
+## close camera, readable from the end of the pier). Press interact:
+## `interacted` fires (the pier decides what happens). He speaks in lines
+## over his head on a small speech plate that fades in and out, held long
+## enough to read. Nothing here scales with quality: the Low path is the
+## same man.
 
 signal interacted
 
@@ -24,8 +26,8 @@ var prompt := ""
 var available := true
 var model: Node3D
 var _anim: AnimationPlayer
-var _prompt_label: Label3D
-var _voice: Label3D
+var _prompt_label: IslandPrompt
+var _voice: IslandPrompt
 var _voice_age := 99.0
 var _voice_hold := 0.0
 var _skeleton: Skeleton3D
@@ -45,12 +47,8 @@ func _ready() -> void:
 		_anim.get_animation("idle").loop_mode = Animation.LOOP_LINEAR
 		_anim.play("idle")
 		_anim.seek(randf() * 2.0)
-	_prompt_label = _label(34, 0.0025)
-	_prompt_label.position.y = 2.1
-	_voice = _label(30, 0.0021)
-	_voice.position.y = VOICE_Y
-	_voice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_voice.width = 900.0
+	_prompt_label = IslandPrompt.prompt(self, 2.1)
+	_voice = IslandPrompt.voice(self, VOICE_Y)
 	var body := StaticBody3D.new()
 	body.name = "Body"
 	var shape := CylinderShape3D.new()
@@ -115,25 +113,11 @@ func _hat() -> void:
 		head.add_child(mi)
 
 
-func _label(size: int, pixel: float) -> Label3D:
-	var l := Label3D.new()
-	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	l.no_depth_test = true
-	l.font_size = size
-	l.pixel_size = pixel
-	l.outline_size = 8 if size > 32 else 12
-	l.modulate = Color(0.92, 0.95, 1.0, 0.9)
-	l.outline_modulate = Color(0.04, 0.04, 0.05, 0.85)
-	l.render_priority = 2
-	l.visible = false
-	add_child(l)
-	return l
-
-
 ## Says `text` over his head, held about as long as it takes to read.
 func say(text: String) -> void:
 	_voice.text = text
 	_voice.visible = true
+	_voice.alpha = 0.0
 	_voice_age = 0.0
 	_voice_hold = clampf(1.6 + text.length() * 0.055, 2.5, 7.5)
 	nod()
@@ -166,16 +150,12 @@ func _process(delta: float) -> void:
 	var show := available and not prompt.is_empty() and player_near()
 	_prompt_label.visible = show
 	if show:
-		_prompt_label.text = "%s  %s" % [_hint(), prompt]
-	# The voice fades in, holds, fades out; it rises over the prompt.
+		_prompt_label.offer(_hint(), prompt)
+	# The voice holds while it is read, then fades (IslandPrompt fades it
+	# in and out; the overlay stacks it over the prompt).
 	_voice_age += delta
-	if _voice.visible:
-		var a := smoothstep(0.0, 0.2, _voice_age) * (1.0 - smoothstep(_voice_hold, _voice_hold + UiStyle.FADE_TIME, _voice_age))
-		_voice.modulate.a = a
-		_voice.outline_modulate.a = a * 0.85
-		_voice.position.y = VOICE_Y + (0.28 if show else 0.0) + 0.05 * smoothstep(0.0, 0.4, _voice_age)
-		if _voice_age > _voice_hold + UiStyle.FADE_TIME:
-			_voice.visible = false
+	if _voice.visible and _voice_age > _voice_hold:
+		_voice.visible = false
 	# He turns toward a visitor close by (the whole figure, gently).
 	var p := _player()
 	var want := 0.0

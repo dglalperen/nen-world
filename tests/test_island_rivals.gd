@@ -83,6 +83,7 @@ func _initialize() -> void:
 	_test_identity_determinism()
 	_test_spawn_ids()
 	_test_spawn_skips_barred()
+	_test_landing_framing()
 	_test_planner()
 	_test_take_with_right_skills()
 	_test_pocketing()
@@ -95,8 +96,12 @@ func _initialize() -> void:
 	_test_lines()
 	_test_ambush_table()
 	_test_ambush_context()
+	_test_ambush_announced_once()
+	_test_player_yield_mercy()
 	await _test_real_body()
 	await _test_real_rival_bout()
+	await _test_yield_mercy()
+	await _test_one_blow_one_verdict()
 	await _test_real_beast()
 	_test_real_sources()
 	await _test_real_ambush()
@@ -245,6 +250,55 @@ func _test_spawn_skips_barred() -> void:
 	_check("a survivor comes back with its kept case", h0.visitor_id == "rival:0" and s2.state.case_of("rival:0").count(slip, true) == 1)
 	_check("a survivor starts where it had been", RivalHunter_flat(h0.sim_pos, IslandLayout.place_point(&"marsh")) < 30.0, str(h0.sim_pos))
 	_clear_world()
+
+
+## A fresh landing: the rivals step off ahead of and beside the player (who
+## lands at ARRIVAL facing the town, -z, the camera behind at +z), never on
+## the camera's line to the player, and still one after another.
+func _test_landing_framing() -> void:
+	_clear_world()
+	var me := IslandLayout.ARRIVAL
+	var forward := Vector3(0, 0, -1) # Facing PI, as IslandWorld places the player.
+	var points: Array[Vector3] = []
+	for order in 3:
+		var at: Vector3 = _spawner_script.landing_point(order)
+		points.append(at)
+		_check("landing %d is walkable deck or quay at deck height" % order, IslandLayout.is_walkable(at.x, at.z)
+			and absf(at.y - IslandLayout.PIER_Y) < 0.3, str(at))
+		_check("landing %d is ahead of the player, not behind" % order, (at - me).dot(forward) > 1.0, str(at - me))
+		var clear := INF
+		for dist in [3.0, 4.4, 6.0, 8.0]:
+			for side in [-0.6, 0.0, 0.6]: # The camera a little to either side, too.
+				var cam: Vector3 = me - forward * float(dist) + Vector3(float(side), 0, 0)
+				clear = minf(clear, _seg_dist(Vector2(at.x, at.z), Vector2(cam.x, cam.z), Vector2(me.x, me.z)))
+		_check("landing %d is off the camera's line to the player" % order, clear > 1.0, "%.2f m" % clear)
+	var apart := INF
+	for i in 3:
+		for j in range(i + 1, 3):
+			apart = minf(apart, _flat_d(points[i], points[j]))
+	_check("the landings don't overlap", apart > 1.0, "%.2f m" % apart)
+	var session := _session(4343)
+	var sp: Node3D = _spawner_script.new()
+	sp.island = session
+	sp.with_bodies = false
+	sp.player_level = 1
+	_world.add_child(sp)
+	var at_spots := true
+	var lefts := []
+	for i in sp.hunters.size():
+		var h: Node = sp.hunters[i]
+		at_spots = at_spots and _flat_d(h.sim_pos, points[i]) < 0.01
+		lefts.append(snappedf(h.task_left, 0.1))
+	_check("a fresh island lands its rivals on those spots", at_spots and sp.hunters.size() == 3)
+	_check("...and they still step off one after another", lefts.size() == 3 and lefts[0] < lefts[1] and lefts[1] < lefts[2], str(lefts))
+	_clear_world()
+
+
+## Distance from `p` to the segment a..b.
+static func _seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 1e-6), 0.0, 1.0)
+	return p.distance_to(a + ab * t)
 
 
 func TASK_NAME(h: Node) -> String:
@@ -735,6 +789,86 @@ func _test_real_rival_bout() -> void:
 	_clear_world()
 
 
+## A clean blow on a rival body (`heavy`: hard enough to kill at 0; light
+## enough never to floor it, so a yield is immediate).
+func _blow(body: Node, heavy: bool, damage := 8.0) -> void:
+	var s := _strike(heavy)
+	s.base_damage = damage
+	s.attacker_density = 1.0
+	s.strength = 1.0
+	s.point = body.global_position + Vector3.UP * 1.2
+	s.direction = Vector3.FORWARD
+	body.take_strike(s)
+
+
+## Two rival bodies in a real bout near a stand-in player, past grace.
+func _real_pair(seed_: int) -> Array:
+	_clear_world()
+	_floor()
+	var watcher := Node3D.new()
+	watcher.add_to_group(&"player")
+	_world.add_child(watcher)
+	watcher.global_position = Vector3(0, 0, 60)
+	var session := _session(seed_)
+	session.state.clock = 100.0
+	var a := _bodied(session, RivalIdentity.make(seed_, 0, 1), Vector3(-1.2, 0.05, 40))
+	var b := _bodied(session, RivalIdentity.make(seed_, 1, 1), Vector3(1.2, 0.05, 40))
+	session.state.clock = 200.0
+	a.hunting_for = 1e6
+	b.hunting_for = 1e6
+	await _frames(40)
+	a._start_rival_bout(b)
+	await _until(func() -> bool: return a.body.phase == 2 and b.body.phase == 2, 60 * 6) # Phase.FIGHTING
+	return [session, a, b]
+
+
+## Mercy (the r62 bug): a yielded rival read in_bout and FIGHTING for the
+## beat after its bout ended, and the next blow killed it. Now: a yield ends
+## the fight; no blow kills it until that bout is over; then a fresh one can.
+func _test_yield_mercy() -> void:
+	var got: Array = await _real_pair(181)
+	var a: Node = got[1]
+	_check("a real bout is on", a.body.in_bout and a.body.phase == 2, "phase %d" % a.body.phase)
+	a.body.health = 0.5
+	_blow(a.body, false)
+	_check("a soft blow to 0 makes it yield", a.body.phase == 3 and not a.body.dead and a.body.yielded_now(), # Phase.YIELDING
+		"phase %d health %.1f" % [a.body.phase, a.body.health])
+	_blow(a.body, true)
+	_check("a heavy while it yields does not kill", not a.body.dead and a.alive())
+	var ended := [""]
+	a.body.bout_ended.connect(func(o: String) -> void: ended[0] = o, CONNECT_ONE_SHOT)
+	Engine.time_scale = 3.0
+	await _until(func() -> bool: return ended[0] != "", 60 * 4)
+	Engine.time_scale = 1.0
+	_check("its bout ends as a yield", ended[0] == "yielded", ended[0])
+	_check("...and it no longer reads as fighting in the beat after", a.body.phase != 2 and a.body.yielded_now(),
+		"phase %d in_bout %s" % [a.body.phase, a.body.in_bout])
+	_blow(a.body, true)
+	_check("a heavy in the bout-end beat does not kill", not a.body.dead and a.alive())
+	_check("...nor make it yield again", a.body.phase != 3, "phase %d" % a.body.phase)
+	await _until(func() -> bool: return not a.body.in_bout, 60 * 4)
+	_check("the bout is over", not a.body.in_bout and not a.body.yielded_now())
+	a.body.health = 1.0
+	_blow(a.body, true)
+	_check("a fresh heavy after the bout kills by the ordinary rule", a.body.dead and not a.alive())
+	_clear_world()
+
+
+## One blow, one verdict: a hard clean blow that takes a fighting rival to 0
+## kills it without a yield first (the YIELDS card under the 死 banner); a
+## soft one still yields.
+func _test_one_blow_one_verdict() -> void:
+	var got: Array = await _real_pair(191)
+	var a: Node = got[1]
+	a.body.health = 0.5
+	a.body.barks.last_key = &""
+	_blow(a.body, true)
+	_check("a heavy that takes it to 0 kills it", a.body.dead and not a.alive())
+	_check("...with no yield shown first", a.body.barks.last_key != &"yield" and a.body.phase != 3 and not a.body._yielded_bout,
+		"bark %s phase %d" % [a.body.barks.last_key, a.body.phase])
+	_clear_world()
+
+
 func _test_real_beast() -> void:
 	_clear_world()
 	_floor()
@@ -1026,6 +1160,82 @@ func _test_ambush_context() -> void:
 	_check("...without a body to fight with it gives up, and cools off", h.attack_state == &"cooldown"
 		and h.task != _task.AMBUSH and not h.is_hostile())
 	_check("...and won't turn on you again for a while", not h.try_ambush(p))
+	_clear_world()
+
+
+const FAKE_HUD := """
+extends Node
+var toasts: Array = []
+func _ready() -> void:
+	add_to_group(&\"island_hud\")
+func toast(slip_id: StringName, title: String, detail := \"\", warn := false) -> void:
+	toasts.append([title, detail])
+"""
+
+
+## One ambush is announced once: something taking its task mid-tell (a hold,
+## a rest) and the next look at you puts it back where it was, with no second
+## ambush_started and no second "Ambush" toast.
+func _test_ambush_announced_once() -> void:
+	_clear_world()
+	var hud_script := GDScript.new()
+	hud_script.source_code = FAKE_HUD
+	hud_script.reload()
+	var hud: Node = hud_script.new()
+	_world.add_child(hud)
+	var session := _session(145)
+	var p := _standin(session, Vector3(0, 0, 8))
+	var h := _hunter(session, _rival_with(H.RUTHLESS), Vector3.ZERO)
+	session.state.clock = 100.0
+	var fired := []
+	h.ambush_started.connect(func(t: String) -> void: fired.append(t))
+	_check("the Hook turns on you", h.try_ambush(p) and fired == ["you"] and h.attack_state == &"tell", "%s %s" % [fired, h.attack_state])
+	var tell: float = h.task_left
+	h._clock += 0.3
+	h.hold_for(30.0) # Its task taken mid-tell.
+	_check("...its task taken from it mid-tell", h.task != _task.AMBUSH and h.attack_state == &"tell")
+	var again: bool = h.try_ambush(p)
+	_check("the next look puts it back in the same ambush", again and h.task == _task.AMBUSH and h.attack_state == &"tell"
+		and h.task_left <= tell - 0.29 and h.task_left > 0.0, "task %s left %.2f of %.2f" % [TASK_NAME(h), h.task_left, tell])
+	h.begin_ambush(p, &"on_sight")
+	_check("...announced once (one ambush_started)", fired == ["you"], str(fired))
+	_check("...and one Ambush toast", hud.toasts.size() == 1, str(hud.toasts))
+	_clear_world()
+
+
+## The player's side of mercy (Island.local_struck): a yield, however it
+## came, ends the fight; for YIELD_BEAT no blow kills, then a fresh one can.
+func _test_player_yield_mercy() -> void:
+	_clear_world()
+	var session := _session(146)
+	session.death_beat = 0.0
+	session.request_arrive("you", "You")
+	session.state.clock = IslandRules.ARRIVAL_GRACE + 10.0
+	var died := []
+	var yielded := []
+	session.visitor_died.connect(func(v: String) -> void: died.append(v))
+	session.visitor_yielded.connect(func(v: String) -> void: yielded.append(v))
+	var jab := _strike(false)
+	var heavy := _strike(true)
+	var res := _result(9.0)
+	session.local_struck(0.0, 100.0, jab, res)
+	_check("a soft blow to 0 yields", yielded == ["you"] and died.is_empty() and session.in_yield_beat())
+	session.local_struck(0.0, 100.0, heavy, res)
+	_check("a heavy right after the yield does not kill", died.is_empty() and session.state.is_present("you"), str(died))
+	session._process(session.YIELD_BEAT + 0.1)
+	_check("the beat ends", not session.in_yield_beat())
+	session.local_struck(0.0, 100.0, heavy, res)
+	_check("a fresh heavy after the beat kills by the ordinary rule", died == ["you"], str(died))
+	# A yield a rival reported (it stopped the bout) starts the beat too.
+	var s2 := _session(147)
+	s2.death_beat = 0.0
+	s2.request_arrive("you", "You")
+	s2.state.clock = IslandRules.ARRIVAL_GRACE + 10.0
+	var died2 := []
+	s2.visitor_died.connect(func(v: String) -> void: died2.append(v))
+	s2.report_yield("you")
+	s2.local_struck(0.0, 100.0, heavy, res)
+	_check("beaten by a rival: a blow still in flight can't kill", died2.is_empty() and s2.in_yield_beat())
 	_clear_world()
 
 

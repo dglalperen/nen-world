@@ -195,6 +195,13 @@ const WALL_BOUNCE := 0.35
 const MOMENTUM_FROM := 4.0
 const MOMENTUM_GAIN := 0.25
 const FLYING_HOP := 4.2
+## Aims (cm from the shoulder) below this go at a low target (CombatPose).
+const LOW_AIM_FROM := CombatPose.LOW_AIM_FROM
+## Reach a low strike loses to its bend (m): a fist driven down at a chest
+## travels down, not out, so a jab thrown from where it would reach a
+## standing body fell short (the playtest's jab at 1.25 m). The step-in
+## closes this much more, scaled by how low the aim goes.
+const LOW_STEP_EXTRA := 0.35
 
 ## Multiplayer hooks (set by scripts/net/, unset offline).
 ## A strike on a remote player's puppet (Player.remote) goes to its owner's
@@ -983,6 +990,9 @@ func _begin(move: StrikeMove) -> void:
 		_aim_yaw = atan2(offset.x, offset.z)
 		_target_distance = offset.length()
 		_aim_height = _aim_at_target(target, low)
+		if _aim_height < LOW_AIM_FROM:
+			# Step in further for a low target: the bend spends reach.
+			_target_distance += LOW_STEP_EXTRA * clampf((LOW_AIM_FROM - _aim_height) / 60.0, 0.0, 1.0)
 	else:
 		_aim_yaw = _pick_aim_yaw()
 	# Ko goes into whatever limb this move strikes with (not grabs: hands
@@ -1047,7 +1057,12 @@ func _pick_target(move: StrikeMove = null) -> Node3D:
 
 ## Fist height (skeleton cm from the shoulder) that meets the target's head
 ## (low = 0) or body (low = 1), from this body's own shoulder: a short build
-## reaches up, a tall one down. Targets are taken as an average adult.
+## reaches up, a tall one down. Standing targets are taken as an average
+## adult. A low target (Strike.low_aim_y: a sealed chest, a hovering beast, a
+## breaking stand) is aimed at its own top instead, past the standing clamp:
+## below LOW_AIM_FROM CombatPose bends the body over a downward punch and
+## drops a kick to the shin line, so the swept fist or shin really meets it
+## (it used to pass a metre over a 0.5 m chest).
 func _aim_at_target(target: Node3D, low: float) -> float:
 	if _skeleton == null:
 		return lerpf(aim_high, aim_low, low)
@@ -1057,8 +1072,13 @@ func _aim_at_target(target: Node3D, low: float) -> float:
 		return lerpf(aim_high, aim_low, low)
 	var shoulder := (_skeleton.global_transform * _skeleton.get_bone_global_pose(shoulder_bone).origin).y
 	var goal := target.global_position.y + lerpf(1.52, 1.12, low)
+	var floor_cm := aim_low - 6.0
+	var low_goal := Strike.low_aim_y(target)
+	if not is_nan(low_goal) and low_goal < goal:
+		goal = low_goal
+		floor_cm = CombatPose.LOW_AIM_FLOOR
 	var centimetres := (goal - shoulder) / unit
-	return clampf(centimetres, aim_low - 6.0, aim_high + 10.0)
+	return clampf(centimetres, floor_cm, aim_high + 10.0)
 
 
 ## Strike direction: toward a target in range and in front if there is one,

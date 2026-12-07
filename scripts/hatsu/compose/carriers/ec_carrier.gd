@@ -153,13 +153,10 @@ func overlaps(shape: Shape3D, xform: Transform3D, max_results := 24) -> Array[Di
 	return found
 
 
-## A point to aim at on `target` (its chest for a body).
+## A point to aim at on `target` (its chest for a body, the top of a low
+## one such as a sealed chest or a hovering beast): Strike.aim_point.
 static func aim_point_of(target: Node3D) -> Vector3:
-	if target.has_method(&"get_aim_point"):
-		return target.call(&"get_aim_point")
-	if target is RigidBody3D:
-		return target.global_position
-	return target.global_position + Vector3.UP * 1.1
+	return Strike.aim_point(target)
 
 
 ## A push that belongs to the shape itself (a pillar throwing someone up, a

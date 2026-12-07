@@ -403,6 +403,14 @@ func _test_hud() -> void:
 	await process_frame
 	_check(not hud.panel.is_open() and not paused, "using it closes the case and unpauses")
 	_check(hud.card().get("kind", &"") == &"census", "the census card shows")
+	# Every census row fits its card (each column once lost its last row).
+	var n_rows: int = hud._census_ids(hud.card().data).size()
+	for screen: Vector2 in [Vector2(1600, 900), Vector2(1280, 720), Vector2(1100, 620)]:
+		var lay: Dictionary = hud.card_layout(screen)
+		var per := ceili(n_rows / float(lay.cols))
+		var last := 78.0 + (per - 1) * float(lay.row)
+		_check(last <= (lay.rect as Rect2).size.y - 8.0 and (lay.rect as Rect2).end.x <= screen.x,
+			"census: all %d rows fit at %s (%d cols)" % [n_rows, screen, lay.cols])
 	_check(c.count(census) == 0, "the working is spent")
 	hud.panel.open()
 	hud.panel.page = CasePanel.Page.REGISTER

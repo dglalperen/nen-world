@@ -48,6 +48,12 @@ const LINES := {
 var lines: Dictionary = LINES
 ## Raised over something else shown at head height (the bow-in prompt), metres.
 var lift := 0.0
+## Optional screen-space voice (a Node3D with `text`, e.g. the island's
+## IslandPrompt): when set, lines show there instead of the world label,
+## which grows huge with the camera close and shrinks to a smudge far off.
+## Duck-typed so the valley's barks don't depend on the island. Null keeps
+## the Label3D (the valley's look).
+var voice: Node3D
 var _label: Label3D
 var _call: Label3D
 var _age := 99.0
@@ -123,7 +129,10 @@ func say(key: StringName, force := false) -> String:
 	last_line = line
 	last_key = key
 	_age = 0.0
-	if _label:
+	if voice:
+		voice.set(&"text", line)
+		voice.visible = true
+	elif _label:
 		_label.text = line
 		_label.visible = true
 	return line
@@ -151,6 +160,8 @@ func _process(delta: float) -> void:
 	_clock += delta
 	_quiet = maxf(0.0, _quiet - delta)
 	_age += delta
+	if voice and voice.visible and _age > HOLD:
+		voice.visible = false # It fades itself out.
 	if _label and _label.visible:
 		var a := smoothstep(0.0, 0.15, _age) * (1.0 - smoothstep(HOLD, HOLD + FADE, _age))
 		_label.modulate.a = a

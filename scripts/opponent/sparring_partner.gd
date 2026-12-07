@@ -621,6 +621,11 @@ func end_bout(outcome: String) -> void:
 		if id != _sequence:
 			return
 	else:
+		# The yield was its bow: the bout is over, and the beat until it walks
+		# off is the bow-out. (_yield set FIGHTING only so this sees a bout;
+		# left there, the yielded body fought on for the beat and the next
+		# blow yielded it again, or on the island killed it.)
+		phase = Phase.BOWING_OUT
 		bouts_lost += 1
 	hud.show_bout(false)
 	if outcome == "yielded":

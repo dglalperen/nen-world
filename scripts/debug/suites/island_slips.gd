@@ -186,12 +186,20 @@ func _sealed() -> void:
 	await t.wait(0.9)
 	C.check(t, "sealed: the chest says a Ko tears it", "Ko" in _prompt_text(s), _prompt_text(s))
 	await C.snap(t, "s10_sealed_chest")
-	player.camera_rig.set_view(C.yaw_to(spot, s.global_position) + 0.9, deg_to_rad(-12))
+	# Aim at the chest as a player would: with the camera turned well off it
+	# the strike assist picks the nearest target that way instead (the
+	# shrine's trial stone), which is right, but then the jab never goes at
+	# the chest. A slight turn keeps the side view for the shot.
+	player.camera_rig.set_view(C.yaw_to(spot, s.global_position) + 0.25, deg_to_rad(-12))
 	# A plain jab: the chest is low (0.52 m); does the fist reach it?
 	var n := _struck.size()
 	await t.press_once("attack")
+	var pc: Node = player.combat
+	t.log_line("  jab: striking %s move %s target_d %.2f aim %.0f floor %s" % [pc.striking, str(pc.seq.current.kind) if pc.seq.current else "-",
+		pc._target_distance, pc._aim_height, player.is_on_floor()])
 	await t.wait(0.28)
 	await C.snap(t, "s11_sealed_plain_jab")
+	t.log_line("  jab after: last_strike %s" % (str(pc.last_strike.point) if pc.last_strike else "none"))
 	await t.wait(0.5)
 	C.check(t, "sealed: a plain jab reaches the low chest", _hit_since(n, s), "%d blows landed" % (_struck.size() - n))
 	# A plain roundhouse (a strike, then the kick key) does reach it.

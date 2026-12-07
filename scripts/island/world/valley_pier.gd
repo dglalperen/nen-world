@@ -9,7 +9,8 @@ extends IslandBuilder
 ##
 ## Ask him (interact) and he takes you across: Island.go_to_island() after
 ## the screen eases to black. If the island you last stood on has barred you
-## (you died there), he tells you so and offers a fresh one; ask again to go.
+## (you died there), his prompt is only "ask the ferryman": asked, he tells
+## you so and offers a fresh one ("take the new island"); ask again to go.
 ## Coming back (Island.arriving_from_island), you step off here and he greets
 ## you by how it went (Island.last_outcome).
 ##
@@ -355,7 +356,7 @@ func place_player() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
-	ferryman.prompt = ("take the new island" if _barred_offer else "cross to Fudajima") if _is_allowed_cached() else ""
+	ferryman.prompt = prompt_for(_is_allowed_cached(), _barred_cached(), _barred_offer)
 	boat.position.y = _boat_base.y + 0.04 * sin(_time * 0.8) + 0.015 * sin(_time * 1.9)
 	boat.rotation.z = 0.02 * sin(_time * 0.6 + 0.4)
 	boat.rotation.x = 0.01 * sin(_time * 0.5)
@@ -367,6 +368,23 @@ func _process(delta: float) -> void:
 
 var _allowed_cache := false
 var _allowed_check := 0.0
+var _barred_cache := false
+
+
+## What the ferryman offers (pure, for tests). Barred from the current
+## island, he never offers "cross to Fudajima": asking him first brings the
+## barred line and the fresh island, which is then what he offers.
+static func prompt_for(allowed: bool, barred: bool, offered_fresh: bool) -> String:
+	if not allowed:
+		return ""
+	if offered_fresh:
+		return "take the new island"
+	return "ask the ferryman" if barred else "cross to Fudajima"
+
+
+## Refreshed with the allowed check (_is_allowed_cached runs first each frame).
+func _barred_cached() -> bool:
+	return _barred_cache
 
 
 func _is_allowed_cached() -> bool:
@@ -374,4 +392,5 @@ func _is_allowed_cached() -> bool:
 	if _allowed_check <= 0.0:
 		_allowed_check = 0.5
 		_allowed_cache = _is_allowed()
+		_barred_cache = _barred_here()
 	return _allowed_cache

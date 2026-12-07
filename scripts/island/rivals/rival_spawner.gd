@@ -29,6 +29,13 @@ const PAIR_RANGE := 10.0
 ## they stagger out (seconds before the first, then between each).
 const PIER_SPREAD := 6.0
 const STAGGER := Vector2(3.0, 6.0)
+## A fresh landing: where each rival (in landing order) steps off, as offsets
+## from IslandLayout.ARRIVAL. The player lands there facing the town (-z)
+## with the camera behind them (+z), so these all lie ahead (-z) and to
+## either side, never on the camera's line to the player: someone already
+## on the deck as you arrive stands where you can see them and yourself.
+## Ahead also means they walk off toward town without crossing that line.
+const LANDING := [Vector3(-1.15, 0.0, -2.2), Vector3(1.15, 0.0, -3.6), Vector3(-0.9, 0.0, -5.4)]
 
 ## The island session (the Island autoload unless a test sets one first).
 var island = null
@@ -74,12 +81,13 @@ func spawn_all() -> void:
 func spawn(id: RivalIdentity, resumed := false, order := 0) -> RivalHunter:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = id.seed ^ 0x1b873593
-	var start := _start_point(id, resumed, rng)
+	var start := _start_point(id, resumed, rng, order)
 	var hunter := RivalHunter.new()
 	var body: RivalBody = null
 	if with_bodies:
 		body = RivalBody.new()
-		body.setup_identity(id, start, rng.randf() * TAU)
+		var yaw := rng.randf() * TAU
+		body.setup_identity(id, start, yaw if resumed else PI) # Fresh off the boat: facing the town, as the player does.
 		body.name = "Rival_%s" % id.given
 	if body:
 		add_child(body)
@@ -99,19 +107,25 @@ func spawn(id: RivalIdentity, resumed := false, order := 0) -> RivalHunter:
 	return hunter
 
 
-func _start_point(id: RivalIdentity, resumed: bool, rng: RandomNumberGenerator) -> Vector3:
+func _start_point(id: RivalIdentity, resumed: bool, rng: RandomNumberGenerator, order := 0) -> Vector3:
 	if resumed:
 		var seen: Array = island.state.visitors[id.visitor_id].get("visited", [])
 		var options: Array = seen.filter(func(p: StringName) -> bool: return IslandLayout.PLACES.has(p) and p != &"pier")
 		if not options.is_empty():
 			var p: StringName = options[rng.randi() % options.size()]
 			return IslandLayout.random_walkable(rng, IslandLayout.place_point(p), float(IslandLayout.place(p).radius) * 0.5)
-	# Off the same boat as the player: a little further out along the deck.
-	var i := id.index % 3
-	var at := IslandLayout.ARRIVAL + Vector3((i - 1) * 0.9, 0.0, 2.5 + 1.8 * i)
+	# Off the same boat as the player, a step ahead of them (LANDING).
+	var at := landing_point(order)
 	if IslandLayout.is_walkable(at.x, at.z):
-		return Vector3(at.x, IslandLayout.height_at(at.x, at.z), at.z)
+		return at
 	return IslandLayout.random_walkable(rng, IslandLayout.place_point(&"pier"), PIER_SPREAD)
+
+
+## Where the `order`-th rival of a fresh landing steps off (LANDING), at
+## standing height. Public for tests.
+static func landing_point(order: int) -> Vector3:
+	var at: Vector3 = IslandLayout.ARRIVAL + LANDING[posmod(order, LANDING.size())]
+	return Vector3(at.x, IslandLayout.height_at(at.x, at.z), at.z)
 
 
 ## The player's tier (OpponentTier.Level) from their Nen: free training

@@ -3,7 +3,8 @@ extends Node3D
 ## The living island, added after the land and the buildings: the valley's
 ## clock and its light (WorldTime, which drives the scene's Sun and
 ## WorldEnvironment) and weather (WorldWeather), the island's lanterns
-## (IslandLights), and its sounds: the sea washing on the shores (the
+## (IslandLights), the lift that keeps the forest navigable at dusk
+## (IslandForestLight), and its sounds: the sea washing on the shores (the
 ## valley's water recordings, slowed to a distant surf, swelling and
 ## falling), rain and the night's crickets. `--no-world` after the `--`
 ## leaves it all out, as in the valley.
@@ -16,6 +17,7 @@ const SURF := [Vector2(0.0, -150.0), Vector2(-120.0, -88.0), Vector2(-150.0, 30.
 var time: WorldTime
 var weather: WorldWeather
 var lights: IslandLights
+var forest_light: IslandForestLight
 var _surf: Array[AudioStreamPlayer3D] = []
 var _rain: AudioStreamPlayer
 var _crickets: AudioStreamPlayer
@@ -37,6 +39,9 @@ func _ready() -> void:
 	lights = IslandLights.new()
 	lights.name = "IslandLights"
 	add_child(lights)
+	forest_light = IslandForestLight.new()
+	forest_light.name = "ForestLight"
+	add_child(forest_light)
 	_build_audio()
 
 

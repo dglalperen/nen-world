@@ -11,7 +11,9 @@ extends IslandBuilder
 ## off. (The island is a Hatsu; that gate is one of its conditions.)
 ##
 ## Building footprints come from IslandLayout.BUILDINGS (solid boxes), so
-## the layout's walkability, the scatter and the buildings agree.
+## the layout's walkability, the scatter and the buildings agree. The lived-in
+## dressing (washing, noren, lanterns, pots, crates, a handcart, chimney
+## smoke, sparrows) is IslandTownLife.
 
 ## Which way each house's front faces (toward its street).
 const FRONTS := {
@@ -50,6 +52,11 @@ func _ready() -> void:
 	_build_houses()
 	_build_lanterns()
 	_build_cargo()
+	# By path: IslandTownLife reads house_frame here, and a two-way class
+	# reference between the scripts leaked both at exit (and crashed it).
+	var life: Node3D = load("res://scripts/island/world/island_town_life.gd").new()
+	life.name = "TownLife"
+	add_child(life)
 
 
 # --- Quay and pier -----------------------------------------------------------------------
@@ -255,25 +262,37 @@ func _build_market() -> void:
 
 func _build_houses() -> void:
 	var y := IslandLayout.TOWN_Y
-	var i := 0
 	for id: String in FRONTS:
+		var f := house_frame(id)
 		var rect: Rect2 = IslandLayout.BUILDINGS[id]
-		var front: Vector2 = FRONTS[id]
-		var yaw := atan2(front.x, front.y)
-		var sideways := absf(front.x) > 0.5
-		var w := rect.size.y if sideways else rect.size.x
-		var d := rect.size.x if sideways else rect.size.y
-		var inn := id == "inn"
-		var wall_h := 5.6 if inn else (3.1 if i % 3 else 3.4)
 		var centre := rect.get_center()
-		var xf := Transform3D(Basis(Vector3.UP, yaw), Vector3(centre.x, y, centre.y))
-		var mesh := IslandArch.house(Vector3(w, wall_h, d), 2 if inn else 1, i)
-		var node := mesh_at(mesh, xf, 260.0)
+		var inn := id == "inn"
+		var wall_h: float = f.wall_h
+		var mesh := IslandArch.house(Vector3(f.w, wall_h, f.d), 2 if inn else 1, int(f.index))
+		var node := mesh_at(mesh, f.xf, 260.0)
 		node.name = id.capitalize().replace(" ", "")
 		solid_box(Transform3D(Basis.IDENTITY, Vector3(centre.x, y, centre.y)), Vector3(rect.size.x, wall_h + 0.6, rect.size.y), Vector3(0, (wall_h + 0.6) * 0.5, 0), "plaster")
 		if inn:
-			_inn_front(xf, w, d, wall_h)
-		i += 1
+			_inn_front(f.xf, f.w, f.d, wall_h)
+
+
+## One house's frame, shared with the town's dressing (IslandTownLife) so
+## curtains, lanterns and pots land on the doors IslandArch.house drew:
+## {xf (origin at the footprint's centre on the terrace, front +Z), w, d,
+## wall_h, door_x (local), index (its variant)}.
+static func house_frame(id: String) -> Dictionary:
+	var index := FRONTS.keys().find(id)
+	var rect: Rect2 = IslandLayout.BUILDINGS[id]
+	var front: Vector2 = FRONTS[id]
+	var yaw := atan2(front.x, front.y)
+	var sideways := absf(front.x) > 0.5
+	var w := rect.size.y if sideways else rect.size.x
+	var d := rect.size.x if sideways else rect.size.y
+	var wall_h := 5.6 if id == "inn" else (3.1 if index % 3 else 3.4)
+	var centre := rect.get_center()
+	var xf := Transform3D(Basis(Vector3.UP, yaw), Vector3(centre.x, IslandLayout.TOWN_Y, centre.y))
+	var door_x := -w * 0.18 if index % 2 == 0 else w * 0.18
+	return {"xf": xf, "w": w, "d": d, "wall_h": wall_h, "door_x": door_x, "index": index}
 
 
 ## The inn's front: a porch roof over the door, the curtain, a name board

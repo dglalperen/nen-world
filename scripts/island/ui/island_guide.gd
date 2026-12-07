@@ -9,6 +9,12 @@ extends RefCounted
 ## Kept per island in user://islands/<island_id>.guide.cfg beside the
 ## island's own save, so a resumed island remembers; a fresh island starts
 ## with an empty guide. Static: sources and the HUD share it.
+##
+## It reads and writes the session's own save folder (Island.save_dir), and
+## in autotest mode (Settings.autotest) never touches the player's real
+## user://islands/, the same rule IslandSession keeps (its _store_ok): a
+## test run once read the player's guide for an island id it happened to
+## share.
 
 const DIR := "user://islands/"
 
@@ -26,8 +32,11 @@ static func _sync() -> void:
 	_seen.clear()
 	if id.is_empty():
 		return
+	if not _store_ok():
+		revision += 1
+		return
 	var file := ConfigFile.new()
-	if file.load(DIR + id + ".guide.cfg") == OK and file.has_section("seen"):
+	if file.load(_folder() + id + ".guide.cfg") == OK and file.has_section("seen"):
 		for key: String in file.get_section_keys("seen"):
 			_seen[StringName(key)] = true
 	revision += 1
@@ -74,16 +83,40 @@ static func reset() -> void:
 
 
 static func _save() -> void:
-	if _island_id.is_empty() or Engine.get_main_loop() == null:
+	if _island_id.is_empty() or not _store_ok():
 		return
-	var settings := (Engine.get_main_loop() as SceneTree).root.get_node_or_null(^"Settings")
-	if settings and settings.get(&"autotest"):
-		return
-	DirAccess.make_dir_recursive_absolute(DIR)
+	var folder := _folder()
+	DirAccess.make_dir_recursive_absolute(folder)
 	var file := ConfigFile.new()
 	for id: StringName in _seen:
 		file.set_value("seen", String(id), true)
-	file.save(DIR + _island_id + ".guide.cfg")
+	file.save(folder + _island_id + ".guide.cfg")
+
+
+static func _session() -> Node:
+	var tree := Engine.get_main_loop() as SceneTree
+	return tree.root.get_node_or_null(^"Island") if tree else null
+
+
+## The session's save folder (trailing slash), DIR without one.
+static func _folder() -> String:
+	var island := _session()
+	if island and island.has_method(&"_dir"):
+		return str(island.call(&"_dir"))
+	return DIR
+
+
+## False when files are off limits: autotest on the real folder (the
+## session's own rule), or no tree at all.
+static func _store_ok() -> bool:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return false
+	var island := _session()
+	if island and island.has_method(&"_store_ok"):
+		return bool(island.call(&"_store_ok"))
+	var settings := tree.root.get_node_or_null(^"Settings")
+	return not (settings and bool(settings.get(&"autotest")))
 
 
 static func _current_island() -> String:

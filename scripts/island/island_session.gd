@@ -47,6 +47,10 @@ const AUTOSAVE_EVERY := 30.0
 ## Seconds between the local player's death and the trip home: long enough
 ## for the death card and the fall to read.
 const DEATH_BEAT := 3.0
+## Seconds after the local player yields in which no blow can kill them: the
+## bout-end beat (the winner's bow-out, the card). A yield ends the fight at
+## once; only a fresh attack after the beat can kill, by the ordinary rule.
+const YIELD_BEAT := 3.0
 
 ## The island being played (null when not on one).
 var state: IslandState
@@ -78,6 +82,8 @@ var _autosave_left := AUTOSAVE_EVERY
 ## The local player is down (yielded) and hasn't got up yet: one yield per
 ## fall, not one per blow taken on the floor.
 var _local_down := false
+## Seconds left of the local player's yield beat (YIELD_BEAT): no lethal blows.
+var _yield_beat_left := 0.0
 ## Bumped on every island entry/exit so a pending death return from an
 ## earlier visit never fires into a later one.
 var _visit_serial := 0
@@ -91,6 +97,7 @@ func _process(delta: float) -> void:
 	if not active or state == null:
 		return
 	state.step(delta)
+	_yield_beat_left = maxf(0.0, _yield_beat_left - delta)
 	_autosave_left -= delta
 	if _autosave_left <= 0.0:
 		_autosave_left = AUTOSAVE_EVERY
@@ -119,6 +126,7 @@ func go_to_island(island_id := "") -> void:
 	places.clear()
 	bodies.clear()
 	_local_down = false
+	_yield_beat_left = 0.0
 	_visit_serial += 1
 	_autosave_left = AUTOSAVE_EVERY
 	arriving_from_island = false
@@ -183,6 +191,7 @@ func request_arrive(visitor: String, display_name: String) -> bool:
 		return false
 	if visitor == local_id:
 		_local_down = false
+		_yield_beat_left = 0.0
 	visitor_arrived.emit(visitor)
 	case_changed.emit(visitor)
 	return true
@@ -328,12 +337,17 @@ func is_lethal_blow(strike: Strike, result: DamageModel.Result) -> bool:
 
 ## The local player took damage on the island (PlayerCombat calls this after
 ## the blow lands, `strike` null for a wall splat). At 0 health a lethal blow
-## kills; anything else yields, once per fall.
+## kills; anything else yields, once per fall. Mercy: in the yield beat
+## (YIELD_BEAT after any yield of theirs, this hook's or a rival's report)
+## nothing kills, so a blow already in flight when the bout stopped, or a
+## second hit on the floor, can't turn a yield into a death.
 func local_struck(health: float, max_health: float, strike: Strike, result: DamageModel.Result) -> void:
 	if not active or state == null or not state.is_present(local_id):
 		return
 	if health > max_health * IslandRules.YIELD_AT:
 		_local_down = false
+		return
+	if in_yield_beat():
 		return
 	if is_lethal_blow(strike, result) and not state.in_grace(local_id):
 		report_death(local_id)
@@ -341,6 +355,11 @@ func local_struck(health: float, max_health: float, strike: Strike, result: Dama
 	if not _local_down:
 		_local_down = true
 		report_yield(local_id)
+
+
+## True while the local player's yield beat lasts (see local_struck).
+func in_yield_beat() -> bool:
+	return _yield_beat_left > 0.0
 
 
 # --- State signals --------------------------------------------------------------------------
@@ -383,6 +402,11 @@ func _on_working(user: String, slip_id: StringName, target: String, result: Dict
 
 
 func _on_yielded(visitor: String) -> void:
+	if visitor == local_id:
+		# However the yield came (this hook, or a rival stopping the bout),
+		# the fight is over: the beat starts before anyone hears of it.
+		_local_down = true
+		_yield_beat_left = YIELD_BEAT
 	visitor_yielded.emit(visitor)
 
 

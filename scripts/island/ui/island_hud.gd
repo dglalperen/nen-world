@@ -38,6 +38,15 @@ const TOAST_TIME := 3.6
 const TOAST_MAX := 4
 const CARD_TIME := 14.0
 const SLIDE := 0.35
+## Seconds within which an identical toast is dropped (one ambush once
+## showed two "Ambush" toasts back to back).
+const TOAST_DEDUPE := 1.0
+## The notice line under the strip: gap above it, its plate's height.
+const TASK_GAP := 8.0
+const TASK_H := 24.0
+## Room kept under the strip for a bout's health bars and a combat tip's
+## plate (BoutHud and CombatTips stack there), so a card never touches them.
+const UNDER_STRIP := 60.0 + 76.0
 
 var session: Object
 var panel: IslandCasePanel
@@ -191,16 +200,30 @@ func _on_won(visitor: String) -> void:
 
 ## A slip toast: `slip_id`'s face, a title, a detail; `warn` tints it.
 func toast(slip_id: StringName, title: String, detail := "", warn := false) -> void:
+	if _is_repeat(slip_id, title, detail):
+		return
 	if _toasts.size() >= TOAST_MAX:
 		_toasts.pop_front()
-	_toasts.append({"id": slip_id, "title": title, "detail": detail, "warn": warn, "age": 0.0})
+	_toasts.append({"id": slip_id, "title": title, "detail": detail, "warn": warn, "age": 0.0, "born": _clock})
 
 
 ## A note without a slip (a notice read): kanji 告, title, the text.
 func show_note(title: String, text: String) -> void:
+	if _is_repeat(&"", title, text):
+		return
 	if _toasts.size() >= TOAST_MAX:
 		_toasts.pop_front()
-	_toasts.append({"id": &"", "title": title, "detail": text, "warn": false, "age": -1.2, "note": true})
+	_toasts.append({"id": &"", "title": title, "detail": text, "warn": false, "age": -1.2, "note": true, "born": _clock})
+
+
+## True if the same toast (slip, title and detail) arrived under
+## TOAST_DEDUPE s ago: a signal heard twice shows once.
+func _is_repeat(slip_id: StringName, title: String, detail: String) -> bool:
+	for t: Dictionary in _toasts:
+		if t.id == slip_id and str(t.title) == title and str(t.detail) == detail \
+				and _clock - float(t.get("born", -INF)) < TOAST_DEDUPE:
+			return true
+	return false
 
 
 ## Starts the trace marker toward `target` from a trace result.
@@ -224,8 +247,9 @@ func strip_rect() -> Rect2:
 	var c := _local_case()
 	if c == null or _strip_alpha <= 0.0 or not is_instance_valid(_canvas):
 		return Rect2()
-	var h := 58.0 + (54.0 if not c.loose.is_empty() else 0.0) + (22.0 if not _active_task().is_empty() else 0.0)
-	var w := STRIP_W + (120.0 if not _active_task().is_empty() else 0.0)
+	var task := not _active_task().is_empty()
+	var h := 58.0 + (54.0 if not c.loose.is_empty() else 0.0) + (TASK_GAP + TASK_H if task else 0.0)
+	var w := STRIP_W + (120.0 if task else 0.0)
 	return Rect2(((_canvas.size.x - w) * 0.5) * _scale, 14.0 * _scale, w * _scale, h * _scale)
 
 
@@ -407,10 +431,26 @@ func _draw_strip(size: Vector2, a: float) -> void:
 			Color(UiStyle.COLOR_DIM, a))
 	var task := _active_task()
 	if not task.is_empty():
-		var ty := rect.end.y + 18.0
-		var line := "Notice · %s · %d%%" % [task.text, roundi(float(task.progress) * 100.0)]
-		_canvas.draw_string(font, Vector2(rect.position.x - 60, ty), UiStyle.fit(font, line, UiStyle.SIZE_SMALL, STRIP_W + 120), HORIZONTAL_ALIGNMENT_CENTER,
-			STRIP_W + 120, UiStyle.SIZE_SMALL, Color(UiStyle.COLOR_DIM, a))
+		_draw_task_line(task, rect, font, a)
+
+
+## The errand in progress, on its own small plate under the strip (bare
+## dim text vanished against the sky), a gap clear of the strip's edge, with
+## a thin bar of its progress along the plate's foot.
+func _draw_task_line(task: Dictionary, strip: Rect2, font: Font, a: float) -> void:
+	var size_ := UiStyle.SIZE_SMALL
+	var room := STRIP_W + 120.0
+	var p := clampf(float(task.progress), 0.0, 1.0)
+	var line := UiStyle.fit(font, "Notice · %s · %d%%" % [task.text, roundi(p * 100.0)], size_, room - 28.0)
+	var w := minf(room, font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, size_).x + 28.0)
+	var plate := Rect2(strip.get_center().x - w * 0.5, strip.end.y + TASK_GAP, w, TASK_H)
+	_canvas.draw_style_box(UiStyle.panel(Color(UiStyle.COLOR_PANEL, UiStyle.COLOR_PANEL.a * a), int(TASK_H * 0.5),
+		Color(UiStyle.COLOR_BORDER, UiStyle.COLOR_BORDER.a * a)), plate)
+	if p > 0.0:
+		var bar := Rect2(plate.position.x + 12.0, plate.end.y - 4.0, (plate.size.x - 24.0) * p, 2.0)
+		_canvas.draw_rect(bar, Color(UiStyle.COLOR_GOOD, 0.7 * a))
+	_canvas.draw_string(font, Vector2(plate.position.x, plate.position.y + 16.0), line, HORIZONTAL_ALIGNMENT_CENTER, plate.size.x, size_,
+		Color(UiStyle.COLOR_TEXT, 0.92 * a))
 
 
 ## The task the player accepted with the most progress (still offering).
@@ -523,6 +563,65 @@ func _trace_point() -> Vector3:
 	return IslandLayout.place_point(StringName(str(where)))
 
 
+## Where a card may sit (canvas px, top and bottom): under the strip with
+## room for a bout's bars and a combat tip's plate between (they stack there
+## and once touched the card's top), above the Nen panels along the bottom.
+func card_room(size: Vector2) -> Vector2:
+	var top := size.y * 0.18
+	var strip := strip_rect()
+	if strip.size.y > 0.0:
+		top = maxf(top, strip.end.y / _scale + UNDER_STRIP)
+	var bottom := size.y - 172.0 * Settings.hud_scale / _scale
+	return Vector2(top, maxf(bottom, top + 120.0))
+
+
+## The census rows that will be drawn, in register order.
+func _census_ids(data: Dictionary) -> Array:
+	var slips: Dictionary = data.get("slips", {})
+	var ids: Array = [data.slip] if data.has("slip") else slips.keys()
+	return ids.filter(func(id: Variant) -> bool: return slips.has(id))
+
+
+## The card's rect: the census grows a second column when its rows would
+## not fit one (24 rows ran off the old fixed card at 15), and rows tighten
+## a little before that. Returns {rect, cols, row}.
+func card_layout(size: Vector2) -> Dictionary:
+	var room := card_room(size)
+	var avail := room.y - room.x
+	var head := 78.0
+	var cols := 1
+	var row := 17.0
+	var h := 300.0
+	if _card.get("kind") == &"census":
+		# The fewest columns (up to 3) whose rows fit at 14 px or more; the
+		# card used to cap its height at the room and silently drop the last
+		# row of each column (Thornback Hare and Amber Bee went missing).
+		var n := _census_ids(_card.data).size()
+		var per := n
+		for c in [1, 2, 3]:
+			cols = c
+			per = ceili(n / float(c))
+			if head + per * 14.0 + 14.0 <= avail:
+				break
+		h = head + per * 14.0 + 14.0
+		if h > avail:
+			# Still too tall: give up the room kept for bout bars and a tip
+			# plate (rarely both up while reading a census) before cutting rows.
+			var strip := strip_rect()
+			var hard_top := (strip.end.y / _scale + 8.0) if strip.size.y > 0.0 else size.y * 0.1
+			room.x = minf(room.x, hard_top)
+			avail = room.y - room.x
+		row = clampf((avail - head - 14.0) / maxf(per, 1), 12.0, 17.0)
+		h = head + per * row + 14.0
+	else:
+		var slips: Dictionary = _card.data.get("slips", {})
+		h = 76.0 + maxf(1.0, ceilf(slips.size() / 8.0)) * 56.0
+	h = minf(h, avail)
+	var w: float = [330.0, 560.0, 790.0][cols - 1]
+	var top := clampf(size.y * 0.5 - h * 0.5, room.x, maxf(room.x, room.y - h))
+	return {"rect": Rect2(24.0, top, w, h), "cols": cols, "row": row}
+
+
 func _draw_card(size: Vector2) -> void:
 	var age := float(_card.age)
 	var a := UiStyle.smooth(age / SLIDE) * (1.0 - UiStyle.smooth((age - CARD_TIME) / SLIDE))
@@ -530,7 +629,9 @@ func _draw_card(size: Vector2) -> void:
 		return
 	var font := SlipFace.serif()
 	var data: Dictionary = _card.data
-	var rect := Rect2(24.0 - (1.0 - a) * 20.0, size.y * 0.5 - 150.0, 330.0, 300.0)
+	var layout := card_layout(size)
+	var rect: Rect2 = layout.rect
+	rect.position.x -= (1.0 - a) * 20.0
 	_canvas.draw_style_box(UiStyle.panel(Color(UiStyle.COLOR_PANEL_SOLID, 0.92 * a), UiStyle.RADIUS, Color(UiStyle.COLOR_BORDER, 0.3 * a)), rect)
 	var kanji := "覗" if _card.kind == &"glance" else "数"
 	_canvas.draw_string(UiStyle.kanji_font(), rect.position + Vector2(14, 36), kanji, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(SlipFace.SEAL_RED.lightened(0.25), a))
@@ -543,6 +644,8 @@ func _draw_card(size: Vector2) -> void:
 		var x := rect.position.x + 16.0
 		var col := 0
 		for id: StringName in slips:
+			if y > rect.end.y - 46.0:
+				break
 			var r := Rect2(x + col * 38.0, y, 30, 42)
 			SlipFace.draw(_canvas, r, SlipCatalog.entry(id), a, false, 0.3)
 			if int(slips[id]) > 1:
@@ -551,29 +654,37 @@ func _draw_card(size: Vector2) -> void:
 			if col >= 8:
 				col = 0
 				y += 56.0
-			if y > rect.end.y - 50.0:
-				break
 		if slips.is_empty():
 			_canvas.draw_string(font, Vector2(rect.position.x + 16, y + 20), "Empty pockets.", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_BODY, Color(UiStyle.COLOR_DIM, a))
-	else:
-		var slips: Dictionary = data.get("slips", {})
-		var ids: Array = slips.keys()
-		if data.has("slip"):
-			ids = [data.slip]
-		_canvas.draw_string(font, Vector2(rect.position.x + 16, y), "slip", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, Color(UiStyle.COLOR_FAINT, a))
-		_canvas.draw_string(font, Vector2(rect.position.x + 16, y), "made / copies · held by", HORIZONTAL_ALIGNMENT_RIGHT, rect.size.x - 32, UiStyle.SIZE_LABEL, Color(UiStyle.COLOR_FAINT, a))
-		y += 16.0
-		for id: StringName in ids:
-			if not slips.has(id):
-				continue
-			var row: Dictionary = slips[id]
-			_canvas.draw_string(font, Vector2(rect.position.x + 16, y), UiStyle.fit(font, str(SlipCatalog.entry(id).get("name", id)), UiStyle.SIZE_SMALL, 170),
-				HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL, Color(UiStyle.COLOR_TEXT, a))
-			_canvas.draw_string(font, Vector2(rect.position.x + 16, y), "%d / %d · %d" % [int(row.get("out", 0)), int(row.get("copies", 0)), int(row.get("holders", 0))],
-				HORIZONTAL_ALIGNMENT_RIGHT, rect.size.x - 32, UiStyle.SIZE_SMALL, Color(UiStyle.COLOR_DIM, a))
-			y += 16.0
-			if y > rect.end.y - 12.0:
-				break
+		return
+	var slips: Dictionary = data.get("slips", {})
+	var ids := _census_ids(data)
+	var cols: int = layout.cols
+	var row_h: float = layout.row
+	var col_w := (rect.size.x - 32.0 - (cols - 1) * 24.0) / cols
+	var per := ceili(ids.size() / float(cols))
+	for c in cols:
+		var cx := rect.position.x + 16.0 + c * (col_w + 24.0)
+		_canvas.draw_string(font, Vector2(cx, y), "slip", HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_LABEL, Color(UiStyle.COLOR_FAINT, a))
+		_canvas.draw_string(font, Vector2(cx, y), "made / copies · held", HORIZONTAL_ALIGNMENT_RIGHT, col_w, UiStyle.SIZE_LABEL, Color(UiStyle.COLOR_FAINT, a))
+	if cols > 1:
+		var sx := rect.position.x + 16.0 + col_w + 12.0
+		_canvas.draw_line(Vector2(sx, y + 6.0), Vector2(sx, rect.end.y - 12.0), Color(UiStyle.COLOR_BORDER, UiStyle.COLOR_BORDER.a * a), 1.0)
+	var top := y + 18.0
+	for i in ids.size():
+		var c := floori(float(i) / per)
+		var r := i % per
+		var ry := top + r * row_h
+		if ry > rect.end.y - 8.0:
+			continue
+		var cx := rect.position.x + 16.0 + c * (col_w + 24.0)
+		var id: StringName = ids[i]
+		var row: Dictionary = slips[id]
+		var nums := "%d / %d · %d" % [int(row.get("out", 0)), int(row.get("copies", 0)), int(row.get("holders", 0))]
+		var nums_w := font.get_string_size(nums, HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL).x
+		_canvas.draw_string(font, Vector2(cx, ry), UiStyle.fit(font, str(SlipCatalog.entry(id).get("name", id)), UiStyle.SIZE_SMALL, col_w - nums_w - 10.0),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.SIZE_SMALL, Color(UiStyle.COLOR_TEXT, a))
+		_canvas.draw_string(font, Vector2(cx, ry), nums, HORIZONTAL_ALIGNMENT_RIGHT, col_w, UiStyle.SIZE_SMALL, Color(UiStyle.COLOR_DIM, a))
 
 
 func _draw_win(size: Vector2) -> void:

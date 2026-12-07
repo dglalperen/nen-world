@@ -20,7 +20,11 @@ extends Wanderer
 ##   with no bow: the bout HUD and card as for a challenge, the 襲 banner.
 ## - The island's stakes (RivalStakes): it yields at its own yield point;
 ##   a hard clean blow that takes it to 0 health kills it (outside grace):
-##   it falls, its aura goes out, it dissolves and is gone.
+##   it falls, its aura goes out, it dissolves and is gone. One blow, one
+##   verdict: the partner's own yield is held back while take_strike judges
+##   the blow, so a killing blow never shows a yield first. Mercy: once it
+##   has yielded, the bout is over for it; no blow kills it until that bout
+##   has ended (a fresh attack after it, under the ordinary rule, can).
 ## - Beasts (group "slip_beast": hit(damage, by_visitor)) are fought in a
 ##   drill stance: the hunter throws, the blows land through hit().
 ## - Gyo on it reads its type and moves (the wanderer's reading) and, on the
@@ -48,6 +52,11 @@ var _seal_charge := -1.0
 var _rival_bout := false
 var _lean_left := 0.0
 var _zetsu_left := 0.0
+## It yielded this bout: spared until the bout is over (see take_strike).
+var _yielded_bout := false
+## take_strike is judging a blow: the partner's _yield waits for the verdict.
+var _judging := false
+var _yield_held := false
 
 
 func _init() -> void:
@@ -68,6 +77,10 @@ func _ready() -> void:
 		if hunter and hunter.has_method(&"on_bout_started"):
 			hunter.call(&"on_bout_started"))
 	strike_resolved.connect(_on_strike_resolved)
+	# Spoken lines as screen-space plates, like the ferryman's (readable at
+	# any camera distance, clear of the island strip).
+	if barks:
+		barks.voice = IslandPrompt.voice(self, OpponentBarks.HEIGHT)
 
 
 ## Its yield point is its temperament's (RivalIdentity.yield_share).
@@ -403,6 +416,7 @@ func start_bout(who: Node3D) -> void:
 	if dead:
 		return
 	_rival_bout = who is RivalBody
+	_yielded_bout = false
 	stop_working()
 	super(who)
 	hud.visible = not _rival_bout # show_bout(true) just raised it.
@@ -544,21 +558,47 @@ func take_strike(strike: Strike) -> DamageModel.Result:
 	if not in_bout and _is_player(strike.attacker) and hunter and hunter.has_method(&"strike_now") \
 			and hunter.has_method(&"ambushing") and bool(hunter.call(&"ambushing")):
 		hunter.call(&"strike_now", strike.attacker)
-	var was_yielding := phase == Phase.YIELDING
+	var spared := yielded_now()
+	_judging = true
+	_yield_held = false
 	var result := super(strike)
-	if was_yielding or result == null:
+	_judging = false
+	var held := _yield_held
+	_yield_held = false
+	if result == null:
 		return result
-	var protected := hunter != null and hunter.has_method(&"protected") and bool(hunter.call(&"protected"))
-	var lethal := bool(hunter.call(&"is_lethal", strike, result)) if hunter and hunter.has_method(&"is_lethal") \
-		else RivalStakes.is_hard_clean(strike, result)
-	if RivalStakes.verdict(health, max_health, result.damage, lethal, protected, profile.yield_at) == &"die":
-		die_on_island(strike.direction)
+	if not spared:
+		var protected := hunter != null and hunter.has_method(&"protected") and bool(hunter.call(&"protected"))
+		var lethal := bool(hunter.call(&"is_lethal", strike, result)) if hunter and hunter.has_method(&"is_lethal") \
+			else RivalStakes.is_hard_clean(strike, result)
+		if RivalStakes.verdict(health, max_health, result.damage, lethal, protected, profile.yield_at) == &"die":
+			die_on_island(strike.direction)
+			return result
+	if held and not dead and in_bout and phase == Phase.FIGHTING:
+		_yield() # The blow didn't kill: now it gives the bout.
+	if spared:
 		return result
 	# Struck out of a bout by the player: that's a challenge, answered.
 	if not in_bout and result.damage > 0.0 and _is_player(strike.attacker) and not dead \
 			and hunter and hunter.has_method(&"fight_allowed") and bool(hunter.call(&"fight_allowed", strike.attacker)):
 		challenge(strike.attacker)
 	return result
+
+
+## True from the moment it yields until that bout has ended (the yield
+## itself, the card, the beat before it walks off): no blow kills it then.
+func yielded_now() -> bool:
+	return not dead and (phase == Phase.YIELDING or (_yielded_bout and in_bout))
+
+
+## The partner's yield, held back while take_strike is still judging the
+## blow that brought it (a killing blow is a death, not a yield first).
+func _yield() -> void:
+	if _judging:
+		_yield_held = true
+		return
+	_yielded_bout = true
+	super()
 
 
 ## Death on the island: it falls, the aura goes out, it dissolves and is gone.

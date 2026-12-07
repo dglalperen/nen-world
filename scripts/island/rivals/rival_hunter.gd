@@ -157,6 +157,9 @@ var _bout_time := 0.0
 var _standing := false
 var _ambush_target: Node3D
 var _ambush_bout := false
+## Island clock when the current tell ends (kept apart from task_left, which
+## any task change overwrites).
+var _tell_until := -INF
 var _chase_for := 0.0
 var _beyond_for := 0.0
 ## visitor id -> island clock before which it won't ambush them again.
@@ -1356,6 +1359,9 @@ func _sees(who: Node3D) -> bool:
 func try_ambush(who: Node3D) -> bool:
 	if who == null or not fight_allowed(who):
 		return false
+	if _mid_ambush(who):
+		_rejoin_ambush()
+		return true
 	var reason := brain.should_ambush(ambush_context(who))
 	if reason == &"":
 		return false
@@ -1366,6 +1372,9 @@ func try_ambush(who: Node3D) -> bool:
 ## The tell: it stops what it was doing, faces `who`, barks why, squares up
 ## and flares (or snuffs its aura out). It commits after RivalBrain.tell_seconds.
 func begin_ambush(who: Node3D, reason: StringName) -> void:
+	if _mid_ambush(who):
+		_rejoin_ambush()
+		return
 	var pid := id_of(who)
 	if task == Task.ERRAND:
 		_end_errand(_errand)
@@ -1375,6 +1384,7 @@ func begin_ambush(who: Node3D, reason: StringName) -> void:
 	_chase_for = 0.0
 	_beyond_for = 0.0
 	_met[pid] = _clock # No polite meeting on top of it.
+	_tell_until = _clock + brain.tell_seconds()
 	_set_task(Task.AMBUSH, brain.tell_seconds())
 	attack_state = &"tell"
 	if body and near:
@@ -1386,6 +1396,22 @@ func begin_ambush(who: Node3D, reason: StringName) -> void:
 	_toast_ambush(pid)
 	print("[rival] %s turns on %s (%s, %s)" % [identity.given, pid, reason, ambush_style])
 	ambush_started.emit(pid)
+
+
+## True if it is already turning on `who` (telling or closing in), even when
+## something else took its task meanwhile (a hold, a rest).
+func _mid_ambush(who: Node3D) -> bool:
+	return attack_state in [&"tell", &"closing"] and _ambush_target == who and is_instance_valid(who)
+
+
+## Back to the ambush it was already in, where it left off: the same tell
+## (only what is left of it), no second bark, toast or ambush_started. One
+## ambush is one announcement, however often its task was taken from it.
+func _rejoin_ambush() -> void:
+	_set_task(Task.AMBUSH, maxf(0.0, _tell_until - _clock) if attack_state == &"tell" else 0.0)
+	if attack_state == &"tell" and body and near and not body.dead and not body.in_bout:
+		body.halt() # Back up out of whatever took it (a seated rest), squared up.
+		body._enter_fight_mode()
 
 
 ## The island HUD says it plainly: this is an ambush, not a bout you agreed to.

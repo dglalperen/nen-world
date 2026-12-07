@@ -42,7 +42,7 @@ Off the island, nothing about combat changes: bouts still end in a yield.
 | The Old Watchtower | east | A ruin on the cliffs; open inside |
 | The Reed Marsh, Fishing Hut | west | Reeds, pools and a hut |
 
-A faint seam of aura shows on the horizon at night. Lanterns light at dusk. Vegetation is cached like the valley's and scales with graphics quality.
+A faint seam of aura shows on the horizon at night. Lanterns light at dusk. The town has life without people (`IslandTownLife`): noren with each trade's kanji, paper lanterns, washing lines swaying, crates, barrels and fish baskets, a handcart, chimney smoke and sparrows by day. In the forest at dusk and night, `IslandForestLight` lifts the ambient and adds a soft cool fill and fireflies (Medium and up), so it reads as dim but navigable. Vegetation is cached like the valley's and scales with graphics quality.
 
 ## Slips
 
@@ -94,13 +94,14 @@ One-use slips, spent through the case panel (`IslandState.use_working`). A refus
   - Pockets page: the 8 × 4 grid, the loose row and a detail pane. Enter pockets or uses, X / Y takes a slip out, Q / E or LB / RB turns the page. Mouse works too.
   - Register page: found slips show their text; missing ones show how they are found, once you have learned it (rumours from tasks; saved per island).
   - Using a working opens a chooser: visited places for ferry, any visitor for trace, the locked or nearest visitor in reach for glance and lift, a slip for census.
-- **Results:** a trace marker (or an edge arrow with distance), glance and census cards, a white smoke wash for ferry and recall.
+- **Results:** a trace marker (or an edge arrow with distance), glance and census cards (the census goes to two columns when long), a white smoke wash for ferry and recall. Cards sit under the strip and clear of the bout bars and tip plates.
+- **Prompts and voices** (`IslandPrompt`): every island prompt (slips, the notice board, the ferrymen) and the ferrymen's lines are screen-space plates at the combat tips' size, with the key on a cap. They stay on screen however close the camera is and step below the strip. Identical toasts within a second show once. Floating slips fade out as the camera comes close.
 - **Win:** the winner gets a banner (return to the valley, or stay). Everyone else learns who completed the register and that the island is closed.
 - **Death:** "The island will not take you back." Three seconds later you are in the valley.
 
 ## AI rivals
 
-Three hunters land with you (`RivalSpawner`, ids `rival:0`..). They are visitors exactly like the player: they arrive through `Island`, take slips through the same `SlipSource` API, pocket what they take, and live under the same rules. A rival that dies is barred for good and a new one takes its place on a later visit; survivors of a resumed island come back with their cases.
+Three hunters land with you (`RivalSpawner`, ids `rival:0`..). They step off one after another from spots ahead of you and to the sides on the pier (`RivalSpawner.LANDING`), never between the camera and you. They are visitors exactly like the player: they arrive through `Island`, take slips through the same `SlipSource` API, pocket what they take, and live under the same rules. A rival that dies is barred for good and a new one takes its place on a later visit; survivors of a resumed island come back with their cases.
 
 Each island picks three of five temperaments, all different. A rival's tier is the player's level ±1 (capped at Adept), with a type, look and composed Hatsu generated like a wanderer's (`RivalIdentity`).
 
@@ -120,7 +121,7 @@ Each island picks three of five temperaments, all different. A rival's tier is t
   - **Then a bout with no bow**, under a 襲 banner and an "Ambush" toast, opening with a heavy (with Ko if it has it). The ambusher keeps its current health and AP.
   - **Getting away:** run past 25 m and it gives up after a few seconds (the Hook chases longest); recall or ferry ends it at once.
   - **Limits:** never in arrival grace, never on someone at 25% health or less, never while it is under half health itself, and not again for 3 minutes after any fight with you (90 s after you escape, 45 s after anyone yields). A rival that wins tries Light Fingers on you.
-- **Stakes:** a rival yields at its temperament's threshold (losing its loose slips) and dies from a lethal blow at 0 health (`Island.is_lethal_blow`): it falls, its aura goes out and it fades with paper wisps. A rival that beats you stops the bout and you yield; no rival finishes off a downed player.
+- **Stakes:** a rival yields at its temperament's threshold (losing its loose slips) and dies from a lethal blow at 0 health (`Island.is_lethal_blow`): it falls, its aura goes out and it fades with paper wisps. One blow gets one verdict: a killing blow shows no yield first. A yield ends the fight at once: a yielded rival can't be killed until that bout is over (the yield, the card, the beat after), and the player can't be killed for `Island.YIELD_BEAT` seconds after yielding (3 s). After that, a fresh attack follows the ordinary lethal rule. A rival that beats you stops the bout and you yield; no rival finishes off a downed player.
 - **Reading them:** Gyo on a rival shows its type and how heavy its case is ("A few sealed slips hum in their aura…"); a glance working reads it exactly.
 - **Pace:** about 64–86 minutes to complete the register when nobody interferes (`PACE_MINUTES` 75 in `rival_brain.gd`, scaled by temperament). Fights, contested slips, tasks and trials stretch it.
 - **Cost:** brains run at 6 Hz, staggered. Far from the player (beyond 55–70 m) a rival's body is hidden and frozen and a simulated point moves instead; two far rivals settle a fight off-screen, and near you they fight a real bout.

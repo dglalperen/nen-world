@@ -109,7 +109,7 @@ var settled := false
 var _fuda: SlipFuda
 var _veil: SlipInHidden
 var _dressing: Node3D
-var _prompt: Label3D
+var _prompt: IslandPrompt
 var _ring: MeshInstance3D
 var _smoke: MeshInstance3D
 var _built := false
@@ -126,6 +126,8 @@ var _pulse := -1.0
 var _digging := -1.0
 var _claim := INF
 var _offer_text := ""
+## The key cap shown before the offer ("" for a plain hint).
+var _offer_key := ""
 var _seen_marked := false
 var _drift_velocity := Vector3.ZERO
 var _drift_left := 0.0
@@ -626,6 +628,15 @@ func _show_slip() -> void:
 			_fuda.position = Vector3(0, 2.2, 0)
 			_fuda.presence = 0.35
 			add_child(_fuda)
+		&"drift":
+			# On the wind it reads from across a meadow: larger, a trail of
+			# aura smoke, a glint now and then (SlipFuda.set_drift).
+			_fuda.position = Vector3(0, 0.0 if settled else 1.0, 0)
+			add_child(_fuda)
+			if settled:
+				_fuda.hovering = false
+				_fuda.rotation = Vector3(-PI * 0.5, 0, 0)
+			_fuda.set_drift(SlipFuda.Drift.SETTLED if settled else SlipFuda.Drift.FLYING)
 		_:
 			_fuda.position = Vector3(0, 1.0, 0)
 			add_child(_fuda)
@@ -693,6 +704,7 @@ func _process(delta: float) -> void:
 	var player := _local_player()
 	var near := player != null and _flat(player.global_position).distance_to(_flat(global_position)) < PERCEIVE
 	_offer_text = ""
+	_offer_key = ""
 	_claim = INF
 	if near and available():
 		_step_local(player, delta)
@@ -791,7 +803,8 @@ func _step_local(player: Node3D, delta: float) -> void:
 			if dist <= REACH + 1.0:
 				_mark_seen()
 				if sealed:
-					_offer_text = "Sealed · a Ko strike tears it (%s)" % Settings.hint(&"ko")
+					_offer_key = Settings.hint(&"ko")
+					_offer_text = "sealed · a Ko strike tears it"
 					_claim = dist + 100.0 # A hint, never the interact target.
 				else:
 					_offer("take the slip", dist)
@@ -831,7 +844,8 @@ func _step_local(player: Node3D, delta: float) -> void:
 
 
 func _offer(verb: String, dist: float) -> void:
-	_offer_text = "%s  %s" % [Settings.hint(&"interact"), verb]
+	_offer_key = Settings.hint(&"interact")
+	_offer_text = verb
 	_claim = dist
 
 
@@ -912,6 +926,7 @@ func _step_drift(delta: float) -> void:
 				_fuda.hovering = false
 				create_tween().tween_property(_fuda, ^"rotation", Vector3(-PI * 0.5, _fuda.rotation.y, 0), 0.8)
 				_fuda.position.y = 0.0
+				_fuda.set_drift(SlipFuda.Drift.SETTLED)
 	global_position = p
 	if _fuda and is_instance_valid(_fuda) and not settled:
 		_fuda.rotation.z = sin(_time * 3.1) * 0.5
@@ -924,23 +939,18 @@ func _fuda_point() -> Vector3:
 
 # --- Prompt and interact ---------------------------------------------------------------
 
+## The offer as a screen-space prompt (IslandPrompt): HUD-sized with the
+## interact key on a cap, the same as every island prompt, so "take the
+## slip" or "catch the slip" reads from a few metres and never balloons with
+## the camera close. It fades in and out by itself.
 func _update_prompt(player: Node3D) -> void:
 	var show := not _offer_text.is_empty() and player != null and _is_nearest_claim(player)
 	if show and _prompt == null:
-		_prompt = Label3D.new()
-		_prompt.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		_prompt.no_depth_test = true
-		_prompt.font_size = 34
-		_prompt.pixel_size = 0.0025
-		_prompt.outline_size = 8
-		_prompt.modulate = Color(0.92, 0.95, 1.0, 0.0)
-		add_child(_prompt)
+		_prompt = IslandPrompt.prompt(self, 0.0)
 	if _prompt:
-		var target_a := 0.9 if show else 0.0
-		_prompt.modulate.a = move_toward(_prompt.modulate.a, target_a, get_process_delta_time() / UiStyle.FADE_TIME)
-		_prompt.visible = _prompt.modulate.a > 0.01
+		_prompt.visible = show
 		if show:
-			_prompt.text = _offer_text
+			_prompt.offer(_offer_key, _offer_text)
 			_prompt.global_position = _prompt_point()
 
 

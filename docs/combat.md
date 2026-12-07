@@ -35,7 +35,7 @@ Fighting in Nen World is two contests at once: a *physical* one (timing, spacing
 - A landed uppercut can be jump-cancelled into the air.
 - A heavy or kick that misses earns extra recovery that can't be cancelled (`whiff_recover`), so it can be punished.
 
-**Aim:** with lock-on, strikes turn to the target, the step circles it, and the camera frames both. Without lock-on, a target in front still pulls the strike. The fist aims at the head or the body depending on camera pitch.
+**Aim:** with lock-on, strikes turn to the target, the step circles it, and the camera frames both. Without lock-on, a target in front still pulls the strike. The fist aims at the head or the body depending on camera pitch. A low target (a chest on the ground, a crouching beast: colliders under 1.3 m tall) is aimed at just under its top (`Strike.aim_point`): punches sink into the knees and fold over a downward fist, kicks drop the shin to its height, stave chops come down onto it. Hatsu seekers use the same aim point.
 
 ## Defence
 

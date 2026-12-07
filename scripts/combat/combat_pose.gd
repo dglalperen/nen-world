@@ -269,6 +269,38 @@ static func ko_coil_body(charge: float) -> Body:
 
 # --- Strikes -----------------------------------------------------------------
 
+## Low targets (a sealed chest, a hovering beast): an aim below LOW_AIM_FROM
+## (cm from the shoulder; the standing aim never goes under it) bends the
+## strike down to it, fully at LOW_AIM_FULL. PlayerCombat clamps a low aim at
+## LOW_AIM_FLOOR. The aim rides the net snapshot as it is, so a remote
+## player's puppet bends the same way.
+const LOW_AIM_FROM := -30.0
+const LOW_AIM_FULL := -90.0
+const LOW_AIM_FLOOR := -120.0
+## How far (cm) the full low bend (knees, waist) drops the shoulder: given
+## back to the arm's aim, which is measured from the standing shoulder.
+const LOW_SHOULDER_DROP := 34.0
+
+
+## A kick at a low target swings its shin through the target's height: the
+## thigh is raised (flex, deg) to where a straight leg from the hip meets it.
+## A nominal build (cm): shoulder and hip above the feet, leg length.
+const NOMINAL_SHOULDER := 140.0
+const NOMINAL_HIP := 92.0
+const NOMINAL_LEG := 88.0
+
+
+## Thigh flex (deg) that puts the shin of a nearly straight leg at `height`
+## cm above the feet: under the hip it points down, at hip height level.
+static func kick_flex_for(height: float) -> float:
+	return rad_to_deg(acos(clampf((NOMINAL_HIP - height) / NOMINAL_LEG, -1.0, 1.0)))
+
+
+## 0 (a standing target) .. 1 (full bend) for a strike aim in cm.
+static func low_of(aim: float) -> float:
+	return clampf(inverse_lerp(LOW_AIM_FROM, LOW_AIM_FULL, aim), 0.0, 1.0)
+
+
 ## Per strike kind: the arm at windup and at full extension (striking side),
 ## the off arm, and the body at windup and extension. `aim` (cm) raises or
 ## lowers the extended fist (head vs body shots).
@@ -291,6 +323,14 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float, mod
 	var leg_back: Leg = null
 	# Head (1) or body (0) for kicks that follow the aim.
 	var high := clampf(inverse_lerp(-24.0, 6.0, aim), 0.0, 1.0)
+	# Low target (low_of): the arm aims from where the bent body puts the
+	# shoulder, not from the standing one the aim was measured from.
+	var low := low_of(aim)
+	# Any aim under the standing clamp is a low target (a kick follows it
+	# even where a punch needs no bend yet, as on a hovering beast).
+	var low_target := clampf((LOW_AIM_FROM - aim) / 6.0, 0.0, 1.0)
+	var target_height := NOMINAL_SHOULDER + aim
+	aim += LOW_SHOULDER_DROP * low
 	match move.kind:
 		StrikeMove.Kind.JAB:
 			start_body = FIGHT_BODY
@@ -549,6 +589,22 @@ static func strike(move: StrikeMove, t: float, aim: float, ko_charge: float, mod
 		ext_body = ext_body.plus({"lean": -6.0, "crouch": -6.0, "neck": 4.0})
 		leg_ext = Leg.new(leg_ext.flex + 12.0, leg_ext.abduct, leg_ext.roll, leg_ext.knee, leg_ext.foot, leg_ext.yaw)
 		ext_arm = Arm.new(Vector3(16, -6, 6), Vector3(0.5, -0.6, -1), -30.0, 1.0)
+
+	# Low target: the body goes down to it rather than punching the air above
+	# it. A punch sinks into the knees and folds at the waist over a downward
+	# fist, the eyes following it down, already dipping in the windup; a kick
+	# drops from the body line to the shin line over a sunk standing knee.
+	if low > 0.0 and leg_ext == null and move.kind != StrikeMove.Kind.THROW and move.kind != StrikeMove.Kind.STOMP:
+		wind_body = wind_body.plus({"crouch": 14.0 * low, "lean": 14.0 * low, "neck": 4.0 * low})
+		ext_body = ext_body.plus({"crouch": 32.0 * low, "lean": 42.0 * low, "neck": 12.0 * low,
+			"shift": Vector3(0.0, -2.0, 4.0) * low})
+	if low_target > 0.0 and (move.kind == StrikeMove.Kind.ROUNDHOUSE or move.kind == StrikeMove.Kind.LOW_KICK):
+		var flex := lerpf(leg_ext.flex, clampf(kick_flex_for(target_height), 30.0, 100.0), low_target)
+		var raise := flex - leg_ext.flex
+		leg_wind = Leg.new(leg_wind.flex + raise * 0.6, leg_wind.abduct, leg_wind.roll,
+			leg_wind.knee, leg_wind.foot, leg_wind.yaw)
+		leg_ext = Leg.new(flex, leg_ext.abduct * (1.0 - 0.4 * low), leg_ext.roll, leg_ext.knee, leg_ext.foot, leg_ext.yaw)
+		ext_body = ext_body.plus({"crouch": 8.0 * low, "lean": 4.0 * low, "side": 6.0 * low, "neck": 8.0 * low})
 
 	# Timeline -> keyframe blend factors.
 	var w := move.windup

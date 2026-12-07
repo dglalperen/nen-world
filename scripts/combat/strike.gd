@@ -62,6 +62,16 @@ var flying := false
 
 ## Air blows on one launched body before it is let fall (see juggle_count).
 const JUGGLE_CAP := 3
+## Where a standing body is aimed at (m above its origin): the chest. Shared by
+## every "aim at that body" reader (Hatsu seekers, carriers' contact points).
+const CHEST_HEIGHT := 1.1
+## A target whose solid colliders span less than this (m, bottom to top) is a
+## low target: a sealed chest, a hovering beast, a breaking stand. Blows and
+## seekers go down to it instead of at an adult's chest above it.
+const LOW_BODY := 1.3
+## A target's own aim point (get_aim_point) this close to its origin (m) or
+## lower also makes it a low target.
+const LOW_AIM_POINT := 0.95
 ## Guard wear of a fully charged heavy: any guard short of a Ryu wall breaks.
 const GUARD_BREAK_WEAR := 4.0
 ## Damage multiplier of a counter-hit.
@@ -93,6 +103,95 @@ static func juggle_damage_scale(count: int) -> float:
 ## launched body multiply their gravity by this).
 static func juggle_gravity_scale(count: int) -> float:
 	return 1.0 + 0.35 * clampi(count, 0, JUGGLE_CAP + 1)
+
+
+## Where to aim at `target`: its own get_aim_point() if it has one, a loose
+## prop's centre, a low target's upper body (low_aim_y), otherwise a standing
+## body's chest. A blow, a seeker or a contact point aimed at an adult's
+## chest sails over a 0.5 m chest or a hovering beast; this is the one place
+## that knows how tall the thing really is.
+static func aim_point(target: Node3D) -> Vector3:
+	if target == null or not is_instance_valid(target):
+		return Vector3.ZERO
+	if target.has_method(&"get_aim_point"):
+		return target.call(&"get_aim_point")
+	if target is RigidBody3D:
+		return target.global_position
+	var low := low_aim_y(target)
+	if not is_nan(low):
+		return Vector3(target.global_position.x, low, target.global_position.z)
+	return target.global_position + Vector3.UP * CHEST_HEIGHT
+
+
+## World height to aim at on a low target (see LOW_BODY, LOW_AIM_POINT), or
+## NAN for a standing body (aim at it as an adult). Low: just under the top
+## of what takes the blow (a lid, a back), where a downward punch or a low
+## kick meets it.
+static func low_aim_y(target: Node3D) -> float:
+	if target == null or not is_instance_valid(target) or not target.is_inside_tree():
+		return NAN
+	if target.has_method(&"get_aim_point"):
+		var p: Vector3 = target.call(&"get_aim_point")
+		return p.y if p.y - target.global_position.y <= LOW_AIM_POINT else NAN
+	var span := body_span(target)
+	if is_nan(span.x) or span.y - span.x >= LOW_BODY:
+		return NAN
+	return span.y - clampf((span.y - span.x) * 0.3, 0.08, 0.25)
+
+
+## Vertical extent (world y: bottom, top) of the solid colliders that take
+## blows for `target` (shapes of PhysicsBody3Ds whose nearest take_strike
+## owner is `target`; Areas, disabled shapes and bodies off every layer don't
+## count), or (NAN, NAN) if it has none.
+static func body_span(target: Node3D) -> Vector2:
+	var span := _span_under(target, target, 0)
+	return span if span.x <= span.y else Vector2(NAN, NAN)
+
+
+static func _span_under(node: Node, target: Node3D, depth: int) -> Vector2:
+	var span := Vector2(INF, -INF)
+	var shape := node as CollisionShape3D
+	if shape:
+		var body := shape.get_parent() as PhysicsBody3D
+		if body and shape.shape and not shape.disabled and body.collision_layer != 0:
+			var holder := _strike_owner(body)
+			if holder == null or holder == target:
+				var box := shape.global_transform * _local_box(shape.shape)
+				span = Vector2(box.position.y, box.end.y)
+		return span
+	if depth >= 4:
+		return span
+	for child in node.get_children():
+		# Visual subtrees (a rigged model's hundreds of bones) hold no colliders.
+		if child is Skeleton3D or child is VisualInstance3D:
+			continue
+		var s := _span_under(child, target, depth + 1)
+		span = Vector2(minf(span.x, s.x), maxf(span.y, s.y))
+	return span
+
+
+static func _strike_owner(node: Node) -> Node:
+	while node:
+		if node.has_method(&"take_strike"):
+			return node
+		node = node.get_parent()
+	return null
+
+
+static func _local_box(shape: Shape3D) -> AABB:
+	if shape is BoxShape3D:
+		var size: Vector3 = (shape as BoxShape3D).size
+		return AABB(-size * 0.5, size)
+	if shape is SphereShape3D:
+		var r: float = (shape as SphereShape3D).radius
+		return AABB(-Vector3.ONE * r, Vector3.ONE * r * 2.0)
+	if shape is CapsuleShape3D:
+		var c := shape as CapsuleShape3D
+		return AABB(Vector3(-c.radius, -c.height * 0.5, -c.radius), Vector3(c.radius * 2.0, c.height, c.radius * 2.0))
+	if shape is CylinderShape3D:
+		var y := shape as CylinderShape3D
+		return AABB(Vector3(-y.radius, -y.height * 0.5, -y.radius), Vector3(y.radius * 2.0, y.height, y.radius * 2.0))
+	return shape.get_debug_mesh().get_aabb()
 
 
 ## Wall splat probe: is there a wall (or rock, or anything solid that isn't a

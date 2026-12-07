@@ -120,7 +120,11 @@ var throwing: bool:
 ## Called by PlayerCombat every physics frame, before it reads strikes.
 func physics_update(delta: float) -> void:
 	_time += delta
-	if held and (not is_instance_valid(held) or held.broken):
+	# A snapped stave frees itself (HeldObject.shatter), and a freed `held`
+	# reads as false: checking `held` alone left the stave's chop and cut
+	# standing in for the jab and cross after it broke.
+	var swings_left := player.combat.seq.jab == swing_chop or player.combat.seq.cross == swing_cut
+	if not holding and (held != null or swings_left):
 		_forget()
 	if holding and player.ledge.is_busy():
 		drop()
